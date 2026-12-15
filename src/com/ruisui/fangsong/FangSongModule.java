@@ -8,6 +8,7 @@ import android.graphics.Bitmap;
 import android.graphics.PointF;
 import android.graphics.RectF;
 import android.util.Size;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -29,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 44;
+    static final int VERSION = 48;
     static final Object lock = new Object();
     static Object page;
     static Object lastPage;
@@ -362,7 +363,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (res == null) { log("recog: null result"); return out; }
         String[] cands = (String[]) res.getClass().getMethod("getCandidates").invoke(res);
         out.candidates = cands == null ? new String[0] : cands;
-        if (out.candidates.length > 0 && out.candidates[0] != null) out.text = out.candidates[0].trim();
+        // Keep candidate zero verbatim: Result's character indices include any
+        // leading/trailing whitespace, so trimming here would shift the map.
+        if (out.candidates.length > 0 && out.candidates[0] != null) out.text = out.candidates[0];
         StringBuilder sb = new StringBuilder("recog: added=" + added + " text=\"" + out.text + "\" top=");
         for (int i = 0; i < Math.min(4, out.candidates.length); i++) {
             String c = out.candidates[i];
@@ -770,12 +773,103 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return need > 0;
     }
 
+    static boolean isCjkChar(char ch) {
+        return ch >= 0x4E00 && ch <= 0x9FFF;
+    }
+
     static boolean containsCjk(String text) {
+        for (int i = 0; i < text.length(); i++) if (isCjkChar(text.charAt(i))) return true;
+        return false;
+    }
+
+    static boolean hasNonCjkText(String text) {
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
-            if (ch >= 0x4E00 && ch <= 0x9FFF) return true;
+            if (!Character.isWhitespace(ch) && !isCjkChar(ch)) return true;
         }
         return false;
+    }
+
+    static class CjkSegment {
+        String text;
+        ArrayList<Object> strokes;
+        RecogOutcome outcome;
+        RectF box;
+    }
+
+    // Candidate zero carries reliable character-to-stroke ranges. Use those
+    // ranges to remove only contiguous Hanzi runs in a mixed line; Latin,
+    // digits, punctuation, spaces and unmapped ink are never in a removal
+    // list. Ambiguous/overlapping ranges reject the whole mixed-line plan.
+    static ArrayList<CjkSegment> planCjkSegments(String text, RecogOutcome out,
+            List<Object> candidates, Class<?> sc) throws Exception {
+        if (out == null || out.charStart == null || out.charEnd == null
+                || out.charStart.length != text.length() || out.charEnd.length != text.length()) {
+            log("mixed: no candidate-zero stroke map -> keep handwriting");
+            return null;
+        }
+        ArrayList<CjkSegment> segments = new ArrayList<CjkSegment>();
+        int previousRunEnd = -1;
+        int ci = 0;
+        while (ci < text.length()) {
+            if (!isCjkChar(text.charAt(ci))) { ci++; continue; }
+            int charBegin = ci;
+            int strokeBegin = -1, strokeEnd = -1;
+            while (ci < text.length() && isCjkChar(text.charAt(ci))) {
+                if (!hasGlyph(String.valueOf(text.charAt(ci)))) {
+                    log("mixed: missing glyph at char " + ci + " -> keep handwriting");
+                    return null;
+                }
+                int s = out.charStart[ci], e = out.charEnd[ci];
+                if (s < 0 || e < s || e >= candidates.size()
+                        || (strokeBegin >= 0 && s != strokeEnd + 1)) {
+                    log("mixed: unsafe map at char " + ci + " range=" + s + "-" + e + " -> keep handwriting");
+                    return null;
+                }
+                if (strokeBegin < 0) strokeBegin = s;
+                strokeEnd = e;
+                ci++;
+            }
+            if (strokeBegin <= previousRunEnd) {
+                log("mixed: overlapping/out-of-order run at stroke " + strokeBegin + " -> keep handwriting");
+                return null;
+            }
+            previousRunEnd = strokeEnd;
+            CjkSegment segment = new CjkSegment();
+            segment.text = text.substring(charBegin, ci);
+            segment.strokes = new ArrayList<Object>(candidates.subList(strokeBegin, strokeEnd + 1));
+            segment.box = bboxOf(segment.strokes, sc);
+            RecogOutcome mapped = new RecogOutcome();
+            mapped.text = segment.text;
+            mapped.charStart = new int[segment.text.length()];
+            mapped.charEnd = new int[segment.text.length()];
+            for (int k = 0; k < segment.text.length(); k++) {
+                mapped.charStart[k] = out.charStart[charBegin + k] - strokeBegin;
+                mapped.charEnd[k] = out.charEnd[charBegin + k] - strokeBegin;
+            }
+            segment.outcome = mapped;
+            segments.add(segment);
+        }
+        return segments;
+    }
+
+    static int replaceMixedCjk(String text, RecogOutcome out, List<Object> candidates,
+            Class<?> sc, Class<?> bc) throws Exception {
+        ArrayList<CjkSegment> segments = planCjkSegments(text, out, candidates, sc);
+        if (segments == null || segments.isEmpty()) return 0;
+        int sizeDelta = 0;
+        for (CjkSegment segment : segments) {
+            Object ref = segment.strokes.get(segment.strokes.size() - 1);
+            int color = (Integer) sc.getMethod("getColor").invoke(ref);
+            float penSize = (Float) sc.getMethod("getPenSize").invoke(ref);
+            String penName = (String) sc.getMethod("getPenName").invoke(ref);
+            int made = replaceGroup(segment.strokes, segment.text, segment.outcome,
+                    color, penSize, penName, sc, bc, segment.box);
+            if (made > 0) sizeDelta += made - segment.strokes.size();
+        }
+        log("mixed: CJK runs=" + segments.size() + " line=\"" + text
+                + "\" sizeDelta=" + sizeDelta + "; non-CJK ink preserved");
+        return sizeDelta;
     }
 
     // Auto process newly added strokes (debounced 0.5s after pen lift).
@@ -814,9 +908,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         RecogOutcome out;
                         try { out = recognizeStrokes(cand); }
                         catch (Throwable t) { logT("auto recognize", t); continue; }
-                        String text = out.text == null ? "" : out.text.trim();
+                        String text = out.text == null ? "" : out.text;
                         boolean changedCandidate = false;
-                        if (preferHanzi && cand.size() >= 3 && !(fullGlyphCoverage(text) && containsCjk(text)) && out.candidates != null) {
+                        if (preferHanzi && cand.size() >= 3 && !(fullGlyphCoverage(text) && containsCjk(text))
+                                && !(containsCjk(text) && hasNonCjkText(text)) && out.candidates != null) {
                             // Only candidate zero/one are safe fallbacks, and
                             // only for a multi-stroke group. This rescues I -> 工
                             // without turning a two-stroke arrow into 十 or a
@@ -839,7 +934,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             out.charStart = null;
                             out.charEnd = null;
                         }
-                        boolean textSafe = text.length() > 0 && containsCjk(text) && fullGlyphCoverage(text);
+                        boolean textSafe = text.length() > 0 && containsCjk(text)
+                                && fullGlyphCoverage(text) && !hasNonCjkText(text);
                         if (textSafe) {
                             Object ref = cand.get(cand.size() - 1);
                             int color = (Integer) sc.getMethod("getColor").invoke(ref);
@@ -848,6 +944,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             RectF box = bboxOf(cand, sc);
                             int made = replaceGroup(cand, text, out, color, penSize, penName, sc, bc, box);
                             if (made > 0) sizeDelta += made - cand.size();
+                            continue;
+                        }
+
+                        if (containsCjk(text)) {
+                            int delta = replaceMixedCjk(text, out, cand, sc, bc);
+                            sizeDelta += delta;
+                            // Never feed a partially converted Chinese line to
+                            // HME: that could replace the preserved Latin/math
+                            // ink with an unrelated formula image.
                             continue;
                         }
 
@@ -1152,10 +1257,19 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     log("bc op=" + op);
                     try {
                         if ("status".equals(op)) {
-                            log("status: auto=" + autoEnabled + " preferHanzi=" + preferHanzi + " autoFormula=" + autoFormula
-                                + " baseline=" + autoBaseline + " lastSeen=" + lastSeenSize
+                            String state = "auto=" + autoEnabled + ",autoFormula=" + autoFormula + ",preferHanzi=" + preferHanzi;
+                            log("status: " + state + " baseline=" + autoBaseline + " lastSeen=" + lastSeenSize
                                 + " list=" + (lastList == null ? -1 : lastList.size()) + " page=" + (page != null)
                                 + " undo=" + undoStack.size() + " latex=\"" + lastLatex + "\"");
+                            // Ordered broadcasts (including `am broadcast`)
+                            // receive both a compact string and typed extras.
+                            Bundle values = new Bundle();
+                            values.putBoolean("auto", autoEnabled);
+                            values.putBoolean("autoFormula", autoFormula);
+                            values.putBoolean("preferHanzi", preferHanzi);
+                            setResultCode(1);
+                            setResultData(state);
+                            setResultExtras(values);
                         }
                         if ("preferhanzi".equals(op)) {
                             preferHanzi = i.getBooleanExtra("on", true);
