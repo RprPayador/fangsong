@@ -29,7 +29,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 34;
+    static final int VERSION = 44;
     static final Object lock = new Object();
     static Object page;
     static Object lastPage;
@@ -46,6 +46,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean autoEnabled = true;
     static boolean preferHanzi = true;
     static boolean autoFormula = true;
+    static boolean settingsLoaded = false;
+    static final int UNDO_LIMIT = 20;
     static String lastLatex = "";
     static int autoBaseline = -1;
     static int lastSeenSize = -1;
@@ -123,6 +125,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         float length;
         float chord;
         float straight;
+        int reversals;
         boolean closed;
     }
 
@@ -141,6 +144,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
             s.straight = s.chord / Math.max(1f, s.length);
             s.closed = pts.length >= 5 && longest > 20f && s.chord < 0.24f * longest
                     && s.length > 2.0f * longest;
+            int xReversals = 0, yReversals = 0, lastX = 0, lastY = 0;
+            for (int i = 1; i < pts.length; i++) {
+                float dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y;
+                if (Math.abs(dx) >= 2f) {
+                    int sign = dx > 0 ? 1 : -1;
+                    if (lastX != 0 && sign != lastX) xReversals++;
+                    lastX = sign;
+                }
+                if (Math.abs(dy) >= 2f) {
+                    int sign = dy > 0 ? 1 : -1;
+                    if (lastY != 0 && sign != lastY) yReversals++;
+                    lastY = sign;
+                }
+            }
+            s.reversals = Math.max(xReversals, yReversals);
             return s;
         } catch (Throwable t) { return null; }
     }
@@ -158,10 +176,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean isAnnotationInGroup(Object o, List<Object> group, Class<?> sc) {
         Shape s = shapeOf(o, sc);
         if (s == null || s.box == null) return true;
-        if (group.size() <= 1) return isMarkerStroke(o, sc);
-        RectF all;
-        try { all = bboxOf(group, sc); } catch (Exception e) { return false; }
-
+        // Repeated back-and-forth ink is a black-out/scribble, not one Hanzi
+        // stroke. Closed rectangles are excluded from this heuristic.
+        if (!s.closed && s.reversals >= 3 && s.length > Math.max(s.box.width(), s.box.height()) * 5.2f
+                && Math.max(s.box.width(), s.box.height()) > 50f) return true;
+        if (group.size() <= 1) {
+            // A lone tiny dot is an annotation; dots inside a multi-stroke
+            // group still participate because they may be valid Hanzi ink.
+            if (Math.max(s.box.width(), s.box.height()) <= 12f && s.length <= 30f) return true;
+            return isMarkerStroke(o, sc);
+        }
         // A closed loop containing other stroke centres is normally a circle
         // annotation, not a character. A standalone 口 has no enclosed centre.
         if (s.closed) {
@@ -180,32 +204,63 @@ public class FangSongModule implements IXposedHookLoadPackage {
         float shortest = Math.max(1f, Math.min(s.box.width(), s.box.height()));
         if (longest > 80f && longest / shortest > 5f && s.straight > 0.955f) {
             boolean horizontal = s.box.width() > s.box.height();
-            float span = all.width();
             float own = s.box.width();
             // Only horizontal underline/strike-through is inferred here.
-            // Vertical rules would capture 丨, 十 and the plus sign in x+1.
-            if (horizontal && own > span * 0.62f) {
-                int below = 0, through = 0;
+            // Judge it against nearby ink rather than the whole line: an
+            // underline below one character need not span neighbouring text.
+            if (horizontal) {
+                int below = 0, farBelow = 0, through = 0, parallelNear = 0;
+                RectF nearby = null;
+                RectF all;
+                try { all = bboxOf(group, sc); } catch (Exception e) { return false; }
                 for (Object other : group) {
                     if (other == o || !sc.isInstance(other)) continue;
                     try {
                         RectF b = bboxOf(Collections.singletonList(other), sc);
+                        boolean insideX = b.centerX() >= s.box.left && b.centerX() <= s.box.right;
+                        float verticalGap = Math.max(b.top - s.box.bottom, s.box.top - b.bottom);
+                        boolean near = insideX && verticalGap <= Math.max(80f, own * 0.65f);
+                        if (near) {
+                            if (nearby == null) nearby = new RectF(b);
+                            else {
+                                nearby.left = Math.min(nearby.left, b.left);
+                                nearby.top = Math.min(nearby.top, b.top);
+                                nearby.right = Math.max(nearby.right, b.right);
+                                nearby.bottom = Math.max(nearby.bottom, b.bottom);
+                            }
+                        }
                         Shape otherShape = shapeOf(other, sc);
+                        boolean otherHorizontal = otherShape != null && otherShape.box.width() > otherShape.box.height();
                         if (otherShape != null && otherShape.straight > 0.95f) {
-                            boolean otherHorizontal = otherShape.box.width() > otherShape.box.height();
                             float otherLong = Math.max(otherShape.box.width(), otherShape.box.height());
                             float otherShort = Math.max(1f, Math.min(otherShape.box.width(), otherShape.box.height()));
-                            if (otherLong / otherShort > 5f && otherHorizontal == horizontal) continue;
+                            if (otherHorizontal && otherLong > 40f && otherLong / otherShort > 3f && near) parallelNear++;
+                            if (otherLong / otherShort > 5f && otherHorizontal) continue;
                         }
-                        if (b.centerX() >= s.box.left && b.centerX() <= s.box.right) {
+                        if (insideX) {
+                            if (s.box.top > b.bottom + 24f) farBelow++;
                             if (s.box.top > b.bottom + 8f) below++;
                             else if (s.box.centerY() > b.top + 8f && s.box.centerY() < b.bottom - 8f) through++;
                         }
                     } catch (Exception ignored) {}
                 }
-                // One clear underline is enough; strike-through needs two
-                // non-parallel strokes so 十 and + are not consumed.
-                if (below >= 1 || through >= 2) return true;
+                // A correction line extends past its local character, or spans
+                // most of the whole line. This extra extent test is important:
+                // the middle horizontal of 世 also crosses several strokes.
+                float nearbyWidth = nearby == null ? 0f : nearby.width();
+                boolean spansLine = own > all.width() * 0.62f;
+                boolean spansNearby = own > Math.max(1f, nearbyWidth) * 1.45f;
+                boolean spansCrossedInk = own > Math.max(1f, nearbyWidth) * 1.60f;
+                // A diagonal strike through one stroke needs another nearby
+                // horizontal stroke as context; otherwise preserve 十 / +.
+                boolean diagonalStrike = through >= 1 && parallelNear >= 1 && s.box.width() > 70f
+                        && s.box.height() > 6f && s.box.height() / s.box.width() > 0.045f;
+                // A whole-group underline must have clear air below the ink.
+                // This avoids discarding the bottom stroke of a handwritten 工
+                // when its vertical happens to stop just above the baseline.
+                if (below >= 1 && (spansNearby || (spansLine && farBelow >= 1))) return true;
+                if (through >= 2 && (spansCrossedInk || spansLine)) return true;
+                if (diagonalStrike && (spansNearby || spansLine)) return true;
             }
         }
         return false;
@@ -495,7 +550,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             for (Object o : removed) e.originals.add(StrokeData.from(o, sc));
             e.added.addAll(added);
             undoStack.add(e);
-            while (undoStack.size() > 5) undoStack.remove(0);
+            while (undoStack.size() > UNDO_LIMIT) undoStack.remove(0);
         } catch (Throwable t) { logT("pushUndo", t); }
     }
 
@@ -761,9 +816,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         catch (Throwable t) { logT("auto recognize", t); continue; }
                         String text = out.text == null ? "" : out.text.trim();
                         boolean changedCandidate = false;
-                        if (preferHanzi && !(fullGlyphCoverage(text) && containsCjk(text)) && out.candidates != null) {
-                            // Only candidate zero/one are safe fallbacks. Lower
-                            // ranked Hanzi often turn T-like annotations into 了.
+                        if (preferHanzi && cand.size() >= 3 && !(fullGlyphCoverage(text) && containsCjk(text)) && out.candidates != null) {
+                            // Only candidate zero/one are safe fallbacks, and
+                            // only for a multi-stroke group. This rescues I -> 工
+                            // without turning a two-stroke arrow into 十 or a
+                            // one-stroke check mark into 一. Lower ranked Hanzi
+                            // are even more prone to inventing characters.
                             for (int ci = 0; ci < Math.min(2, out.candidates.length); ci++) {
                                 String c = out.candidates[ci];
                                 if (c == null) continue;
@@ -960,25 +1018,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
             bc.getMethod("setRect", RectF.class, boolean.class).invoke(formula, box, false);
             Object actual = bc.getMethod("getRect").invoke(formula);
             log("formula: attached rect=" + actual);
-        } catch (Throwable t) {
-            logT("formula generic rect unavailable; adding visible image", t);
-            // Keep the initialized formula (latex + editable source strokes),
-            // and add a standard image for Notes' renderer. The image carries
-            // the same latex as extra data and participates in the same undo.
-            try {
-                Class<?> ic = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectImage", false, hostCl);
-                Object image = ic.getConstructor().newInstance();
-                ic.getMethod("setImage", Bitmap.class).invoke(image, bitmap);
-                ic.getMethod("setRect", RectF.class, boolean.class).invoke(image, box, true);
-                bc.getMethod("setExtraDataString", String.class, String.class).invoke(image, "com.ruisui.fangsong.latex", latex);
-                if (!appendPageObject(image, bc)) throw new IllegalStateException("image append returned false");
-                added.add(image);
-                log("formula: visible image fallback rect=" + box);
-            } catch (Throwable imageError) {
-                logT("formula image fallback; rollback", imageError);
-                for (Object a : added) try { removePageObject(a, bc); } catch (Throwable ignored) {}
-                return 0;
-            }
+        } catch (Throwable t) { logT("formula generic rect unavailable", t); }
+        // A hand-built Formula can have a valid attached rectangle and still
+        // paint nothing in Composer (observed with x+1, a/b and x=1). Always
+        // add the visible image, not only when setRect throws. Keep Formula's
+        // LaTeX/source strokes for a future editor bridge; both objects share
+        // one undo entry and the image also carries the LaTeX extra data.
+        try {
+            Class<?> ic = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectImage", false, hostCl);
+            Object image = ic.getConstructor().newInstance();
+            ic.getMethod("setImage", Bitmap.class).invoke(image, bitmap);
+            ic.getMethod("setRect", RectF.class, boolean.class).invoke(image, box, true);
+            bc.getMethod("setExtraDataString", String.class, String.class).invoke(image, "com.ruisui.fangsong.latex", latex);
+            if (!appendPageObject(image, bc)) throw new IllegalStateException("image append returned false");
+            added.add(image);
+            log("formula: visible image fallback rect=" + box);
+        } catch (Throwable imageError) {
+            logT("formula image fallback; rollback", imageError);
+            for (Object a : added) try { removePageObject(a, bc); } catch (Throwable ignored) {}
+            return 0;
         }
         ArrayList<Object> removed = new ArrayList<Object>();
         for (Object o : group) {
@@ -1038,11 +1096,54 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     // ---------- broadcast control ----------
 
+    static void loadSettings() {
+        if (settingsLoaded || appCtx == null) return;
+        try {
+            android.content.SharedPreferences p = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE);
+            autoEnabled = p.getBoolean("auto", true);
+            autoFormula = p.getBoolean("autoFormula", true);
+            preferHanzi = p.getBoolean("preferHanzi", true);
+            settingsLoaded = true;
+            log("settings loaded: auto=" + autoEnabled + " autoFormula=" + autoFormula + " preferHanzi=" + preferHanzi);
+        } catch (Throwable t) {
+            // Keep the safe defaults if host preferences are temporarily unavailable.
+            logT("settings load", t);
+        }
+    }
+
+    static void saveSetting(String key, boolean value) {
+        try {
+            // These are rare broadcast-driven writes. commit() avoids losing
+            // the last toggle when Notes is force-stopped immediately after it.
+            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean(key, value).commit();
+            if (ok) log("setting saved: " + key + "=" + value);
+            else log("setting save failed: " + key + "=" + value);
+        } catch (Throwable t) { logT("setting save " + key, t); }
+    }
+
+    static PointF[] parseStrokePath(String path) {
+        if (path == null || path.trim().isEmpty()) return null;
+        String[] pairs = path.split(";");
+        if (pairs.length < 2 || pairs.length > 4096) throw new IllegalArgumentException("path needs 2..4096 points");
+        PointF[] pts = new PointF[pairs.length];
+        for (int k = 0; k < pairs.length; k++) {
+            String[] xy = pairs[k].split(",");
+            if (xy.length != 2) throw new IllegalArgumentException("bad path point: " + pairs[k]);
+            float x = Float.parseFloat(xy[0].trim()), y = Float.parseFloat(xy[1].trim());
+            if (Float.isNaN(x) || Float.isNaN(y) || Float.isInfinite(x) || Float.isInfinite(y))
+                throw new IllegalArgumentException("non-finite path point");
+            pts[k] = new PointF(x, y);
+        }
+        return pts;
+    }
+
     static void regReceiver() {
         try {
             Context ctx = (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
             if (ctx == null) return;
             appCtx = ctx;
+            loadSettings();
             mainHandler = new Handler(Looper.getMainLooper());
             IntentFilter f = new IntentFilter("com.ruisui.fangsong.OP");
             BroadcastReceiver r = new BroadcastReceiver() {
@@ -1058,21 +1159,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         }
                         if ("preferhanzi".equals(op)) {
                             preferHanzi = i.getBooleanExtra("on", true);
+                            saveSetting("preferHanzi", preferHanzi);
                             log("preferHanzi=" + preferHanzi);
                         }
                         if ("formulaon".equals(op) || "formulaoff".equals(op)) {
                             autoFormula = "formulaon".equals(op);
+                            saveSetting("autoFormula", autoFormula);
                             log("autoFormula=" + autoFormula);
                         }
                         if ("latex".equals(op)) log("last latex=\"" + lastLatex + "\"");
                         if ("on".equals(op)) {
                             autoEnabled = true;
+                            saveSetting("auto", true);
                             int n = lastList == null ? 0 : lastList.size();
                             autoBaseline = n; lastSeenSize = n; lastKnownSize = n;
                             log("auto ON baseline=" + n);
                         }
                         if ("off".equals(op)) {
                             autoEnabled = false;
+                            saveSetting("auto", false);
                             if (pendingTask != null && mainHandler != null) { mainHandler.removeCallbacks(pendingTask); pendingTask = null; }
                             log("auto OFF");
                         }
@@ -1161,19 +1266,23 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             Class<?> sc = strokeClass();
                             float x1 = i.getFloatExtra("x", 200f), y1 = i.getFloatExtra("y", 1200f);
                             float x2 = i.getFloatExtra("x2", 380f), y2 = i.getFloatExtra("y2", y1);
-                            PointF[] pts = new PointF[10];
-                            float[] pr = new float[10]; int[] ts = new int[10];
-                            for (int k = 0; k < 10; k++) {
-                                float t = k / 9f;
-                                pts[k] = new PointF(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
-                                pr[k] = 1f; ts[k] = k * 10;
+                            PointF[] pts = parseStrokePath(i.getStringExtra("path"));
+                            if (pts == null) {
+                                pts = new PointF[10];
+                                for (int k = 0; k < 10; k++) {
+                                    float t = k / 9f;
+                                    pts[k] = new PointF(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+                                }
                             }
+                            float[] pr = new float[pts.length]; int[] ts = new int[pts.length];
+                            for (int k = 0; k < pts.length; k++) { pr[k] = 1f; ts[k] = k * 10; }
                             Object ns = sc.getConstructor(String.class, PointF[].class, float[].class, int[].class)
                                 .newInstance("com.samsung.android.sdk.pen.pen.preload.InkPen2", pts, pr, ts);
                             sc.getMethod("setColor", int.class).invoke(ns, i.getIntExtra("color", 0xFF0000FF));
                             sc.getMethod("setPenSize", float.class).invoke(ns, 4f);
                             Object r = appendPageObject(ns, baseClass());
-                            log("addstroke append -> " + r + " p=" + x1 + "," + y1 + "-" + x2 + "," + y2);
+                            log("addstroke append -> " + r + " points=" + pts.length + " p=" + pts[0].x + "," + pts[0].y
+                                + "-" + pts[pts.length - 1].x + "," + pts[pts.length - 1].y);
                             // Force the same public getObjectList path used by
                             // Notes; the hooked observer owns the 500ms timer.
                             refreshPageObjects();
