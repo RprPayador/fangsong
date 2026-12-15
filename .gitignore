@@ -2,3 +2,5 @@ build/
 *.log
 *.apk
 ks.jks
+
+.worktrees/
