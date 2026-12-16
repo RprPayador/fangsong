@@ -16,6 +16,7 @@
 - 只接受识别器**候选零**为纯中文、字库全覆盖，且识别器字符→笔画映射完整、顺序一致、不重叠的行；映射缺失、越界、重叠、混排、缺字时整行保留原笔迹。
 - 不做候选回退与笔画数重打分（识别器只取候选零）。
 - v108 公开输入信号（真机已通过）：v107 真机证明真实手写**不经过**公开 `SpenWPage.appendObject/appendObjectList`（日志 `Model_WPage: AppendObject ... type=[1]`，模块 append hook 无任何回调），因此 v107 首笔并未修复。v108 改用 Samsung 公开 `SpenWNote.registerObjectEventListener` + `SpenWNote$ObjectEventListener.onObjectAdded`（只 hook `SpenWNote` 公开构造器，无 native/private hook），用 `objectList.size()` 与公开 `getObjectCount(false)` 得到精确追加前基线，只接受 `HISTORY_EVENT_TYPE_COMMIT/SUBMIT`，忽略 undo/redo/remove；若该监听器仍不触发则保持 fail-closed（新页首笔不转换、旧笔记首快照只建基线），不做时间猜测。
+- v110 修复：v109 真机公式因字号按 ink 宽度计算（12430px 宽 → 字号 1188 → 布局 8078x2023）被 `FormulaGate` 拒绝，公式并未通过；v110 改用 `FormulaSizing` 只按行高定字号（36..160），保留布局上限、空位图拒绝与公开 `setImage(Bitmap, Rect)`。关闭 note 的降级日志改为 `ClosedNoteLogPolicy` 限频：首次 1 行、每 64 条汇总、上限 1 次，长会话最多 2 行，缓存与活动文档注册不变。
 - v109 收尾：已关闭 note 不再反复注册监听（公开 `isClosed()`/`getHandle()` 预判 + `SpenAlreadyClosedException` 记入 `closedNotes`，只留一行降级日志）；公式写回加入受限根因日志（`formula: failed stage=... cause=...; root=...`，不含笔迹隐私）、渲染阶段日志与空位图拒绝，并改用公开 `SpenObjectImage.setImage(Bitmap, Rect)`；公式门槛未放宽。
 - v107 起精确基线：在同一个 `SpenWPage` 上定点 hook 公开 `appendObject`/`appendObjectList`，用追加前公开对象数作为 baseline（新页首笔 0、旧笔记首次补笔=已有对象数），模块自身写回时 `modifying` 重入忽略；`getObjectList` 快照/alias/undo 逻辑保留，`authoritative` 基线不再被"空→多笔"保护覆盖。
 - v107 公式门槛顺序：`formula=true` 且 HWR 文本不含 CJK 时直接调用 HME（HWR 把 `1+1=2` 识别成 `I` 不再阻断），HME 的 LaTeX 仍必须通过门槛与模型/布局/渲染校验，失败保留原笔迹。
@@ -37,7 +38,7 @@ bash test.sh    # 纯 Java 核心测试 + 控制面静态检查
 bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，不安装
 ```
 
-`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 109，versionName `6.0-safety-r10`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
+`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 110，versionName `6.0-safety-r11`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
 
 ## 控制（不用 adb）
 
@@ -58,5 +59,5 @@ bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，�
 ## 尚未验证
 
 - 未在真实三星笔记/LSPosed 环境运行，因此 hook 是否在目标 Notes 版本被调用、识别器实际返回值与字符索引格式、Samsung SDK 构造器/页面方法兼容性、真笔压感与侧键、内存占用与真实撤销行为均未验证。
-- v108 的公开 `ObjectEventListener` 基线路径**已真机确认**（首笔 baseline=0、旧页只转新增、写回事件 modifying 忽略）。v109 的关闭 note 降噪与公式写回修复仍待真机验证；v107 首笔未通过（append hook 未命中），README 不声称 v107 已修复。v105 的页面归并修复（`PageTracker` 多 wrapper/不同 id 同视觉页合并、对象列表前缀证明、空候选首笔/次笔、不可证明时 fail-closed、undo 绑定 group）仅完成主机 JVM 测试（`bash test.sh` 227 断言）与源码静态检查（`tools/check_control_security.sh` 明确标注 source/static only）；**v105 尚未真机验证，也不声称识别准确率已验收**。主 agent 负责安装与真机复测。
+- v109 公式**未通过**真机（字号/布局被拒绝，原笔迹保留），v110 已改为行高定字号但仍待真机验证；v108 的公开 `ObjectEventListener` 基线路径**已真机确认**（首笔 baseline=0、旧页只转新增、写回事件 modifying 忽略）。v109 的关闭 note 降噪与公式写回修复仍待真机验证；v107 首笔未通过（append hook 未命中），README 不声称 v107 已修复。v105 的页面归并修复（`PageTracker` 多 wrapper/不同 id 同视觉页合并、对象列表前缀证明、空候选首笔/次笔、不可证明时 fail-closed、undo 绑定 group）仅完成主机 JVM 测试（`bash test.sh` 227 断言）与源码静态检查（`tools/check_control_security.sh` 明确标注 source/static only）；**v105 尚未真机验证，也不声称识别准确率已验收**。主 agent 负责安装与真机复测。
 - 需要后续在隔离环境（备份、用户授权、可回滚）中做真机冒烟；本分支不包含真机安装或试验。
