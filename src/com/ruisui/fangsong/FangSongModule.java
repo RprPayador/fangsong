@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 55;
+    static final int VERSION = 56;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -765,8 +765,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } catch (Throwable t) { logT("doFangSong", t); }
     }
 
-    // Expected number of pen strokes for the given text, from the glyph data.
-    static int glyphStrokeCount(String text) {
+    // Font-derived glyph data splits one pen stroke at every junction, so the
+    // segment count is a monotonic but inflated proxy for stroke count. Ranking
+    // candidates with a shared expansion factor keeps that inflation out of the
+    // comparison and picks the candidate whose shape matches the ink best.
+    static int glyphSegmentCount(String text) {
         if (medians == null || text == null) return -1;
         int total = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -779,25 +782,34 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return total;
     }
 
-    // A recognition is plausible when the strokes we have roughly match the
-    // strokes the recognised characters need (handwriting merges/splits some
-    // strokes, so this is deliberately loose).
-    static boolean strokeCountPlausible(String text, int inkStrokes) {
-        int need = glyphStrokeCount(text);
-        if (need <= 0 || inkStrokes <= 0) return true;
-        float ratio = need / (float) inkStrokes;
-        return ratio >= 0.55f && ratio <= 1.85f;
-    }
-
-    static String pickPlausibleCandidate(String[] candidates, int inkStrokes) {
-        if (candidates == null) return null;
-        for (int i = 0; i < Math.min(6, candidates.length); i++) {
+    static String pickBestByStrokeCount(String[] candidates, int inkStrokes) {
+        if (candidates == null || candidates.length == 0 || inkStrokes <= 0) return null;
+        // Expansion factor from the recogniser's top choice (fallback: none).
+        int top = -1;
+        for (int i = 0; i < Math.min(4, candidates.length); i++) {
             String c = candidates[i] == null ? null : candidates[i].trim();
             if (c == null || c.isEmpty()) continue;
             if (!containsCjk(c) || !fullGlyphCoverage(c) || hasNonCjkText(c)) continue;
-            if (strokeCountPlausible(c, inkStrokes)) return c;
+            top = glyphSegmentCount(c);
+            break;
         }
-        return null;
+        if (top <= 0) return null;
+        float k = top / (float) inkStrokes;   // glyph segments per pen stroke
+        String best = null;
+        float bestErr = Float.MAX_VALUE;
+        for (int i = 0; i < Math.min(8, candidates.length); i++) {
+            String c = candidates[i] == null ? null : candidates[i].trim();
+            if (c == null || c.isEmpty()) continue;
+            if (!containsCjk(c) || !fullGlyphCoverage(c) || hasNonCjkText(c)) continue;
+            int seg = glyphSegmentCount(c);
+            if (seg <= 0) continue;
+            float predicted = seg / k;          // expected pen strokes for this candidate
+            float err = Math.abs(predicted - inkStrokes) / (float) inkStrokes;
+            // A tiny preference for earlier candidates breaks exact ties.
+            err += i * 0.01f;
+            if (err < bestErr) { bestErr = err; best = c; }
+        }
+        return best;
     }
 
     static boolean fullGlyphCoverage(String text) {
@@ -949,21 +961,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         catch (Throwable t) { logT("auto recognize", t); continue; }
                         String text = out.text == null ? "" : out.text;
                         boolean changedCandidate = false;
-                        // Reject recognitions whose glyph stroke count is wildly
-                        // different from the ink we actually have. This is what
-                        // stops 等周围 from being redrawn as 艾周围 (12 strokes
-                        // read as 5) and similar confident-but-wrong guesses.
-                        if (!strokeCountPlausible(text, cand.size())) {
-                            String better = pickPlausibleCandidate(out.candidates, cand.size());
-                            if (better != null) {
-                                text = better;
-                                changedCandidate = true;
-                                log("auto: stroke-count rescue -> \"" + better + "\" for " + cand.size() + " strokes");
-                            } else {
-                                log("auto: stroke count mismatch for \"" + text + "\" (" + cand.size()
-                                        + " strokes) -> keep handwriting");
-                                continue;
-                            }
+                        // Font-derived skeletons split a stroke at every
+                        // junction, so a glyph's segment count is always larger
+                        // than the number of pen strokes. Compare candidates on
+                        // a scale-invariant basis instead of rejecting outright:
+                        // the expansion factor is estimated from the recogniser's
+                        // own top candidate, then every candidate is scored by
+                        // how far its predicted pen-stroke count is from the ink
+                        // we actually have.
+                        String rescored = pickBestByStrokeCount(out.candidates, cand.size());
+                        if (rescored != null && !rescored.equals(text)) {
+                            log("auto: stroke-count rescore \"" + text + "\" -> \"" + rescored + "\" (ink "
+                                    + cand.size() + ")");
+                            text = rescored;
+                            changedCandidate = true;
                         }
                         if (preferHanzi && cand.size() >= 3 && !(fullGlyphCoverage(text) && containsCjk(text))
                                 && !(containsCjk(text) && hasNonCjkText(text)) && out.candidates != null) {
