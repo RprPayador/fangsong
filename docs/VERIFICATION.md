@@ -1,4 +1,4 @@
-# 重建后验证记录（含跨应用控制、界面撤销、早期初始化、空页首笔、v104 与 v105 页面归并修复）
+# 重建后验证记录（v100→v106）
 
 环境：本机 Ubuntu 24.04 arm64 chroot，仅主机侧构建与 JVM/静态测试；未连接、未安装到平板。
 
@@ -12,7 +12,7 @@
 
 ## 2. 核心 + 控制协议测试（`bash test.sh`）
 
-结果：`OK: 227 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)`。
+结果：`OK: 362 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: ... page_tracker_wrapper_alias_merge, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)`。
 日志：`evidence/rebuild-verification/test.log`。
 
 覆盖：
@@ -24,6 +24,7 @@
 - 注释过滤：孤立小点、长直线过滤；多笔画组内小点保留；仅注释行不调用识别器且不改页。
 - 控制协议：共享 action `com.ruisui.fangsong.OP`、signature 权限名 `com.ruisui.fangsong.permission.CONTROL`、Notes 主页常量 `NOTES_PACKAGE`/`NOTES_HOME_ACTIVITY`（`...memolist.MemoListActivity`，非 Composer）、仅允许 `status`/`on`/`off`/`undo`，旧危险 op 不在 allow-list；`EXTRA_OP`/`EXTRA_AUTO`/`EXTRA_UNDO_RESULT`、`RESULT_HANDLED` 及 undo 结果常量均已断言。
 - 页面基线（v104）：`PageBaseline` 场景断言（空白页首次空快照 baseline=0；空白页 0→1 首笔调度不重复；已有笔记首次非空仅建基线；已有笔记新增调度；空占位符后多笔只建基线；切换页面清 undo；null id wrapper 回退；baseline=-1 恢复等）。
+- v106 新功能：`InkStyle`（三风格、默认/未知回退、压力范围与包络连续性、STANDARD 与 v105 逐点一致、方向宽度、渲染差异、仍为 InkPen2）、`MixedPlanner`（单/双 run、关闭、越界、重叠、负数、不连续、映射长度、缺字）、Converter 混排（只删 CJK 笔画、拉丁保留、单事务、追加失败回滚）与公式（默认关闭、合规转换、非数学/空 LaTeX/识别异常/空构造/追加失败均保留笔迹、CJK 不走公式）、`FormulaGate` 门槛。
 - 页面归并（v105）：新增纯 Java `PageTracker` 场景断言（约 80 条）：两个不同 wrapper/不同 pageId 的空页交替快照后，第一笔按新增调度 baseline=0；第二笔在另一 wrapper 上通过同一对象 UUID/runtime handle 的有序对象列表前缀证明合并同一视觉页，baseline 保持 0、lastSeen=2、重新防抖 2500ms、清 undo=false、groupId 不变；重复同内容不重复调度；对象 runtime handle 亦可证明同页；空候选身份首笔/次笔及旧空白页 wrapper 候选保留；已有笔记首次加载 baseline-only；真实不同页/不同对象内容按新 group baseline=size 隔离并 clearUndo；内容无法证明同页、对象 key 无效、pageId 冲突但 handle 碰撞均 fail-closed 不合并/不转换；空身份探针不破坏当前页、定时器和 undo；`updateBaseline` 同步模块转换后的基线。
 
 ## 3. 跨应用控制与界面撤销静态边界检查（`tools/check_control_security.sh`，已接入 `test.sh`）
@@ -60,11 +61,11 @@
 
 ## 4. 构建验证（`bash build.sh`）
 
-- 构建成功，产物：`build/fangsong-p0.apk`，大小 2,572,748 字节。
-- SHA-256：`17c3e5a4b16120bfae6e2d476fb84cb074b84ded3ad7cece2dec70b8bc0bbf63`。
+- 构建成功，产物：`build/fangsong-p0.apk`，大小 2,580,940 字节。
+- SHA-256：`1812a83f30fc193786affce49b63455371241ffebdca394d9624849b2e526848`。
 - 日志/哈希：`evidence/rebuild-verification/build.log`、`apk.sha256`。
 - APK 内容：`AndroidManifest.xml`、`assets/glyphs.txt`、`assets/xposed_init`（`com.ruisui.fangsong.FangSongModule`）、`classes.dex`、签名文件。
-- 清单：package `com.ruisui.fangsong`，versionCode 105，versionName `6.0-safety-r6`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
+- 清单：package `com.ruisui.fangsong`，versionCode 106，versionName `6.0-safety-r7`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
 - 未执行安装、adb、设备操作。
 
 ## 5. 签名检查（离线）
@@ -87,5 +88,5 @@
 ## 8. 尚未验证（真实设备/运行时）
 
 - 未在真实三星笔记/LSPosed 环境安装或运行，所以 `SpenWPage.getObjectList()` 在该 Notes 版本的真实调用顺序、识别器候选零/字符索引格式、SDK 公开构造器与方法兼容性、实际字形渲染效果、真笔压感/侧键、LSPosed 日志与实际撤销/回滚行为均未验证。
-- v105 的页面归并修复（两个不同 wrapper/id 的真实对象列表是否共享对象 UUID/runtime handle、空白页第一笔/第二笔真实 2500ms 合并、真实换页清 undo、日志中 runtimeHandle 是否非零稳定）仅 JVM/静态验证，需主 agent 真机复测；v104 已通过的显式 `MemoListActivity` 启动保持；跨应用权限送达/拒绝、界面撤销、on/off 有序确认、onResume 刷新仍需真机持续验证。
+- v105 的页面归并修复仅 JVM/静态验证（v105 真机核心闭环已由主 agent 确认：首笔+第二笔合并、识别「八」、undo 恢复、重开不误转）；v106 的三种笔形实际观感/断墨、混排真实映射质量、公式 HME 模型存在性与 Image 可见性、公式 LaTeX 门槛、以及 v106 是否回归 v105 首笔/undo/换页隔离，全部需要主 agent 真机验收。识别准确率与公式编辑 UI 仍未实现/未验收。
 - 需后续在隔离、可回滚、经用户授权的环境中做真机冒烟；本分支按要求未安装、未重启、未触碰任何系统文件。

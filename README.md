@@ -14,7 +14,8 @@
 - 2500ms 静默防抖：任何新笔画都会取消并重启计时；转换期间用 `modifying` 防止自身写回递归触发。
 - 新增笔画按垂直间距拆成空间行；明显注释（孤立小点、长直线、闭合圈、涂黑、下划线/删除线）保持原样。
 - 只接受识别器**候选零**为纯中文、字库全覆盖，且识别器字符→笔画映射完整、顺序一致、不重叠的行；映射缺失、越界、重叠、混排、缺字时整行保留原笔迹。
-- 不做候选回退、笔画数重打分、混排局部替换、公式识别/渲染。
+- 不做候选回退与笔画数重打分（识别器只取候选零）。
+- v106 起可选：安全混排（默认关闭，只替换映射可靠且字形齐全的连续 CJK 段，英文/数字/标点保持原笔迹，整行一次事务）、可选公式（默认关闭，仅非中文行、HME 模型存在且 LaTeX 通过门槛时用公开 `SpenObjectImage` 呈现，失败保留原笔迹）、三种可切换笔形（`standard` 默认与 v105 一致，另有旧版 `bold`/`pressure`）。详见 `docs/FEATURES_V106.md`。
 - 字形来自模块内只读 `assets/glyphs.txt`；输出固定 `InkPen2`，颜色使用当前行原笔画颜色，按映射后的字格统一基线与字高渲染；沿用旧版中线平滑、加密采样、压力包络与时间戳逻辑。
 - 写回使用 `SpenWPage` 公开 `appendObject` / `removeObject`；先完整构造并追加全部新笔画，再删除原笔画；任何一步失败都回滚（删除已追加对象、恢复已删除原对象），不调用隐藏 native 方法。
 - 内存撤销最多 20 次，保存原始笔画快照；进程退出清空；页面切换清空。`ControlActivity` 提供「撤销最近一次仿宋转换」按钮，通过同一签名权限控制链发送 `op=undo` 有序广播；接收器返回明确结果 `ok`/`none`/`failed` 并在界面显示。撤销仅作用于当前 Samsung Notes 页面、当前 Notes 进程内最近一次转换，切换页面或退出 Notes 后历史清空。
@@ -31,7 +32,7 @@ bash test.sh    # 纯 Java 核心测试 + 控制面静态检查
 bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，不安装
 ```
 
-`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 105，versionName `6.0-safety-r6`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
+`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 106，versionName `6.0-safety-r7`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
 
 ## 控制（不用 adb）
 
@@ -43,8 +44,8 @@ bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，�
 
 - 无 `WPage_GetObjectList` hook 与隐藏 native `WPage_AppendObject`/`WPage_RemoveObject` 兜底。
 - 无候选回退（如 `I`→`工`）、无笔画数重打分、无候选替换；候选零不确定时直接保留。
-- 无混排中文分段替换；含非中文/映射不可靠时整行保留。
-- 无公式识别/渲染及 `SpenObjectFormula`/`SpenObjectImage` 链路。
+- 混排为可选（默认关闭）；映射不可靠时仍整行保留。
+- 无公式编辑 UI（v106 仅提供可选、默认关闭的公开 Image 呈现；`SpenObjectFormula`/`SpenObjectMath` 仍未使用）。
 - 无 `autoFormula` / `preferHanzi` 开关，只保留 `auto`。
 - 无映射缺失时的整行等分兜底布局。
 - 无旧版全部测试/注入广播操作（`addstroke`、`tryconvert`、`fangsong`、`formula`、`inktest`、`size`/`color`/`redall`、`shift`/`line`、`info`/`methods` 等）。

@@ -18,6 +18,12 @@ public final class GlyphRenderer {
     }
 
     public static List<StrokeSpec> render(List<List<Geom.Point>> glyphStrokes, Geom.Box cell, int color) {
+        return render(glyphStrokes, cell, color, InkStyle.STANDARD);
+    }
+
+    public static List<StrokeSpec> render(List<List<Geom.Point>> glyphStrokes, Geom.Box cell,
+            int color, InkStyle style) {
+        if (style == null) style = InkStyle.STANDARD;
         ArrayList<StrokeSpec> out = new ArrayList<StrokeSpec>();
         if (glyphStrokes == null || glyphStrokes.isEmpty() || cell == null
                 || !Geom.validBox(cell) || (cell.width() <= 0f && cell.height() <= 0f)) {
@@ -28,7 +34,7 @@ public final class GlyphRenderer {
             if (stroke == null || stroke.size() < 2) continue;
             StrokeSpec spec;
             try {
-                spec = buildStroke(stroke, cell, color, pen);
+                spec = buildStroke(stroke, cell, color, pen, style);
             } catch (Throwable t) {
                 return new ArrayList<StrokeSpec>();
             }
@@ -40,6 +46,12 @@ public final class GlyphRenderer {
 
     /** Returns null for malformed glyph points or coordinates outside safety bounds. */
     public static StrokeSpec buildStroke(List<Geom.Point> glyph, Geom.Box cell, int color, float penSize) {
+        return buildStroke(glyph, cell, color, penSize, InkStyle.STANDARD);
+    }
+
+    public static StrokeSpec buildStroke(List<Geom.Point> glyph, Geom.Box cell, int color,
+            float penSize, InkStyle style) {
+        if (style == null) style = InkStyle.STANDARD;
         if (glyph == null || glyph.size() < 2 || cell == null || !Geom.validBox(cell)) return null;
         float size = Math.max(cell.width(), cell.height());
         if (size <= 0f) return null;
@@ -107,17 +119,21 @@ public final class GlyphRenderer {
         int[] ts = new int[n];
         for (int k = 0; k < n; k++) {
             float t = k / (float) (n - 1);
-            float env;
-            if (t < 0.06f) env = 0.80f + 0.18f * (t / 0.06f);
-            else if (t > 0.90f) env = 0.98f * (1f - 0.28f * ((t - 0.90f) / 0.10f));
-            else env = 0.96f;
+            int before = Math.max(0, k - 1);
+            int after = Math.min(n - 1, k + 1);
+            float ldx = Math.abs(pts.get(after)[0] - pts.get(before)[0]);
+            float ldy = Math.abs(pts.get(after)[1] - pts.get(before)[1]);
+            float vertical = ldy / Math.max(0.001f, ldx + ldy);
             xs[k] = pts.get(k)[0];
             ys[k] = pts.get(k)[1];
-            pres[k] = env;
+            pres[k] = style.pressureAt(t, vertical);
             ts[k] = k * 8;
         }
+        float dx = raw.get(raw.size() - 1)[0] - raw.get(0)[0];
+        float dy = raw.get(raw.size() - 1)[1] - raw.get(0)[1];
         try {
-            return new StrokeSpec(FIXED_PEN_NAME, color, penSize, xs, ys, pres, ts);
+            return new StrokeSpec(FIXED_PEN_NAME, color, style.penSize(penSize, dx, dy),
+                    xs, ys, pres, ts);
         } catch (IllegalArgumentException e) {
             return null;
         }
