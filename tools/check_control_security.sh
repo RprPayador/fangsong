@@ -85,8 +85,15 @@ assert "register5.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
     "broadcaster permission / exported flag not passed to API 33 registration"
 assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, mainHandler)" in module_n, \
     "pre-33 fallback must still pass broadcaster permission"
-assert module_n.count("XposedBridge.hookMethod(") == 1, "exactly one targeted hook expected"
+# Three explicit public-method hooks on SpenWPage only: getObjectList (snapshot)
+# plus appendObject/appendObjectList (precise baseline). No hookAllMethods.
+assert module_n.count("XposedBridge.hookMethod(") == 3, "expected exactly three targeted hooks"
 assert "hookAllMethods" not in module
+assert 'wp.getMethod("appendObject", SamsungBridge.baseClass())' in module_n
+assert 'wp.getMethod("appendObjectList", ArrayList.class)' in module_n
+assert 'pageObj.getClass().getMethod("getObjectCount", boolean.class)' in module_n
+assert "if (modifying) return;" in module_n, "append hook must ignore module writes"
+assert "onUserAppend(" in module_n and "pageTracker.onUserAppend(" in module_n
 for bad in ("WPage_", "addstroke", "tryconvert", "inktest", "redall",
             "/dev", "/proc", "/sys", "mount", "binder"):
     assert bad not in module, "forbidden scope token in module: " + bad
@@ -199,6 +206,14 @@ assert "formulaEnabled" in converter_n and "mixedEnabled" in converter_n
 assert "if (!hasCjk && formulaEnabled && formula != null)" in converter_n, \
     "formula path must be CJK-free and opt-in only"
 assert "MixedPlanner.plan(" in converter_n
+assert "MappingCoverage.fullCoverage(" in converter_n, \
+    "whole-line CJK replacement must prove full map coverage"
+assert 'if (!hasCjk && formulaEnabled && formula != null)' in converter_n
+assert "FormulaGate.isPlausible(latex" in converter_n, "HME latex must still be gated"
+assert "formula gate rejected" not in converter_n, \
+    "weak HWR text must not block the HME call"
+coverage_src = read("src/com/ruisui/fangsong/core/MappingCoverage.java")
+assert "fullCoverage" in coverage_src and "expected == strokeCount" in norm(coverage_src)
 assert "Replacement.replace(runStrokes, additions, page, observer)" in converter_n, \
     "mixed conversion must be one transaction"
 mixed_src = read("src/com/ruisui/fangsong/core/MixedPlanner.java")
@@ -304,5 +319,5 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
 PY

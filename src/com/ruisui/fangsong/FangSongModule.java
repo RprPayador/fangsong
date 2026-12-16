@@ -38,7 +38,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 106;
+    static final int VERSION = 107;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -69,6 +69,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Handler mainHandler;
     static Runnable pendingTask;
     static int initRetryCount = 0;
+    static Object appendBeforePage;
+    static int appendBeforeCount = -1;
     static GlyphRepository glyphs;
 
     static Object recognizer;
@@ -178,6 +180,108 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
         });
         log("hooked SpenWPage.getObjectList v" + VERSION);
+        hookUserAppend(wp);
+    }
+
+    /**
+     * Optional precise-baseline hook on the public appendObject /
+     * appendObjectList methods. A cold-start first snapshot can already contain
+     * several strokes, so the exact index of a user append is the only reliable
+     * way to know how much ink is new. Module writes run with modifying=true and
+     * are ignored here.
+     */
+    private static void hookUserAppend(Class<?> wp) {
+        Method single = null;
+        Method list = null;
+        try { single = wp.getMethod("appendObject", SamsungBridge.baseClass()); }
+        catch (Throwable ignored) {}
+        try { list = wp.getMethod("appendObjectList", ArrayList.class); }
+        catch (Throwable ignored) {}
+        if (single == null && list == null) {
+            log("appendObject hook unavailable; getObjectList baseline only");
+            return;
+        }
+        XC_MethodHook appendHook = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (p.thisObject == null) return;
+                synchronized (lock) {
+                    if (modifying) return;
+                    appendBeforePage = p.thisObject;
+                    appendBeforeCount = publicObjectCount(p.thisObject);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.thisObject == null || p.hasThrowable()) return;
+                synchronized (lock) {
+                    if (modifying) return;
+                    if (appendBeforePage != p.thisObject || appendBeforeCount < 0) return;
+                    int added = appendedCount(p);
+                    if (added <= 0) return;
+                    int before = appendBeforeCount;
+                    appendBeforePage = null;
+                    appendBeforeCount = -1;
+                    onUserAppendLocked(p.thisObject, before, before + added);
+                }
+            }
+        };
+        try { if (single != null) XposedBridge.hookMethod(single, appendHook); }
+        catch (Throwable t) { logT("appendObject hook", t); }
+        try { if (list != null) XposedBridge.hookMethod(list, appendHook); }
+        catch (Throwable t) { logT("appendObjectList hook", t); }
+        log("hooked appendObject/appendObjectList v" + VERSION);
+    }
+
+    private static int publicObjectCount(Object pageObj) {
+        if (pageObj == null) return -1;
+        try {
+            Object v = pageObj.getClass().getMethod("getObjectCount", boolean.class).invoke(pageObj, false);
+            return v instanceof Integer ? (Integer) v : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private static int appendedCount(XC_MethodHook.MethodHookParam p) {
+        if (p.args == null || p.args.length == 0) return 0;
+        Object arg = p.args[0];
+        if (arg instanceof List) return ((List<?>) arg).size();
+        return arg == null ? 0 : 1;
+    }
+
+    private static void onUserAppendLocked(Object pageObj, int before, int after) {
+        if (before < 0 || after <= before) return;
+        ensureEnvironmentLocked();
+        if (!reg) regReceiverLocked();
+        if (lastList == null) {
+            // No snapshot yet: the append itself gives an exact baseline.
+            lastList = new ArrayList<Object>();
+        }
+        String id = pageIdOf(pageObj);
+        int runtimeHandle = pageRuntimeHandleOf(pageObj);
+        PageTracker.Decision decision = pageTracker.onUserAppend(
+                pageObj, id, runtimeHandle, before, after, autoEnabled);
+        if (!decision.accepted) {
+            log("append ignored: before=" + before + " after=" + after
+                    + " reason=" + decision.reason);
+            return;
+        }
+        page = pageObj;
+        if (id != null || decision.pageChanged) lastPageId = id;
+        autoBaseline = decision.baseline;
+        lastSeenSize = decision.lastSeen;
+        if (decision.clearUndo && !undoStack.isEmpty()) {
+            undoStack.clear();
+            log("append: page group changed; cleared in-memory undo");
+        }
+        log("append: wrapper=@" + Integer.toHexString(System.identityHashCode(pageObj))
+                + " id=" + id + " before=" + before + " after=" + after
+                + " baseline=" + decision.baseline + " reason=" + decision.reason);
+        if (decision.scheduleAuto) {
+            log("auto: append " + decision.baseline + "->" + decision.lastSeen
+                    + ", wait " + AUTO_DEBOUNCE_MS + " ms");
+            scheduleAutoLocked(AUTO_DEBOUNCE_MS);
+        }
     }
 
     private static String pageIdOf(Object p) {
@@ -413,6 +517,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static void processNewGroupLocked() throws Exception {
         if (!autoEnabled || !bridgeReady || page == null || lastList == null || modifying) return;
+        if (lastList.size() < lastSeenSize) refreshLastListLocked();
         int n = lastList.size();
         if (autoBaseline < 0) {
             autoBaseline = n;
@@ -474,6 +579,29 @@ public class FangSongModule implements IXposedHookLoadPackage {
             modifying = false;
             pageTracker.updateBaseline(autoBaseline, lastSeenSize);
             log("auto: baseline=" + autoBaseline);
+        }
+    }
+
+    /**
+     * Re-reads the public object list before converting. The appendObject hook
+     * knows the exact new-object range but the cached list may still be the
+     * previous snapshot; the read is done with modifying=true so the module's
+     * own call cannot re-enter the snapshot hook.
+     */
+    private static void refreshLastListLocked() {
+        if (page == null) return;
+        boolean previous = modifying;
+        modifying = true;
+        try {
+            Object v = page.getClass().getMethod("getObjectList").invoke(page);
+            if (v instanceof List) {
+                List<?> fresh = (List<?>) v;
+                if (fresh.size() >= lastList.size()) lastList = fresh;
+            }
+        } catch (Throwable t) {
+            logT("refreshLastList", t);
+        } finally {
+            modifying = previous;
         }
     }
 
