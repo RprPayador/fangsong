@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ruisui.fangsong" android:versionCode="49" android:versionName="4.9">
+    package="com.ruisui.fangsong" android:versionCode="50" android:versionName="5.0">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
     <application android:label="仿宋手写" android:icon="@android:drawable/ic_menu_edit" android:allowBackup="false">
         <activity android:name=".ControlActivity" android:label="仿宋手写开关"

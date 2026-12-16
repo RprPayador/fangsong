@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 49;
+    static final int VERSION = 50;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -398,15 +398,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static JSONObject medians;
     static void loadMedians() throws Exception {
         if (medians != null) return;
+        medians = loadGlyphAsset("fangsong.txt");
+        log("FandolFang skeletons loaded " + medians.length());
+    }
+
+    static JSONObject loadGlyphAsset(String name) throws Exception {
         long t0 = System.currentTimeMillis();
         Context mod = appCtx.createPackageContext("com.ruisui.fangsong", 2);
-        InputStream in = new GZIPInputStream(mod.getAssets().open("medians.txt"));
+        InputStream in = new GZIPInputStream(mod.getAssets().open(name));
         ByteArrayOutputStream bo = new ByteArrayOutputStream();
         byte[] b = new byte[8192]; int n;
         while ((n = in.read(b)) > 0) bo.write(b, 0, n);
         in.close();
-        medians = new JSONObject(new String(bo.toByteArray(), "UTF-8"));
-        log("medians loaded " + medians.length() + " in " + (System.currentTimeMillis() - t0) + "ms");
+        JSONObject glyphs = new JSONObject(new String(bo.toByteArray(), "UTF-8"));
+        log(name + " loaded " + glyphs.length() + " in " + (System.currentTimeMillis() - t0) + "ms");
+        return glyphs;
     }
 
     static boolean hasGlyph(String ch) {
@@ -415,150 +421,58 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return meds != null && meds.length() > 0;
     }
 
-    static class InkStyle {
-        final String name;
-        final float spacing, directionBase, directionVertical, entryMin, exitMin, pressureMin;
-        final float horizontalFactor, verticalFactor, diagonalFactor, dotFactor;
-        final int smoothPasses;
+    static final String FANGSONG_PEN = "com.samsung.android.sdk.pen.pen.preload.InkPen2";
 
-        InkStyle(String name, float spacing, float directionBase, float directionVertical,
-                float entryMin, float exitMin, float pressureMin, float horizontalFactor,
-                float verticalFactor, float diagonalFactor, float dotFactor, int smoothPasses) {
-            this.name = name;
-            this.spacing = spacing;
-            this.directionBase = directionBase;
-            this.directionVertical = directionVertical;
-            this.entryMin = entryMin;
-            this.exitMin = exitMin;
-            this.pressureMin = pressureMin;
-            this.horizontalFactor = horizontalFactor;
-            this.verticalFactor = verticalFactor;
-            this.diagonalFactor = diagonalFactor;
-            this.dotFactor = dotFactor;
-            this.smoothPasses = smoothPasses;
-        }
-    }
-
-    static final InkStyle OLD_INK = new InkStyle("old", 13f, 0.48f, 0.72f,
-            0.22f, 0.16f, 0.08f, 1.75f, 2.35f, 2.0f, 2.2f, 2);
-    static final InkStyle DENSE_INK = new InkStyle("dense", 4f, 0.48f, 0.72f,
-            0.22f, 0.16f, 0.08f, 1.75f, 2.35f, 2.0f, 2.2f, 2);
-    static final InkStyle PRESSURE_INK = new InkStyle("pressure", 4f, 0.84f, 0.30f,
-            0.72f, 0.70f, 0.70f, 1.75f, 2.35f, 2.0f, 2.2f, 2);
-    // Keep a healthy body and rounded, but not needle-thin, entry/exit. Dense
-    // samples prevent InkPen2 from rendering sparse low-pressure gaps.
-    static final InkStyle SOLID_INK = new InkStyle("solid", 4f, 0.90f, 0.20f,
-            0.78f, 0.75f, 0.75f, 1.55f, 1.85f, 1.70f, 1.80f, 2);
-    static final InkStyle BOLD_INK = new InkStyle("bold", 4f, 0.92f, 0.20f,
-            0.80f, 0.78f, 0.78f, 1.80f, 2.05f, 1.90f, 1.95f, 2);
-    static InkStyle productionInk = BOLD_INK;
-
-    static InkStyle inkStyleByName(String name) {
-        if ("old".equals(name)) return OLD_INK;
-        if ("dense".equals(name)) return DENSE_INK;
-        if ("pressure".equals(name)) return PRESSURE_INK;
-        if ("bold".equals(name)) return BOLD_INK;
-        return SOLID_INK;
-    }
-
-    // Convert one median polyline (in 1024 y-up space) into a stroke in cell rect.
-    static Object buildGlyphStroke(JSONArray med, RectF cell, int color, float basePen, String penName, Class<?> sc) throws Exception {
-        return buildGlyphStroke(med, cell, color, basePen, penName, sc, productionInk);
-    }
-
-    static Object buildGlyphStroke(JSONArray med, RectF cell, int color, float basePen, String penName,
-            Class<?> sc, InkStyle ink) throws Exception {
-        // parse
-        ArrayList<float[]> raw = new ArrayList<float[]>();
-        for (int k = 0; k < med.length(); k++) {
-            JSONArray p = med.getJSONArray(k);
-            raw.add(new float[]{ p.getInt(0), p.getInt(1) });
-        }
-        if (raw.size() == 0) return null;
-        // Chaikin smoothing (2 passes) for rounder Song/FangSong curves
-        ArrayList<float[]> smooth = raw;
-        for (int pass = 0; pass < ink.smoothPasses; pass++) {
-            if (smooth.size() < 3) break;
-            ArrayList<float[]> next = new ArrayList<float[]>();
-            next.add(smooth.get(0));
-            for (int k = 0; k + 1 < smooth.size(); k++) {
-                float[] a = smooth.get(k), c = smooth.get(k + 1);
-                next.add(new float[]{ a[0] * 0.75f + c[0] * 0.25f, a[1] * 0.75f + c[1] * 0.25f });
-                next.add(new float[]{ a[0] * 0.25f + c[0] * 0.75f, a[1] * 0.25f + c[1] * 0.75f });
-            }
-            next.add(smooth.get(smooth.size() - 1));
-            smooth = next;
-        }
+    // Render one centre line extracted from FandolFang. The extracted radius
+    // controls a fixed pen size, preserving the font's own weight contrast.
+    // No user pen-size multiplier, Chaikin rounding or Kai median is involved.
+    static Object buildGlyphStroke(JSONArray stroke, RectF cell, int color, Class<?> sc) throws Exception {
+        float radius = (float) stroke.getDouble(0);
+        JSONArray points = stroke.getJSONArray(1);
+        if (points.length() < 2) return null;
         float size = Math.max(cell.width(), cell.height());
         if (size < 12f) size = 12f;
-        float scale = size / 1024f;
+        float scale = size / 1000f;
         float ox = cell.left + (cell.width() - size) / 2f;
         float oy = cell.top + (cell.height() - size) / 2f;
-        // Densify in glyph units; production uses four units per sample.
         ArrayList<PointF> pts = new ArrayList<PointF>();
-        ArrayList<Float> pros = new ArrayList<Float>();
-        float spacing = ink.spacing;
-        for (int k = 0; k + 1 < smooth.size(); k++) {
-            float[] a = smooth.get(k), c = smooth.get(k + 1);
-            float dx = Math.abs(c[0] - a[0]), dy = Math.abs(c[1] - a[1]);
-            int sub = Math.max(1, (int) Math.ceil(Math.max(dx, dy) / spacing));
+        for (int k = 0; k + 1 < points.length(); k++) {
+            JSONArray a = points.getJSONArray(k), b = points.getJSONArray(k + 1);
+            float dx = b.getInt(0) - a.getInt(0), dy = b.getInt(1) - a.getInt(1);
+            int sub = Math.max(1, (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 3f));
             for (int s = 0; s < sub; s++) {
                 float t = s / (float) sub;
-                float mx = a[0] + (c[0] - a[0]) * t;
-                float my = a[1] + (c[1] - a[1]) * t;
-                pts.add(new PointF(ox + mx * scale, oy + (1024f - my) * scale));
-                pros.add(0f);
+                pts.add(new PointF(ox + (a.getInt(0) + dx * t) * scale,
+                        oy + (1000f - a.getInt(1) - dy * t) * scale));
             }
         }
-        float[] last = smooth.get(smooth.size() - 1);
-        pts.add(new PointF(ox + last[0] * scale, oy + (1024f - last[1]) * scale));
-        pros.add(0f);
+        JSONArray last = points.getJSONArray(points.length() - 1);
+        pts.add(new PointF(ox + last.getInt(0) * scale, oy + (1000f - last.getInt(1)) * scale));
         if (pts.size() < 2) return null;
         int n = pts.size();
         float[] pres = new float[n];
         int[] ts = new int[n];
         for (int k = 0; k < n; k++) {
             float t = k / (float) (n - 1);
-            PointF before = pts.get(Math.max(0, k - 1));
-            PointF after = pts.get(Math.min(n - 1, k + 1));
-            float dx = Math.abs(after.x - before.x), dy = Math.abs(after.y - before.y);
-            float vertical = dy / Math.max(0.001f, dx + dy);
-            // InkPen2 uses pressure for width: 横细、竖粗，撇捺居中。
-            float directional = ink.directionBase + ink.directionVertical * vertical;
-            float entry = t < 0.055f ? ink.entryMin + (1f - ink.entryMin) * (t / 0.055f) : 1f;
-            float exit = t > 0.94f ? Math.max(ink.exitMin, (1f - t) / 0.06f) : 1f;
-            // A small shoulder near the start/end gives 起笔、收笔 rather than
-            // a uniform centre-line, while the final taper avoids round blobs.
-            float shoulder = 1f;
-            if (t > 0.07f && t < 0.14f) shoulder = 1.10f;
-            if (vertical < 0.45f && t > 0.84f && t < 0.92f) shoulder = 1.16f;
-            pres[k] = Math.max(ink.pressureMin, Math.min(1.25f, directional * entry * exit * shoulder));
-            ts[k] = k * 8;
+            float entry = t < 0.045f ? 0.88f + 0.08f * (t / 0.045f) : 0.96f;
+            float exit = t > 0.94f ? Math.max(0.68f, (1f - t) / 0.06f) : 1f;
+            pres[k] = Math.max(0.68f, entry * exit);
+            ts[k] = k * 6;
         }
-        PointF[] arr = pts.toArray(new PointF[0]);
         Object ns = sc.getConstructor(String.class, PointF[].class, float[].class, int[].class)
-                .newInstance(penName, arr, pres, ts);
+                .newInstance(FANGSONG_PEN, pts.toArray(new PointF[0]), pres, ts);
         sc.getMethod("setColor", int.class).invoke(ns, color);
-        // FangSong weight: vertical thick, horizontal thin, diagonal medium
-        float dxs = smooth.get(smooth.size() - 1)[0] - smooth.get(0)[0];
-        float dys = smooth.get(smooth.size() - 1)[1] - smooth.get(0)[1];
-        float adx = Math.abs(dxs), ady = Math.abs(dys);
-        float factor;
-        if (adx + ady < 35f) factor = ink.dotFactor;
-        else if (ady > adx * 1.6f) factor = ink.verticalFactor;
-        else if (adx > ady * 1.8f) factor = ink.horizontalFactor;
-        else factor = ink.diagonalFactor;
-        sc.getMethod("setPenSize", float.class).invoke(ns, basePen * factor);
+        float fixedSize = Math.max(0.55f, Math.min(8f, 2f * radius * scale * 0.95f));
+        sc.getMethod("setPenSize", float.class).invoke(ns, fixedSize);
         return ns;
     }
 
-    // Generate glyph strokes for one character inside cell
+    // Generate fixed-style FandolFang strokes for one character inside cell.
     static void appendGlyph(String ch, RectF cell, int color, float basePen, String penName, Class<?> sc, ArrayList<Object> out) throws Exception {
-        JSONArray meds = medians.optJSONArray(ch);
-        if (meds == null) return;
-        for (int si = 0; si < meds.length(); si++) {
-            JSONArray med = meds.getJSONArray(si);
-            Object ns = buildGlyphStroke(med, cell, color, basePen, penName, sc);
+        JSONArray strokes = medians.optJSONArray(ch);
+        if (strokes == null) return;
+        for (int si = 0; si < strokes.length(); si++) {
+            Object ns = buildGlyphStroke(strokes.getJSONArray(si), cell, color, sc);
             if (ns != null) out.add(ns);
         }
     }
@@ -1283,7 +1197,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
             int color = (Integer) sc.getMethod("getColor").invoke(ref);
             float basePen = (Float) sc.getMethod("getPenSize").invoke(ref);
             String penName = (String) sc.getMethod("getPenName").invoke(ref);
-            InkStyle ink = inkStyleByName(variant);
             clearInkTest();
             synchronized (lock) {
                 modifying = true;
@@ -1299,7 +1212,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         if (meds != null) {
                             RectF cell = new RectF(cursor, y, cursor + side, y + side);
                             for (int si = 0; si < meds.length(); si++) {
-                                Object ns = buildGlyphStroke(meds.getJSONArray(si), cell, color, basePen, penName, sc, ink);
+                                Object ns = buildGlyphStroke(meds.getJSONArray(si), cell, color, sc);
                                 if (ns == null || !appendPageObject(ns, bc)) continue;
                                 inkTestObjects.add(ns);
                                 PointF[] pts = (PointF[]) sc.getMethod("getPoints").invoke(ns);
@@ -1314,7 +1227,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         }
                         cursor += side + 20f;
                     }
-                    log("inktest: variant=" + ink.name + " text=\"" + text + "\" strokes=" + strokes
+                    log("inktest: variant=fangsong text=\"" + text + "\" strokes=" + strokes
                             + " points=" + points + " pressure=" + minPressure + ".." + maxPressure
                             + " penSize=" + minSize + ".." + maxSize + " pen=" + penName
                             + " base=" + basePen + " at=" + x + "," + y);
