@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 52;
+    static final int VERSION = 53;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -423,90 +423,90 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     static final String FANGSONG_PEN = "com.samsung.android.sdk.pen.pen.preload.InkPen2";
 
-    // Render one centre line extracted from LXGW WenKai. The extracted radius
-    // controls a fixed pen size, preserving the font's own weight contrast.
-    // v51 adds Chaikin sub-division (handwriting flow), a tapered brush
-    // pressure envelope (light entry, firm middle, flicked exit) and a very
-    // slight organic wobble + slant so the skeleton does not look like a
-    // mechanical hairline font.
-    static Object buildGlyphStroke(JSONArray stroke, RectF cell, int color, Class<?> sc) throws Exception {
-        float radius = (float) stroke.getDouble(0);
-        JSONArray points = stroke.getJSONArray(1);
-        if (points.length() < 2) return null;
+    // One median stroke from Make Me a Hanzi == exactly one pen stroke, so the
+    // output is made of the same kind of objects as real handwriting: a single
+    // continuous SpenObjectStroke per stroke of the character (never a pile of
+    // fragments). Medians are 1024-unit, y-up, already smooth; we only densify
+    // them and soften the corners slightly so the round pen glides.
+    static Object buildGlyphStroke(JSONArray stroke, RectF cell, int color, float penSize, Class<?> sc) throws Exception {
+        if (stroke == null || stroke.length() < 2) return null;
         float size = Math.max(cell.width(), cell.height());
         if (size < 12f) size = 12f;
-        float scale = size / 1000f;
+        float scale = size / 1024f;
         float ox = cell.left + (cell.width() - size) / 2f;
         float oy = cell.top + (cell.height() - size) / 2f;
+
         ArrayList<float[]> raw = new ArrayList<float[]>();
-        for (int k = 0; k + 1 < points.length(); k++) {
-            JSONArray a = points.getJSONArray(k), b = points.getJSONArray(k + 1);
-            float dx = b.getInt(0) - a.getInt(0), dy = b.getInt(1) - a.getInt(1);
-            int sub = Math.max(1, (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 6f));
-            for (int s = 0; s < sub; s++) {
-                float t = s / (float) sub;
-                raw.add(new float[]{ ox + (a.getInt(0) + dx * t) * scale,
-                        oy + (1000f - a.getInt(1) - dy * t) * scale });
-            }
+        for (int k = 0; k < stroke.length(); k++) {
+            JSONArray pt = stroke.getJSONArray(k);
+            float gx = (float) pt.getDouble(0), gy = (float) pt.getDouble(1);
+            raw.add(new float[]{ ox + gx * scale, oy + (1024f - gy) * scale });
         }
-        JSONArray last = points.getJSONArray(points.length() - 1);
-        raw.add(new float[]{ ox + last.getInt(0) * scale, oy + (1000f - last.getInt(1)) * scale });
         if (raw.size() < 2) return null;
-        // Chaikin sub-division makes the stroke flow instead of looking like
-        // a polygonal font outline (two rounds keep corners soft but not blobby).
-        for (int it = 0; it < 2 && raw.size() >= 3; it++) {
+
+        // Chaikin once: keeps the stroke flowing without rounding the
+        // character's real corners away.
+        if (raw.size() >= 3) {
             ArrayList<float[]> nx = new ArrayList<float[]>(raw.size() * 2);
             nx.add(raw.get(0));
             for (int k = 0; k + 1 < raw.size(); k++) {
                 float[] a = raw.get(k), c = raw.get(k + 1);
-                nx.add(new float[]{ a[0] * 0.75f + c[0] * 0.25f, a[1] * 0.75f + c[1] * 0.25f });
-                nx.add(new float[]{ a[0] * 0.25f + c[0] * 0.75f, a[1] * 0.25f + c[1] * 0.75f });
+                nx.add(new float[]{ a[0] * 0.78f + c[0] * 0.22f, a[1] * 0.78f + c[1] * 0.22f });
+                nx.add(new float[]{ a[0] * 0.22f + c[0] * 0.78f, a[1] * 0.22f + c[1] * 0.78f });
             }
             nx.add(raw.get(raw.size() - 1));
             raw = nx;
         }
-        int n = raw.size();
-        float[] xs = new float[n], ys = new float[n];
-        float cx = cell.left + cell.width() / 2f, cy = cell.top + cell.height() / 2f;
-        for (int k = 0; k < n; k++) {
-            float x = raw.get(k)[0], y = raw.get(k)[1];
-            // slight rightward lean (like natural pen posture), tiny wobble
-            x += (y - cy) * 0.045f;
-            float wob = (float) Math.sin(k * 1.7f + radius) * 0.0035f * size;
-            float nx2 = (k + 1 < n) ? raw.get(k + 1)[1] - y : 0f;
-            float ny2 = (k + 1 < n) ? -(raw.get(k + 1)[0] - x) : 0f;
-            float nl = (float) Math.hypot(nx2, ny2);
-            if (nl > 0.001f) { x += nx2 / nl * wob; y += ny2 / nl * wob; }
-            xs[k] = x; ys[k] = y;
+
+        // Densify so the round pen draws a clean curve (no long straight chords).
+        ArrayList<PointF> pts = new ArrayList<PointF>();
+        float step = Math.max(1.6f, size / 90f);
+        for (int k = 0; k + 1 < raw.size(); k++) {
+            float[] a = raw.get(k), c = raw.get(k + 1);
+            float dx = c[0] - a[0], dy = c[1] - a[1];
+            int sub = Math.max(1, (int) Math.ceil((float) Math.hypot(dx, dy) / step));
+            for (int t = 0; t < sub; t++) {
+                float u = t / (float) sub;
+                pts.add(new PointF(a[0] + dx * u, a[1] + dy * u));
+            }
         }
-        PointF[] pts = new PointF[n];
+        float[] lastP = raw.get(raw.size() - 1);
+        pts.add(new PointF(lastP[0], lastP[1]));
+        int n = pts.size();
+        if (n < 2) return null;
+
         float[] pres = new float[n];
         int[] ts = new int[n];
         for (int k = 0; k < n; k++) {
-            pts[k] = new PointF(xs[k], ys[k]);
             float t = k / (float) (n - 1);
-            // brush envelope: light touchdown, firm middle, flicked exit
+            // gentle handwriting feel: slightly lighter touch-down and lift-off
             float env;
-            if (t < 0.08f) env = 0.56f + 0.40f * (t / 0.08f);
-            else if (t > 0.86f) env = 0.96f * (1f - 0.62f * ((t - 0.86f) / 0.14f));
-            else env = 0.94f + 0.05f * (float) Math.sin(Math.PI * (t - 0.08f) / 0.78f);
-            pres[k] = Math.max(0.30f, Math.min(1.0f, env));
-            ts[k] = k * 6;
+            if (t < 0.06f) env = 0.80f + 0.18f * (t / 0.06f);
+            else if (t > 0.90f) env = 0.98f * (1f - 0.28f * ((t - 0.90f) / 0.10f));
+            else env = 0.96f;
+            pres[k] = env;
+            ts[k] = k * 8;
         }
         Object ns = sc.getConstructor(String.class, PointF[].class, float[].class, int[].class)
-                .newInstance(FANGSONG_PEN, pts, pres, ts);
+                .newInstance(FANGSONG_PEN, pts.toArray(new PointF[0]), pres, ts);
         sc.getMethod("setColor", int.class).invoke(ns, color);
-        float fixedSize = Math.max(0.55f, Math.min(8f, 2f * radius * scale * 0.95f));
-        sc.getMethod("setPenSize", float.class).invoke(ns, fixedSize);
+        sc.getMethod("setPenSize", float.class).invoke(ns, penSize);
         return ns;
     }
 
-    // Generate fixed-style LXGW WenKai strokes for one character inside cell.
+    // Fixed stroke weight relative to the character cell: the round InkPen2 has
+    // no weight contrast of its own, so the width comes from the size only.
+    static float glyphPenSize(RectF cell) {
+        float size = Math.max(cell.width(), cell.height());
+        return Math.max(1.1f, Math.min(7.5f, size * 0.058f));
+    }
+
     static void appendGlyph(String ch, RectF cell, int color, float basePen, String penName, Class<?> sc, ArrayList<Object> out) throws Exception {
         JSONArray strokes = medians.optJSONArray(ch);
         if (strokes == null) return;
+        float pen = glyphPenSize(cell);
         for (int si = 0; si < strokes.length(); si++) {
-            Object ns = buildGlyphStroke(strokes.getJSONArray(si), cell, color, sc);
+            Object ns = buildGlyphStroke(strokes.getJSONArray(si), cell, color, pen, sc);
             if (ns != null) out.add(ns);
         }
     }
@@ -1246,7 +1246,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         if (meds != null) {
                             RectF cell = new RectF(cursor, y, cursor + side, y + side);
                             for (int si = 0; si < meds.length(); si++) {
-                                Object ns = buildGlyphStroke(meds.getJSONArray(si), cell, color, sc);
+                                Object ns = buildGlyphStroke(meds.getJSONArray(si), cell, color, glyphPenSize(cell), sc);
                                 if (ns == null || !appendPageObject(ns, bc)) continue;
                                 inkTestObjects.add(ns);
                                 PointF[] pts = (PointF[]) sc.getMethod("getPoints").invoke(ns);
