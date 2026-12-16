@@ -63,6 +63,11 @@ public class ControlActivity extends Activity {
         content.addView(button("开启自动转换", new View.OnClickListener() {
             @Override public void onClick(View v) { setAuto(true); }
         }));
+        content.addView(button("撤销最近一次仿宋转换", new View.OnClickListener() {
+            @Override public void onClick(View v) { undoLast(); }
+        }));
+        content.addView(text("撤销仅作用于当前 Samsung Notes 页面、当前 Notes 进程内最近一次转换；退出 Notes 或切换页面后历史清空。", 16,
+                Color.rgb(100, 100, 100)));
         content.addView(button("打开三星笔记", new View.OnClickListener() {
             @Override public void onClick(View v) { openNotes(); }
         }));
@@ -95,7 +100,7 @@ public class ControlActivity extends Activity {
             return;
         }
         Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra("op", enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
+                .putExtra(ControlProtocol.EXTRA_OP, enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
         // Sender-side permission is granted by uses-permission in our own
         // manifest; the receiver checks it via broadcastPermission.
         sendBroadcast(intent);
@@ -110,19 +115,55 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法查询状态。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION).putExtra("op", ControlProtocol.OP_STATUS);
+        Intent intent = new Intent(ControlProtocol.ACTION)
+                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_STATUS);
         // Receiver permission is deliberately null: Notes does not hold and
         // must not be asked to declare this module permission.
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 Bundle extras = getResultExtras(false);
-                if (getResultCode() != 1 || extras == null || !extras.containsKey("auto")) {
+                if (getResultCode() != ControlProtocol.RESULT_HANDLED || extras == null
+                        || !extras.containsKey(ControlProtocol.EXTRA_AUTO)) {
                     stateView.setText("未收到三星笔记回应。请先打开三星笔记，再返回这里操作。");
                     return;
                 }
-                boolean enabled = extras.getBoolean("auto", false);
+                boolean enabled = extras.getBoolean(ControlProtocol.EXTRA_AUTO, false);
                 stateView.setText(enabled ? "当前：自动转换已开启" : "当前：自动转换已关闭（安全）");
                 stateView.setTextColor(enabled ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
+            }
+        }, handler, Activity.RESULT_CANCELED, null, null);
+    }
+
+    private void undoLast() {
+        if (!hasControlPermission()) {
+            stateView.setText("缺少同签名控制权限，无法发送撤销指令。");
+            return;
+        }
+        Intent intent = new Intent(ControlProtocol.ACTION)
+                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_UNDO);
+        stateView.setText("正在撤销最近一次转换…");
+        stateView.setTextColor(Color.rgb(25, 25, 25));
+        // Same signature-protected ordered broadcast chain; receiverPermission
+        // stays null so Notes does not need to declare this permission.
+        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                if (getResultCode() != ControlProtocol.RESULT_HANDLED || extras == null
+                        || !extras.containsKey(ControlProtocol.EXTRA_UNDO_RESULT)) {
+                    stateView.setText("未收到三星笔记回应，无法确认撤销结果。请先打开三星笔记，再返回这里操作。");
+                    return;
+                }
+                String result = extras.getString(ControlProtocol.EXTRA_UNDO_RESULT);
+                if (ControlProtocol.UNDO_OK.equals(result)) {
+                    stateView.setText("撤销成功：已恢复当前页面最近一次转换的原笔迹。");
+                    stateView.setTextColor(Color.rgb(0, 110, 55));
+                } else if (ControlProtocol.UNDO_NONE.equals(result)) {
+                    stateView.setText("无可撤销：当前页面没有本进程内最近一次转换。");
+                    stateView.setTextColor(Color.rgb(100, 100, 100));
+                } else {
+                    stateView.setText("撤销失败：未能确认原笔迹恢复，请保持页面并查看日志。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                }
             }
         }, handler, Activity.RESULT_CANCELED, null, null);
     }

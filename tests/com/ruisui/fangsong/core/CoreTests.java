@@ -623,5 +623,15 @@ public final class CoreTests {
         check(!ControlProtocol.isAllowedOp("addstroke"), "legacy injection op rejected");
         check(!ControlProtocol.isAllowedOp("formula"), "legacy formula op rejected");
         check(!ControlProtocol.isAllowedOp("redall"), "legacy page mutation op rejected");
+        checkEq(ControlProtocol.EXTRA_OP, "op", "op extra key");
+        checkEq(ControlProtocol.EXTRA_AUTO, "auto", "auto extra key");
+        checkEq(ControlProtocol.EXTRA_UNDO_RESULT, "undoResult", "undo result extra key");
+        checkEq(ControlProtocol.RESULT_HANDLED, 1, "ordered broadcast handled result code");
+        checkEq(ControlProtocol.UNDO_OK, "ok", "undo ok result");
+        checkEq(ControlProtocol.UNDO_NONE, "none", "undo none result");
+        checkEq(ControlProtocol.UNDO_FAILED, "failed", "undo failed result");
+        check(!ControlProtocol.UNDO_OK.equals(ControlProtocol.UNDO_NONE)
+                && !ControlProtocol.UNDO_NONE.equals(ControlProtocol.UNDO_FAILED),
+                "undo result codes are distinct");
     }
 }

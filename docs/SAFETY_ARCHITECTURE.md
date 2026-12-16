@@ -54,7 +54,8 @@
 - 删除旧版所有测试/破坏性广播操作：`addstroke`、`tryconvert`、`fangsong`、`formula`、`inktest`、`inkclear`、`size`、`color`、`redall`、`shift`、`line`、`info`、`methods`、`recog`、`latex`、`formulaon`、`formulaoff`、`preferhanzi`。
 - 模块清单声明 `com.ruisui.fangsong.permission.CONTROL`，`protectionLevel="signature"`；模块 App 自身通过 `<uses-permission>` 请求该权限，供独立进程的 `ControlActivity` 作为发送者使用。**不要求 Notes 声明任何权限**。
 - Notes 进程内动态接收器仅在 API 33+ 通过 5 参重载 `registerReceiver(BroadcastReceiver, IntentFilter, String broadcastPermission, Handler, int flags)` 注册：`broadcastPermission` 为上述 signature 权限，flags 显式取 `Context.RECEIVER_EXPORTED`（旧编译 SDK 无该常量，因此运行时反射读取，缺失则 fail-closed 不注册），以允许独立模块 App 进程送达；同时权限检查保证任意第三方 App 或无权限 adb shell 无法 on/off/undo/status。API <33 使用带同一 `broadcastPermission` 的 4 参重载。绝不使用无权限公开导出或 3 参无权限注册。
-- `ControlActivity` 仅保留状态显示、关闭、开启、打开三星笔记四个动作，复用上述 `status`/`on`/`off`；发送前用 `checkSelfPermission` 校验自身签名权限；`sendOrderedBroadcast` 的 `receiverPermission` 传 `null`，不要求 Notes 持有/声明该权限。
+- `ControlActivity` 仅保留状态显示、关闭、开启、撤销最近一次仿宋转换、打开三星笔记五个动作，复用上述 `status`/`on`/`off`/`undo`；发送前用 `checkSelfPermission` 校验自身签名权限；`status` 与 `undo` 的 `sendOrderedBroadcast` 的 `receiverPermission` 传 `null`，不要求 Notes 持有/声明该权限。
+- 撤销按钮使用同一 `ControlProtocol.OP_UNDO` 有序广播；Notes 进程接收器把 `doUndoLocked()` 结果写入 extras（`undoResult=ok/none/failed`）并设置 `RESULT_HANDLED`，ControlActivity 将成功/无可撤销/失败明确显示在界面；界面说明撤销仅作用于当前页面、当前 Notes 进程内最近一次转换（切换页面或退出 Notes 后清空）。没有为 undo 放开权限或新增导出入口。
 - 静态验证覆盖：清单 signature protectionLevel + uses-permission、API 33 5 参注册与 `RECEIVER_EXPORTED`/`broadcastPermission`、无 3 参无权限注册、无危险 op、ControlActivity 发送链。真机权限授予、跨进程送达与第三方拒绝行为仍需隔离真机验证。
 
 ### 2.6 可测试的纯 Java 核心
@@ -66,7 +67,7 @@
 - `MarkerFilter`：注释过滤（纯几何）。
 - `Replacement`：追加/删除事务与回滚，记录可观察生命周期。
 - `Converter`：识别→校验→布局→构造→事务的完整纯 Java 转换管线，所有异常内部回退。
-- `ControlProtocol`：广播 action、signature 权限名、四个允许 op 的常量和 allow-list。
+- `ControlProtocol`：广播 action、signature 权限名、四个允许 op 的常量与 allow-list、op/auto/undoResult extras 键、handled 结果码及 undo `ok`/`none`/`failed` 结果常量。
 - `SafeCall`：统一 Throwable 兜底。
 
 ## 3. 旧版功能清单（来自 README、源码与 git 历史，未猜测）
@@ -112,5 +113,5 @@
    - 笔型生命周期：固定 `InkPen2`、颜色/字格笔宽、先追加后删除顺序、成功/追加失败/删除失败/回滚失败的状态与页面一致性。
    - 异常回退：识别异常、识别空结果、非中文/混排、缺字、映射缺失/越界/重叠、字形构造异常、追加失败、删除失败、注释过滤、`SafeCall` 兜底，全部不抛出且不丢原笔迹。
 2. `bash build.sh`：现有 Android javac/D8/aapt/zipalign/apksigner 工具链编译出 `build/fangsong-p0.apk`，只读检查 APK 内容与清单，不安装。
-3. 静态边界检查（`tools/check_control_security.sh`，已接入 `test.sh`）：确认新代码不含 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本操作，不含 `WPage_` native 反射调用、不含 `hookAllMethods`、不含危险广播 op；并确认清单 signature 权限声明/请求、API 33 5 参 `registerReceiver` + `RECEIVER_EXPORTED` + `broadcastPermission`、无无权限导出/3 参注册、`ControlActivity` 发送链与 `null` receiverPermission；若 `build/fangsong-p0.apk` 存在则同时校验 APK 清单。
+3. 静态边界检查（`tools/check_control_security.sh`，已接入 `test.sh`）：确认新代码不含 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本操作，不含 `WPage_` native 反射调用、不含 `hookAllMethods`、不含危险广播 op；并确认清单 signature 权限声明/请求、API 33 5 参 `registerReceiver` + `RECEIVER_EXPORTED` + `broadcastPermission`、无无权限导出/3 参注册、`ControlActivity` 包含撤销按钮且 status/undo 发送链均使用 `null` receiverPermission、undo 权限守卫与 `ok`/`none`/`failed` UI 分支、Notes 端 undo 结果回传；若 `build/fangsong-p0.apk` 存在则同时校验 APK 清单。
 4. 明确未验证：真实三星笔记进程内的 hook 生效、识别器实际返回映射格式、Samsung SDK 构造器兼容性、真笔压感、LSPosed 安装与撤销栈实际行为；以及跨应用控制权限实际授予、Notes 进程内动态接收器在 API 33+/Android 14 上能否送达有序广播、第三方 App/adb 是否实际被拒——这些仅做静态检查与主机测试，必须后续在隔离/备份环境中由用户授权验证。

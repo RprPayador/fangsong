@@ -465,10 +465,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return out;
     }
 
-    private static void doUndoLocked() {
+    private static String doUndoLocked() {
         if (page == null || undoStack.isEmpty()) {
             log("undo: nothing");
-            return;
+            return ControlProtocol.UNDO_NONE;
         }
         UndoEntry entry = undoStack.get(undoStack.size() - 1);
         boolean samePage = entry.pageId != null && lastPageId != null
@@ -476,15 +476,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (!samePage) {
             log("undo: page changed; clearing stale history");
             undoStack.clear();
-            return;
+            return ControlProtocol.UNDO_NONE;
         }
         try {
             ArrayList<Object> restored = new ArrayList<Object>();
             for (SamsungBridge.StrokeData data : entry.originals) restored.add(data.build());
-            if (restored.isEmpty() || entry.added.isEmpty()) return;
+            if (restored.isEmpty() || entry.added.isEmpty()) {
+                log("undo: invalid history entry");
+                return ControlProtocol.UNDO_FAILED;
+            }
             if (modifying) {
                 log("undo: busy");
-                return;
+                return ControlProtocol.UNDO_FAILED;
             }
             modifying = true;
             try {
@@ -495,18 +498,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     lastSeenSize = -1;
                     log("undo: removedAdded=" + r.removed.size() + " restored=" + r.added.size()
                             + " depth=" + undoStack.size());
-                } else {
-                    log("undo failed: " + r.error + " rollbackComplete=" + r.rollbackComplete);
-                    if (!r.rollbackComplete) {
-                        autoBaseline = -1;
-                        lastSeenSize = -1;
-                    }
+                    return ControlProtocol.UNDO_OK;
                 }
+                log("undo failed: " + r.error + " rollbackComplete=" + r.rollbackComplete);
+                if (!r.rollbackComplete) {
+                    autoBaseline = -1;
+                    lastSeenSize = -1;
+                }
+                return ControlProtocol.UNDO_FAILED;
             } finally {
                 modifying = false;
             }
         } catch (Throwable t) {
             logT("doUndo", t);
+            return ControlProtocol.UNDO_FAILED;
         }
     }
 
@@ -554,7 +559,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void handleBroadcast(BroadcastReceiver self, Intent intent) {
-        String op = intent == null ? null : intent.getStringExtra("op");
+        String op = intent == null ? null : intent.getStringExtra(ControlProtocol.EXTRA_OP);
         log("bc op=" + op);
         synchronized (lock) {
             try {
@@ -565,8 +570,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 if (ControlProtocol.OP_STATUS.equals(op)) {
                     String state = "auto=" + autoEnabled;
                     Bundle values = new Bundle();
-                    values.putBoolean("auto", autoEnabled);
-                    self.setResultCode(1);
+                    values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled);
+                    self.setResultCode(ControlProtocol.RESULT_HANDLED);
                     self.setResultData(state);
                     self.setResultExtras(values);
                     log("status: " + state + " baseline=" + autoBaseline
@@ -587,7 +592,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     cancelPendingLocked();
                     log("auto OFF");
                 } else if (ControlProtocol.OP_UNDO.equals(op)) {
-                    doUndoLocked();
+                    String undo = doUndoLocked();
+                    Bundle values = new Bundle();
+                    values.putString(ControlProtocol.EXTRA_UNDO_RESULT, undo);
+                    self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                    self.setResultData("undo=" + undo);
+                    self.setResultExtras(values);
+                    log("undo result=" + undo + " depth=" + undoStack.size());
                 }
             } catch (Throwable t) {
                 logT("bc op=" + op, t);

@@ -17,6 +17,15 @@ public final class ControlProtocol {
     public static final String OP_OFF = "off";
     public static final String OP_UNDO = "undo";
 
+    public static final String EXTRA_OP = "op";
+    public static final String EXTRA_AUTO = "auto";
+    public static final String EXTRA_UNDO_RESULT = "undoResult";
+    public static final int RESULT_HANDLED = 1;
+
+    public static final String UNDO_OK = "ok";
+    public static final String UNDO_NONE = "none";
+    public static final String UNDO_FAILED = "failed";
+
     private static final String[] ALLOWED_OPS = {OP_STATUS, OP_ON, OP_OFF, OP_UNDO};
 
     public static boolean isAllowedOp(String op) {

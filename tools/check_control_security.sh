@@ -43,6 +43,12 @@ assert 'ACTION = "%s"' % ACTION in protocol
 assert 'PERMISSION = "%s"' % PERM in protocol
 for op in ("status", "on", "off", "undo"):
     assert 'OP_%s = "%s"' % (op.upper(), op) in protocol
+assert 'EXTRA_OP = "op"' in protocol
+assert 'EXTRA_AUTO = "auto"' in protocol
+assert 'EXTRA_UNDO_RESULT = "undoResult"' in protocol
+assert "RESULT_HANDLED = 1" in protocol
+assert 'UNDO_OK = "ok"' in protocol and 'UNDO_NONE = "none"' in protocol
+assert 'UNDO_FAILED = "failed"' in protocol
 for bad in ("addstroke", "tryconvert", "formula", "inktest", "redall", "shift", "methods"):
     assert '"%s"' % bad not in protocol, "dangerous op in protocol: " + bad
 assert "isAllowedOp" in protocol and "isControlPermission" in protocol
@@ -65,6 +71,16 @@ assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
 assert module_n.count("XposedBridge.hookMethod(") == 1, "exactly one targeted hook expected"
 assert "hookAllMethods" not in module
 assert "ControlProtocol.isAllowedOp(op)" in module_n
+assert "values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled)" in module_n
+assert "private static String doUndoLocked()" in module
+assert "return ControlProtocol.UNDO_NONE" in module
+assert "return ControlProtocol.UNDO_OK" in module
+assert "return ControlProtocol.UNDO_FAILED" in module
+assert "ControlProtocol.OP_UNDO.equals(op)" in module_n
+assert "String undo = doUndoLocked()" in module_n
+assert "values.putString(ControlProtocol.EXTRA_UNDO_RESULT, undo)" in module_n
+assert 'self.setResultData("undo=" + undo)' in module_n
+assert "self.setResultCode(ControlProtocol.RESULT_HANDLED)" in module_n
 for bad in ("WPage_", "addstroke", "tryconvert", "formula", "inktest", "redall",
             "SpenObjectFormula", "SpenHme", "/dev", "/proc", "/sys", "mount", "binder"):
     assert bad not in module, "forbidden scope token in module: " + bad
@@ -77,9 +93,23 @@ assert "ControlProtocol.OP_ON" in activity and "ControlProtocol.OP_OFF" in activ
 assert "ControlProtocol.OP_STATUS" in activity
 assert 'checkSelfPermission(ControlProtocol.PERMISSION)' in activity
 assert "sendBroadcast(intent)" in activity_n
-assert "sendOrderedBroadcast(intent, null," in activity_n, \
-    "status query must pass null receiverPermission (Notes must not need permission)"
+assert activity_n.count("sendOrderedBroadcast(intent, null,") >= 2, \
+    "status and undo must pass null receiverPermission (Notes must not need permission)"
 assert ACTION not in activity, "activity should use shared ControlProtocol.ACTION"
+assert 'button("撤销最近一次仿宋转换"' in activity, "visible undo button missing"
+assert "undoLast()" in activity
+assert "ControlProtocol.OP_UNDO" in activity
+assert "ControlProtocol.EXTRA_UNDO_RESULT" in activity
+assert "ControlProtocol.UNDO_OK" in activity and "ControlProtocol.UNDO_NONE" in activity
+assert "ControlProtocol.RESULT_HANDLED" in activity
+assert "ControlProtocol.EXTRA_AUTO" in activity
+undo_method = re.search(r"private void undoLast\(\)\s*\{(.*?)\n    \}", activity, re.S)
+assert undo_method is not None, "undoLast method not found"
+undo_body = norm(undo_method.group(1))
+assert "if (!hasControlPermission())" in undo_body, "undo must check signature permission"
+assert "sendOrderedBroadcast(intent, null," in undo_body, "undo send chain must keep null receiverPermission"
+for ui_text in ("撤销成功", "无可撤销", "撤销失败", "当前 Samsung Notes 页面", "当前 Notes 进程内最近一次转换"):
+    assert ui_text in activity, "missing undo UI feedback/scope text: " + ui_text
 for bad in ("addstroke", "tryconvert", "formula", "inktest", "redall"):
     assert bad not in activity, "dangerous op in activity: " + bad
 
