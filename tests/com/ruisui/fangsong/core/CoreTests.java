@@ -31,6 +31,8 @@ public final class CoreTests {
         testAppendBaseline();
         testObjectAddedEvents();
         testFormulaDiagnostics();
+        testFormulaSizing();
+        testClosedNoteLogPolicy();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -1682,5 +1684,70 @@ public final class CoreTests {
         cjk.recText = "工";
         cjk.run();
         checkEq(cjk.formulaFailures.size(), 0, "formula diag: CJK path reports nothing");
+    }
+
+    private static void testFormulaSizing() {
+        // v109 bug: font came from the ink WIDTH, so a 12430px-wide line got
+        // font 1188 and an 8078x2023 layout that FormulaGate then rejected.
+        float wide = FormulaSizing.fontSize(12430f, 180f);
+        check(wide <= FormulaSizing.MAX_FONT, "sizing: wide box font stays bounded");
+        check(Math.abs(wide - 117f) < 0.01f, "sizing: wide box font derives from height only");
+        check(FormulaSizing.fontSize(12430f, 180f) == FormulaSizing.fontSize(200f, 180f),
+                "sizing: font is independent of ink width");
+        checkEq(FormulaSizing.fontSize(100f, 20f), FormulaSizing.MIN_FONT,
+                "sizing: tiny box clamped to minimum");
+        checkEq(FormulaSizing.fontSize(100f, 100000f), FormulaSizing.MAX_FONT,
+                "sizing: huge box clamped to maximum");
+        checkEq(FormulaSizing.fontSize(100f, 400f), 160f, "sizing: normal height capped at 160");
+        checkEq(FormulaSizing.fontSize(100f, 200f), 130f, "sizing: height ratio applied");
+        checkEq(FormulaSizing.fontSize(Float.NaN, Float.NaN), FormulaSizing.MIN_FONT,
+                "sizing: NaN box falls back to minimum");
+
+        // Quadratic blow-up guard: with a height-driven font the same formula
+        // layout must not scale with the square of the ink width.
+        int layoutWide = (int) (2000f * (wide / FormulaSizing.MAX_FONT));
+        check(layoutWide < FormulaGate.MAX_BITMAP_EDGE,
+                "sizing: wide formula layout stays under the bitmap edge limit");
+        check(FormulaSizing.isSaneFor(12430f, 180f, 4000, 900),
+                "sizing: 4000x900 layout accepted for a wide box");
+        check(!FormulaSizing.isSaneFor(12430f, 180f, 8078, 2023),
+                "sizing: v109 8078x2023 layout still rejected by the gate");
+        check(!FormulaSizing.isSaneFor(12430f, 180f, 0, 900),
+                "sizing: zero-width layout rejected");
+        check(!FormulaSizing.isSaneFor(12430f, 180f, 4097, 900),
+                "sizing: over-limit width rejected");
+
+        // The old width-driven formula would have produced an absurd font.
+        float oldStyle = Math.max(36f, Math.max(12430f, 180f) * 0.65f);
+        check(oldStyle > FormulaSizing.MAX_FONT * 5f,
+                "sizing: old width-driven font was far beyond the new cap");
+        check(FormulaSizing.fontSize(12430f, 180f) < oldStyle / 5f,
+                "sizing: new font is far below the old width-driven value");
+    }
+
+    private static void testClosedNoteLogPolicy() {
+        ClosedNoteLogPolicy policy = new ClosedNoteLogPolicy(4, 10);
+        check(policy.shouldLog(1), "log policy: first closed note logged once");
+        check(!policy.shouldLog(2), "log policy: second closed note silent");
+        check(!policy.shouldLog(3), "log policy: third closed note silent");
+        check(policy.shouldLog(4), "log policy: summary at the report interval");
+        check(!policy.shouldLog(5), "log policy: after summary silent again");
+        check(policy.shouldLog(8), "log policy: next summary at 8");
+        check(!policy.shouldLog(9), "log policy: 9 silent");
+        check(policy.shouldLog(10), "log policy: limit line logged once");
+        check(!policy.shouldLog(10), "log policy: limit line not repeated");
+        check(!policy.shouldLog(11), "log policy: beyond limit silent");
+        check(!policy.shouldLog(0), "log policy: zero count ignored");
+
+        // A long session must produce a bounded number of lines.
+        ClosedNoteLogPolicy longRun = new ClosedNoteLogPolicy(64, 64);
+        int lines = 0;
+        for (int i = 1; i <= 64; i++) if (longRun.shouldLog(i)) lines++;
+        checkEq(lines, 2, "log policy: 64 closed notes produce 2 lines (first + limit)");
+        for (int i = 65; i <= 500; i++) {
+            if (longRun.shouldLog(i)) lines++;
+        }
+        checkEq(lines, 2, "log policy: further closed notes add no lines");
+        check(longRun.loggedCount() <= 2, "log policy: logged counter stays bounded");
     }
 }
