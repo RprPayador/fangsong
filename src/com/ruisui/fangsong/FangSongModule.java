@@ -12,6 +12,7 @@ import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.Geom;
 import com.ruisui.fangsong.core.GlyphRenderer;
+import com.ruisui.fangsong.core.PageBaseline;
 import com.ruisui.fangsong.core.Replacement;
 import com.ruisui.fangsong.core.StrokeSpec;
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -32,7 +33,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 103;
+    static final int VERSION = 104;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -53,6 +54,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean settingsLoaded = false;
     static boolean modifying = false;
     static boolean reg = false;
+    static boolean envFailureLogged = false;
     static Handler mainHandler;
     static Runnable pendingTask;
     static int initRetryCount = 0;
@@ -174,45 +176,40 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (!reg && appCtx == null) scheduleInitRetryLocked();
             if (!(result instanceof List) || p.thisObject == null) return;
             List<?> list = (List<?>) result;
-            if (list.isEmpty()) return;
             String id = null;
             try {
                 Object v = p.thisObject.getClass().getMethod("getId").invoke(p.thisObject);
                 if (v instanceof String) id = (String) v;
             } catch (Throwable ignored) {}
-            boolean changed = id != null ? !id.equals(lastPageId) : page != p.thisObject;
-            if (changed) {
-                page = p.thisObject;
+            int previousBaseline = autoBaseline;
+            int previousLastSeen = lastSeenSize;
+            PageBaseline.Decision decision = PageBaseline.onSnapshot(
+                    page != null, page, lastPageId, autoBaseline, lastSeenSize,
+                    p.thisObject, id, list.size(), autoEnabled);
+            page = p.thisObject;
+            lastList = list;
+            if (decision.pageChanged) {
                 lastPageId = id;
-                lastList = list;
-                autoBaseline = list.size();
-                lastSeenSize = list.size();
+                autoBaseline = decision.baseline;
+                lastSeenSize = decision.lastSeen;
                 cancelPendingLocked();
-                if (!undoStack.isEmpty()) {
+                if (decision.clearUndo && !undoStack.isEmpty()) {
                     undoStack.clear();
                     log("page changed: cleared in-memory undo");
                 }
-                log("page changed; id=" + id + " baseline=" + list.size());
+                log("page changed; id=" + id + " baseline=" + decision.baseline
+                        + (list.isEmpty() ? " (empty page)" : ""));
             } else {
-                page = p.thisObject;
-                lastList = list;
-                int n = list.size();
-                if (autoBaseline < 0) {
-                    autoBaseline = n;
-                    lastSeenSize = n;
-                } else if (n < autoBaseline) {
-                    autoBaseline = n;
-                    lastSeenSize = n;
+                if (id != null) lastPageId = id;
+                autoBaseline = decision.baseline;
+                lastSeenSize = decision.lastSeen;
+                if (list.size() < previousLastSeen || list.size() < previousBaseline) {
                     cancelPendingLocked();
-                } else if (n > lastSeenSize) {
-                    lastSeenSize = n;
-                    if (autoEnabled) {
-                        log("auto: strokes " + autoBaseline + "->" + n + ", wait " + AUTO_DEBOUNCE_MS + "ms");
-                        scheduleAutoLocked(AUTO_DEBOUNCE_MS);
-                    }
-                } else if (n < lastSeenSize) {
-                    lastSeenSize = n;
-                    cancelPendingLocked();
+                }
+                if (decision.scheduleAuto) {
+                    log("auto: strokes " + decision.baseline + "->" + list.size()
+                            + ", wait " + AUTO_DEBOUNCE_MS + "ms");
+                    scheduleAutoLocked(AUTO_DEBOUNCE_MS);
                 }
             }
         }
@@ -220,21 +217,30 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static void ensureEnvironmentLocked() {
         if (appCtx == null) {
+            Throwable activityError = null;
+            Throwable helperError = null;
             try {
                 Context ctx = (Context) Class.forName("android.app.ActivityThread")
                         .getMethod("currentApplication").invoke(null);
                 if (ctx != null) appCtx = ctx;
             } catch (Throwable t) {
-                logT("currentApplication", t);
+                activityError = t;
             }
-        }
-        if (appCtx == null) {
-            try {
-                Object ctx = Class.forName("android.app.AndroidAppHelper")
-                        .getMethod("currentApplication").invoke(null);
-                if (ctx instanceof Context) appCtx = (Context) ctx;
-            } catch (Throwable t) {
-                logT("AndroidAppHelper.currentApplication", t);
+            if (appCtx == null) {
+                try {
+                    Object ctx = Class.forName("android.app.AndroidAppHelper")
+                            .getMethod("currentApplication").invoke(null);
+                    if (ctx instanceof Context) appCtx = (Context) ctx;
+                } catch (Throwable t) {
+                    helperError = t;
+                }
+            }
+            if (appCtx != null) {
+                envFailureLogged = false;
+            } else if (!envFailureLogged && (activityError != null || helperError != null)) {
+                envFailureLogged = true;
+                log("application context unavailable after ActivityThread and AndroidAppHelper; "
+                        + "will retry/fail closed");
             }
         }
         if (appCtx != null) loadSettingsLocked();

@@ -19,6 +19,7 @@ public final class CoreTests {
         testConverterFallbacks();
         testMarkerAndSafeCall();
         testControlProtocol();
+        testPageBaseline();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -633,5 +634,141 @@ public final class CoreTests {
         check(!ControlProtocol.UNDO_OK.equals(ControlProtocol.UNDO_NONE)
                 && !ControlProtocol.UNDO_NONE.equals(ControlProtocol.UNDO_FAILED),
                 "undo result codes are distinct");
+        checkEq(ControlProtocol.NOTES_PACKAGE, "com.samsung.android.app.notes",
+                "Notes package constant");
+        checkEq(ControlProtocol.NOTES_HOME_ACTIVITY,
+                "com.samsung.android.app.notes.memolist.MemoListActivity",
+                "Notes home component class");
+        check(ControlProtocol.NOTES_HOME_ACTIVITY.endsWith(".memolist.MemoListActivity"),
+                "opens normal Notes home, not editor/test note");
+        check(!ControlProtocol.NOTES_HOME_ACTIVITY.contains("Composer"),
+                "never targets ComposerActivity");
+    }
+
+    private static void testPageBaseline() {
+        // Blank page: snapshot establishes id/baseline 0; first stroke is new.
+        Object w1 = new Object();
+        PageBaseline.Decision blank = PageBaseline.onSnapshot(
+                false, null, null, -1, -1, w1, "p1", 0, true);
+        check(blank.pageChanged && blank.clearUndo && !blank.scheduleAuto,
+                "blank page changed, clears undo, does not schedule");
+        checkEq(blank.baseline, 0, "blank page baseline");
+        checkEq(blank.lastSeen, 0, "blank page lastSeen");
+        PageBaseline.Decision first = PageBaseline.onSnapshot(
+                true, w1, "p1", blank.baseline, blank.lastSeen, w1, "p1", 1, true);
+        check(!first.pageChanged, "first stroke same blank page identity");
+        checkEq(first.baseline, 0, "first stroke baseline remains 0");
+        checkEq(first.lastSeen, 1, "first stroke lastSeen updates to 1");
+        check(first.scheduleAuto, "first stroke schedules auto conversion");
+        PageBaseline.Decision repeated = PageBaseline.onSnapshot(
+                true, w1, "p1", first.baseline, first.lastSeen, w1, "p1", 1, true);
+        check(!repeated.scheduleAuto, "repeated same list size does not reschedule");
+        PageBaseline.Decision second = PageBaseline.onSnapshot(
+                true, w1, "p1", 0, 1, w1, "p1", 2, true);
+        check(second.scheduleAuto && second.baseline == 0 && second.lastSeen == 2,
+                "second stroke schedules with original baseline");
+        PageBaseline.Decision disabled = PageBaseline.onSnapshot(
+                true, w1, "p1", 0, 0, w1, "p1", 1, false);
+        check(!disabled.scheduleAuto && disabled.lastSeen == 1,
+                "auto-disabled first stroke tracks lastSeen without scheduling");
+
+        // Existing note first non-empty snapshot is baseline only, never converted.
+        Object w2 = new Object();
+        PageBaseline.Decision existing = PageBaseline.onSnapshot(
+                false, null, null, -1, -1, w2, "p2", 5, true);
+        check(existing.pageChanged && !existing.scheduleAuto,
+                "existing note initial snapshot does not schedule");
+        checkEq(existing.baseline, 5, "existing note baseline");
+        checkEq(existing.lastSeen, 5, "existing note lastSeen");
+        PageBaseline.Decision existingRepeat = PageBaseline.onSnapshot(
+                true, w2, "p2", 5, 5, w2, "p2", 5, true);
+        check(!existingRepeat.scheduleAuto && existingRepeat.baseline == 5,
+                "existing note repeat stays baseline");
+        PageBaseline.Decision existingAdd = PageBaseline.onSnapshot(
+                true, w2, "p2", 5, 5, w2, "p2", 6, true);
+        check(existingAdd.scheduleAuto && existingAdd.baseline == 5 && existingAdd.lastSeen == 6,
+                "new stroke after existing baseline schedules");
+
+        // Empty placeholder followed by multiple loaded strokes: safe baseline.
+        Object w3 = new Object();
+        PageBaseline.Decision placeholderEmpty = PageBaseline.onSnapshot(
+                false, null, null, -1, -1, w3, "p3", 0, true);
+        PageBaseline.Decision loaded = PageBaseline.onSnapshot(
+                true, w3, "p3", placeholderEmpty.baseline, placeholderEmpty.lastSeen, w3, "p3", 5, true);
+        check(!loaded.pageChanged && !loaded.scheduleAuto,
+                "empty->multi-stroke content does not schedule conversion");
+        checkEq(loaded.baseline, 5, "empty->multi baseline adopts content size");
+        checkEq(loaded.lastSeen, 5, "empty->multi lastSeen adopts content size");
+
+        // Switching from existing page to another existing page: baseline only.
+        Object w4 = new Object();
+        PageBaseline.Decision switched = PageBaseline.onSnapshot(
+                true, w3, "p3", 5, 5, w4, "p4", 8, true);
+        check(switched.pageChanged && switched.clearUndo && !switched.scheduleAuto,
+                "new existing page clears undo and schedules nothing");
+        checkEq(switched.baseline, 8, "new existing page baseline");
+        checkEq(switched.lastSeen, 8, "new existing page lastSeen");
+
+        // Null page id: same wrapper still identifies the blank page.
+        Object w5 = new Object();
+        PageBaseline.Decision nullEmpty = PageBaseline.onSnapshot(
+                false, null, null, -1, -1, w5, null, 0, true);
+        PageBaseline.Decision nullFirst = PageBaseline.onSnapshot(
+                true, w5, null, nullEmpty.baseline, nullEmpty.lastSeen, w5, null, 1, true);
+        check(!nullFirst.pageChanged && nullFirst.scheduleAuto,
+                "null id same wrapper first stroke schedules");
+        Object w6 = new Object();
+        PageBaseline.Decision nullNewWrapper = PageBaseline.onSnapshot(
+                true, w5, null, nullEmpty.baseline, nullEmpty.lastSeen, w6, null, 3, true);
+        check(nullNewWrapper.pageChanged && !nullNewWrapper.scheduleAuto
+                && nullNewWrapper.baseline == 3,
+                "null id different wrapper is new page baseline, not auto conversion");
+
+        // Non-null id keeps identity even if wrapper object changes.
+        Object w7 = new Object();
+        Object w8 = new Object();
+        PageBaseline.Decision idEmpty = PageBaseline.onSnapshot(
+                false, null, null, -1, -1, w7, "same-id", 0, true);
+        PageBaseline.Decision idFirst = PageBaseline.onSnapshot(
+                true, w7, "same-id", idEmpty.baseline, idEmpty.lastSeen, w8, "same-id", 1, true);
+        check(!idFirst.pageChanged && idFirst.scheduleAuto,
+                "same id across wrapper change schedules first stroke");
+
+        // Null id -> non-null id with same wrapper is still the same page.
+        Object w9 = new Object();
+        PageBaseline.Decision idMissing = PageBaseline.onSnapshot(
+                false, null, null, -1, -1, w9, null, 0, true);
+        PageBaseline.Decision idAppeared = PageBaseline.onSnapshot(
+                true, w9, null, idMissing.baseline, idMissing.lastSeen, w9, "later-id", 1, true);
+        check(!idAppeared.pageChanged && idAppeared.scheduleAuto,
+                "null->non-null id same wrapper keeps blank baseline");
+
+        // Empty page first snapshot on a different page resets baseline to 0.
+        PageBaseline.Decision newEmpty = PageBaseline.onSnapshot(
+                true, w9, "later-id", 5, 5, new Object(), "new-empty", 0, true);
+        check(newEmpty.pageChanged && newEmpty.clearUndo && newEmpty.baseline == 0
+                && newEmpty.lastSeen == 0, "new empty page baseline 0 and clears undo");
+
+        // Recovery from -1 baseline rebaselines without conversion.
+        Object w10 = new Object();
+        PageBaseline.Decision recovered = PageBaseline.onSnapshot(
+                false, null, null, -1, -1, w10, "p10", 4, true);
+        PageBaseline.Decision recoverSame = PageBaseline.onSnapshot(
+                true, w10, "p10", -1, -1, w10, "p10", 4, true);
+        check(!recoverSame.pageChanged && !recoverSame.scheduleAuto
+                && recoverSame.baseline == 4 && recoverSame.lastSeen == 4,
+                "-1 baseline recovers to current size without conversion");
+        checkEq(recovered.baseline, 4, "initial page baseline size");
+
+        expectIae(new Runnable() {
+            public void run() {
+                PageBaseline.onSnapshot(false, null, null, -1, -1, null, null, 0, true);
+            }
+        }, "null current page rejected");
+        expectIae(new Runnable() {
+            public void run() {
+                PageBaseline.onSnapshot(false, null, null, -1, -1, new Object(), null, -1, true);
+            }
+        }, "negative size rejected");
     }
 }

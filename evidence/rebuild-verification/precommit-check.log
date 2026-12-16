@@ -1,5 +1,5 @@
-=== pre-commit record (early init / blank-page control fix) ===
-2026-12-16T18:14:28+00:00
+=== pre-commit record (v104 notes home, empty-page first stroke, log cleanup) ===
+2026-12-16T18:41:23+00:00
 
 === git status --short ===
 M  AndroidManifest.xml
@@ -13,6 +13,9 @@ M  evidence/rebuild-verification/static-check.log
 M  evidence/rebuild-verification/test.log
 M  src/com/ruisui/fangsong/ControlActivity.java
 M  src/com/ruisui/fangsong/FangSongModule.java
+M  src/com/ruisui/fangsong/core/ControlProtocol.java
+A  src/com/ruisui/fangsong/core/PageBaseline.java
+M  tests/com/ruisui/fangsong/core/CoreTests.java
 M  tools/check_control_security.sh
 
 === git diff --check (working tree) ===
@@ -20,15 +23,18 @@ M  tools/check_control_security.sh
 === git diff --cached --check ===
 
 === git diff --cached --stat ===
- AndroidManifest.xml                            |   2 +-
- README.md                                      |   8 +-
- docs/SAFETY_ARCHITECTURE.md                    |   9 +-
- docs/VERIFICATION.md                           |  19 ++--
- evidence/rebuild-verification/apk.sha256       |   2 +-
- evidence/rebuild-verification/build.log        |   2 +-
- evidence/rebuild-verification/static-check.log |   2 +-
- evidence/rebuild-verification/test.log         |   2 +-
- src/com/ruisui/fangsong/ControlActivity.java   |  37 ++++++--
- src/com/ruisui/fangsong/FangSongModule.java    | 100 ++++++++++++++++----
- tools/check_control_security.sh                | 121 +++++++++++++++++++------
- 11 files changed, 232 insertions(+), 72 deletions(-)
+ AndroidManifest.xml                               |   2 +-
+ README.md                                         |   9 +-
+ docs/SAFETY_ARCHITECTURE.md                       |   6 +-
+ docs/VERIFICATION.md                              |  26 ++--
+ evidence/rebuild-verification/apk.sha256          |   2 +-
+ evidence/rebuild-verification/build.log           |   2 +-
+ evidence/rebuild-verification/static-check.log    |   2 +-
+ evidence/rebuild-verification/test.log            |   4 +-
+ src/com/ruisui/fangsong/ControlActivity.java      |  28 ++++-
+ src/com/ruisui/fangsong/FangSongModule.java       |  80 +++++++------
+ src/com/ruisui/fangsong/core/ControlProtocol.java |   5 +
+ src/com/ruisui/fangsong/core/PageBaseline.java    |  68 +++++++++++
+ tests/com/ruisui/fangsong/core/CoreTests.java     | 137 ++++++++++++++++++++++
+ tools/check_control_security.sh                   |  62 ++++++++--
+ 14 files changed, 359 insertions(+), 74 deletions(-)

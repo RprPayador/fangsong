@@ -5,6 +5,11 @@ public final class ControlProtocol {
     private ControlProtocol() {}
 
     public static final String ACTION = "com.ruisui.fangsong.OP";
+
+    /** Samsung Notes package and its normal note-list home activity. */
+    public static final String NOTES_PACKAGE = "com.samsung.android.app.notes";
+    public static final String NOTES_HOME_ACTIVITY =
+            "com.samsung.android.app.notes.memolist.MemoListActivity";
     /**
      * Signature-level permission declared by this module. The Notes-process
      * receiver uses it as its broadcasterPermission; only the same-signature

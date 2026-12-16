@@ -9,6 +9,7 @@
 - 仅对三星笔记生效；其他进程直接返回，不安装 hook。
 - 默认关闭，偏好键为 Notes 的 `fangsong` SharedPreferences 中 `auto`，默认 `false`；只保留 `status`、`on`、`off`、`undo` 四个安全广播操作，且仅同签名模块 App 能送达。
 - 开启后只处理基线之后新增的连续笔画；默认打开已有页面只建立基线；切换页面重建基线并清空内存撤销；新增区间包含非笔画对象时整段跳过。
+- 空白页也建立页面身份、`lastList`、`baseline=0`（不保留空页面 undo）：空白页第一笔作为新增笔画按 2500ms 防抖处理，不再被误记为 baseline=1；已有笔记的首次非空快照仍只建立基线不转换；空页/占位符一次暴露多条已有笔画（>1）时按已加载内容建立基线而非自动转换；page id 为 null 时回退 wrapper 身份，同 wrapper 的 null→非 null id 不重复建基线。
 - 2500ms 静默防抖：任何新笔画都会取消并重启计时；转换期间用 `modifying` 防止自身写回递归触发。
 - 新增笔画按垂直间距拆成空间行；明显注释（孤立小点、长直线、闭合圈、涂黑、下划线/删除线）保持原样。
 - 只接受识别器**候选零**为纯中文、字库全覆盖，且识别器字符→笔画映射完整、顺序一致、不重叠的行；映射缺失、越界、重叠、混排、缺字时整行保留原笔迹。
@@ -17,8 +18,10 @@
 - 写回使用 `SpenWPage` 公开 `appendObject` / `removeObject`；先完整构造并追加全部新笔画，再删除原笔画；任何一步失败都回滚（删除已追加对象、恢复已删除原对象），不调用隐藏 native 方法。
 - 内存撤销最多 20 次，保存原始笔画快照；进程退出清空；页面切换清空。`ControlActivity` 提供「撤销最近一次仿宋转换」按钮，通过同一签名权限控制链发送 `op=undo` 有序广播；接收器返回明确结果 `ok`/`none`/`failed` 并在界面显示。撤销仅作用于当前 Samsung Notes 页面、当前 Notes 进程内最近一次转换，切换页面或退出 Notes 后历史清空。
 - 跨应用控制：模块声明 `com.ruisui.fangsong.permission.CONTROL`（`protectionLevel="signature"`）并在自身清单请求该权限；Notes 进程内动态接收器在 API 33+ 用 `registerReceiver(..., broadcastPermission, Handler, RECEIVER_EXPORTED)` 创建，只接受同签名发送者；Notes 无需声明该权限。第三方 App 和普通 `adb shell` 无该签名权限，不能 on/off/undo/status。
-- 控制通道早期初始化：仅在 `com.samsung.android.app.notes` 的 `handleLoadPackage` 中记录 scope、尝试 `ActivityThread`/`AndroidAppHelper` 取 context、提前注册接收器并加载设置；若 context 尚未就绪，在主 Looper 上有限重试（不 hook 系统框架）。`getObjectList` 回调在空列表/空白页返回前也会确保注册和设置加载，因此空白页也能 `status` 返回 `auto=false`、`on/off` 持久保存、`undo` 返回 `none`。控制 App 等非 Notes 包只记录忽略日志，绝不安装 Samsung hook。
+- 控制通道早期初始化：仅在 `com.samsung.android.app.notes` 的 `handleLoadPackage` 中记录 scope、尝试 `ActivityThread`/`AndroidAppHelper` 取 context、提前注册接收器并加载设置；若 context 尚未就绪，在主 Looper 上有限重试（不 hook 系统框架）。`getObjectList` 回调处理空列表/空白页快照时也会先确保注册和设置加载，因此空白页也能 `status` 返回 `auto=false`、`on/off` 持久保存、`undo` 返回 `none`。控制 App 等非 Notes 包只记录忽略日志，绝不安装 Samsung hook。
 - `ControlActivity` 在 `onResume` 重新查询状态；`on/off/status/undo` 全部使用带结果确认的有序广播（`receiverPermission=null`），`on/off` 仅在收到 Notes 确认后显示最终状态，未送达时显示未确认。
+- 「打开三星笔记」不再依赖本机返回 null 的 `getLaunchIntentForPackage`：优先显式 `ComponentName(com.samsung.android.app.notes, com.samsung.android.app.notes.memolist.MemoListActivity)` 打开正常笔记主页（不打开固定测试笔记或 ComposerActivity），失败才用带 `setPackage` 的 launcher intent 包内回退，仍失败保留 Toast“找不到三星笔记”。
+- Context 获取优先 `ActivityThread.currentApplication()`，仅在其为空时尝试 `AndroidAppHelper.currentApplication()`；`AndroidAppHelper` 的预期 `ClassNotFoundException` 不再单独刷告警，只有两种方式都拿不到 Context 时才记录一次告警并继续有限重试/fail-closed。
 
 ## 构建与测试（仅主机 chroot，不安装）
 
@@ -27,7 +30,7 @@ bash test.sh    # 纯 Java 核心测试 + 控制面静态检查
 bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，不安装
 ```
 
-`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 103，versionName `6.0-safety-r4`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
+`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 104，versionName `6.0-safety-r5`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
 
 ## 控制（不用 adb）
 
@@ -48,5 +51,5 @@ bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，�
 ## 尚未验证
 
 - 未在真实三星笔记/LSPosed 环境运行，因此 hook 是否在目标 Notes 版本被调用、识别器实际返回值与字符索引格式、Samsung SDK 构造器/页面方法兼容性、真笔压感与侧键、内存占用与真实撤销行为均未验证。
-- 跨应用控制、早期初始化/空列表分支、`onResume` 刷新、on/off/status/undo 有序广播确认链与撤销按钮仅完成源码/静态验证和主机协议测试（`tools/check_control_security.sh` 明确标注 source/static only）；**尚未有真机测试通过结论**，真机上权限自动授予、Notes 空页/前台送达与结果回传、第三方 App/adb 拒绝等由主 agent 在真机验证。
+- v104 的新增修复（空白页首笔基线、`PageBaseline` 空→多笔安全基线/null id 处理、显式 MemoListActivity 启动与包内回退、AndroidAppHelper 告警降噪）仅完成主机 JVM 测试（`bash test.sh` 184 断言）与源码静态检查（`tools/check_control_security.sh` 明确标注 source/static only）；**v104 尚未真机验证，也不声称识别准确率已验收**。主 agent 报告的是 v103 的真机观察，v104 真机复测由主 agent 执行。
 - 需要后续在隔离环境（备份、用户授权、可回滚）中做真机冒烟；本分支不包含真机安装或试验。

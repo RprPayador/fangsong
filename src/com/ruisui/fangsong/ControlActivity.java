@@ -3,6 +3,7 @@ package com.ruisui.fangsong;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -85,13 +86,30 @@ public class ControlActivity extends Activity {
     }
 
     private void openNotes() {
-        Intent launch = getPackageManager().getLaunchIntentForPackage("com.samsung.android.app.notes");
-        if (launch == null) {
-            Toast.makeText(this, "找不到三星笔记", Toast.LENGTH_LONG).show();
+        // Prefer the explicit normal Notes home (MemoListActivity). The package
+        // launcher intent can be null on this tablet, while am start -n with
+        // this component works. Never open a fixed test note/editor activity
+        // and never use an implicit cross-app intent.
+        Intent launch = new Intent(Intent.ACTION_MAIN);
+        launch.addCategory(Intent.CATEGORY_LAUNCHER);
+        launch.setComponent(new ComponentName(
+                ControlProtocol.NOTES_PACKAGE, ControlProtocol.NOTES_HOME_ACTIVITY));
+        try {
+            startActivity(launch);
             return;
+        } catch (ActivityNotFoundException first) {
+            // Reliable package-scoped fallback to the launcher entry.
+            Intent fallback = getPackageManager()
+                    .getLaunchIntentForPackage(ControlProtocol.NOTES_PACKAGE);
+            if (fallback != null) {
+                fallback.setPackage(ControlProtocol.NOTES_PACKAGE);
+                try {
+                    startActivity(fallback);
+                    return;
+                } catch (ActivityNotFoundException | SecurityException ignored) {}
+            }
+            Toast.makeText(this, "找不到三星笔记", Toast.LENGTH_LONG).show();
         }
-        try { startActivity(launch); }
-        catch (ActivityNotFoundException e) { Toast.makeText(this, "无法打开三星笔记", Toast.LENGTH_LONG).show(); }
     }
 
     private boolean hasControlPermission() {
