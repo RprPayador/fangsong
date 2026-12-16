@@ -148,10 +148,19 @@ public final class Converter<T> {
             if (candidates.isEmpty()) return Outcome.skip("only annotation strokes", t0);
 
             Recognition rec = recognizer.recognize(candidates);
-            if (rec == null || rec.text == null || rec.text.length() == 0) {
+            if (rec == null || rec.text == null) {
                 return Outcome.skip("empty recognition", t0);
             }
             String text = rec.text;
+            if (text.length() == 0) {
+                // Handwriting recognition can be empty for pure math. Formula
+                // mode (opt-in, no CJK present) may still try HME; everything
+                // else keeps the ink untouched.
+                if (formulaEnabled && formula != null) {
+                    return convertFormula(candidates, candidatePoints, "", t0);
+                }
+                return Outcome.skip("empty recognition", t0);
+            }
             boolean hasCjk = false;
             boolean pureCjkCovered = true;
             for (int i = 0; i < text.length(); i++) {
@@ -165,10 +174,21 @@ public final class Converter<T> {
             boolean mapped = rec.start != null && rec.end != null
                     && rec.start.length == text.length() && rec.end.length == text.length();
 
-            if (pureCjkCovered && hasCjk) {
-                if (!mapped) return Outcome.skip("missing character/stroke map", t0);
+            // A pure-CJK recognition may still ignore ink it did not map (for
+            // example a trailing Latin stroke). Only a map that covers every
+            // candidate stroke exactly once may drive a whole-line replacement.
+            boolean fullCoverage = mapped && MappingCoverage.fullCoverage(
+                    rec.start, rec.end, text.length(), candidates.size());
+            if (pureCjkCovered && hasCjk && fullCoverage) {
                 return convertCjk(candidates, candidatePoints, text, rec.start, rec.end,
                         candidates.size(), true, t0);
+            }
+            if (pureCjkCovered && hasCjk && !fullCoverage) {
+                if (!mixedEnabled) {
+                    return Outcome.skip("CJK map does not cover all ink; keep ink", t0);
+                }
+                // Fall through to the mixed planner: only provable CJK runs are
+                // replaced, unmapped or Latin strokes are never removed.
             }
 
             if (hasCjk && mixedEnabled && mapped) {
@@ -222,47 +242,56 @@ public final class Converter<T> {
             }
 
             if (!hasCjk && formulaEnabled && formula != null) {
-                if (!FormulaGate.isPlausible(text, candidates.size())) {
-                    return Outcome.skip("formula gate rejected; keep ink", t0);
-                }
-                String latex;
-                try {
-                    latex = formula.recognizeLatex(candidates);
-                } catch (Throwable t) {
-                    return Outcome.skip("formula recognition failed; keep ink", t0);
-                }
-                if (!FormulaGate.isPlausible(latex, candidates.size())) {
-                    return Outcome.skip("latex not plausible; keep ink", t0);
-                }
-                Geom.Box box;
-                try {
-                    box = Geom.bbox(candidatePoints.get(0));
-                    for (int i = 1; i < candidatePoints.size(); i++) {
-                        box.include(Geom.bbox(candidatePoints.get(i)));
-                    }
-                } catch (IllegalArgumentException bad) {
-                    return Outcome.skip("invalid formula box", t0);
-                }
-                int color = adapter.color(candidates.get(candidates.size() - 1));
-                List<T> objects;
-                try {
-                    objects = formula.buildObjects(latex, box, color);
-                } catch (Throwable t) {
-                    return Outcome.skip("formula build failed; keep ink", t0);
-                }
-                if (objects == null || objects.isEmpty()) {
-                    return Outcome.skip("formula produced no objects; keep ink", t0);
-                }
-                txStarted = true;
-                Replacement.Result<T> result = Replacement.replace(candidates, objects, page, observer);
-                if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
-                return Outcome.success(latex, result.removed.size(), result.added.size(), t0);
+                // The handwriting text recognizer is a weak signal for math
+                // (a "1+1=2" line can come back as "I"). The HME LaTeX result
+                // is what gets gated; HWR text is only used to exclude CJK.
+                return convertFormula(candidates, candidatePoints, text, t0);
             }
 
             return Outcome.skip("no safe conversion path; keep ink", t0);
         } catch (Throwable t) {
             return Outcome.fail(Replacement.describe(t), txStarted, t0);
         }
+    }
+
+    /** Optional formula path; every failure keeps the original ink. */
+    private Outcome convertFormula(List<T> candidates, List<List<Geom.Point>> points,
+            String hwrText, long t0) {
+        if (formula == null || candidates.isEmpty() || points.isEmpty()) {
+            return Outcome.skip("formula unavailable; keep ink", t0);
+        }
+        String latex;
+        try {
+            latex = formula.recognizeLatex(candidates);
+        } catch (Throwable t) {
+            return Outcome.skip("formula recognition failed; keep ink", t0);
+        }
+        if (!FormulaGate.isPlausible(latex, candidates.size())) {
+            return Outcome.skip("latex not plausible; keep ink", t0);
+        }
+        Geom.Box box;
+        try {
+            box = Geom.bbox(points.get(0));
+            for (int i = 1; i < points.size(); i++) {
+                box.include(Geom.bbox(points.get(i)));
+            }
+        } catch (IllegalArgumentException bad) {
+            return Outcome.skip("invalid formula box", t0);
+        }
+        int color;
+        List<T> objects;
+        try {
+            color = adapter.color(candidates.get(candidates.size() - 1));
+            objects = formula.buildObjects(latex, box, color);
+        } catch (Throwable t) {
+            return Outcome.skip("formula build failed; keep ink", t0);
+        }
+        if (objects == null || objects.isEmpty()) {
+            return Outcome.skip("formula produced no objects; keep ink", t0);
+        }
+        Replacement.Result<T> result = Replacement.replace(candidates, objects, page, observer);
+        if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
+        return Outcome.success(latex, result.removed.size(), result.added.size(), t0);
     }
 
     /** Builds replacement objects for one CJK run, or null when unsafe. */
@@ -320,6 +349,15 @@ public final class Converter<T> {
         Replacement.Result<T> result = Replacement.replace(strokes, additions, page, observer);
         if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
         return Outcome.success(text, result.removed.size(), result.added.size(), t0);
+    }
+
+    private static int coveredStrokes(int[] start, int[] end) {
+        if (start == null || end == null || start.length != end.length) return 0;
+        int covered = 0;
+        for (int i = 0; i < start.length; i++) {
+            if (start[i] >= 0 && end[i] >= start[i]) covered += end[i] - start[i] + 1;
+        }
+        return covered;
     }
 
     public static boolean isCjkChar(char ch) {

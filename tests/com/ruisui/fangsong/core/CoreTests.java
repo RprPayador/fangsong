@@ -26,6 +26,9 @@ public final class CoreTests {
         testFormulaGate();
         testConverterMixed();
         testConverterFormula();
+        testMappingCoverage();
+        testConverterCoverage();
+        testAppendBaseline();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -1268,15 +1271,47 @@ public final class CoreTests {
                 "[append:formula-image, remove:f1, remove:f2, remove:f3]",
                 "formula: append-first then remove");
 
-        // Implausible ink text never reaches the formula path.
-        Fixture word = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
-        word.recText = "ab";
-        word.latex = "x+1";
-        word.formulaEnabled = true;
-        Converter.Outcome wordOut = word.run();
-        check(!wordOut.converted && !wordOut.failed, "formula: non-math text skipped");
-        check(word.page.sameElements(strokes) && word.page.ops.isEmpty(),
-                "formula: non-math text keeps ink");
+        // Weak handwriting text ("I" for 1+1=2) must not block a valid HME result.
+        Fixture weakHwr = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        weakHwr.recText = "I";
+        weakHwr.latex = "1+1=2";
+        weakHwr.formulaEnabled = true;
+        Converter.Outcome weakOut = weakHwr.run();
+        check(weakOut.converted, "formula: weak HWR text still reaches HME");
+        checkEq(weakOut.text, "1+1=2", "formula: weak HWR latex result recorded");
+        boolean hmeCalled = false;
+        for (String c : weakHwr.calls) if (c.startsWith("latex:")) hmeCalled = true;
+        check(hmeCalled, "formula: HME recognizer invoked despite weak HWR text");
+
+        // Empty handwriting text must also be allowed to try HME.
+        Fixture emptyHwr = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        emptyHwr.recText = "";
+        emptyHwr.latex = "x=1";
+        emptyHwr.formulaEnabled = true;
+        Converter.Outcome emptyHwrOut = emptyHwr.run();
+        check(emptyHwrOut.converted, "formula: empty HWR text still reaches HME");
+
+        // CJK handwriting never goes through the formula path.
+        Fixture cjkFormula = new Fixture(gongStrokes(), 0, 2);
+        cjkFormula.recText = "工";
+        cjkFormula.latex = "x+1";
+        cjkFormula.formulaEnabled = true;
+        cjkFormula.mixedEnabled = true;
+        Converter.Outcome cjkFormulaOut = cjkFormula.run();
+        check(cjkFormulaOut.converted, "formula: CJK line still uses glyph path");
+        boolean latexCalledForCjk = false;
+        for (String c : cjkFormula.calls) if (c.startsWith("latex:")) latexCalledForCjk = true;
+        check(!latexCalledForCjk, "formula: HME never called for CJK text");
+
+        // HME result that fails the gate keeps ink.
+        Fixture badHme = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        badHme.recText = "I";
+        badHme.latex = "ab";
+        badHme.formulaEnabled = true;
+        Converter.Outcome badHmeOut = badHme.run();
+        check(!badHmeOut.converted && !badHmeOut.failed, "formula: non-math HME result skipped");
+        check(badHme.page.sameElements(strokes) && badHme.page.ops.isEmpty(),
+                "formula: non-math HME result keeps ink");
 
         // Implausible latex result is rejected.
         Fixture badLatex = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
@@ -1328,5 +1363,131 @@ public final class CoreTests {
         boolean latexCalled = false;
         for (String c : cjkFixture.calls) if (c.startsWith("latex:")) latexCalled = true;
         check(!latexCalled, "formula: latex recognizer not called for CJK");
+    }
+
+    private static void testMappingCoverage() {
+        check(MappingCoverage.fullCoverage(new int[]{0}, new int[]{1}, 1, 2),
+                "coverage: single char covering both strokes is full");
+        check(MappingCoverage.fullCoverage(new int[]{0, 1}, new int[]{0, 3}, 2, 4),
+                "coverage: contiguous chars cover all strokes");
+        check(!MappingCoverage.fullCoverage(new int[]{0}, new int[]{0}, 1, 2),
+                "coverage: trailing unmapped stroke rejected");
+        check(!MappingCoverage.fullCoverage(new int[]{1}, new int[]{1}, 1, 2),
+                "coverage: leading unmapped stroke rejected");
+        check(!MappingCoverage.fullCoverage(new int[]{0, 2}, new int[]{0, 2}, 2, 4),
+                "coverage: hole between ranges rejected");
+        check(!MappingCoverage.fullCoverage(new int[]{0, 1}, new int[]{1, 1}, 2, 2),
+                "coverage: overlapping ranges rejected");
+        check(!MappingCoverage.fullCoverage(new int[]{0}, new int[]{5}, 1, 2),
+                "coverage: out-of-range end rejected");
+        check(!MappingCoverage.fullCoverage(new int[]{-1}, new int[]{0}, 1, 2),
+                "coverage: negative start rejected");
+        check(!MappingCoverage.fullCoverage(new int[]{0}, new int[]{0}, 2, 2),
+                "coverage: map length mismatch rejected");
+        check(!MappingCoverage.fullCoverage(null, null, 1, 2), "coverage: null map rejected");
+        check(!MappingCoverage.fullCoverage(new int[]{0}, new int[]{0}, 1, 0),
+                "coverage: zero strokes rejected");
+        checkEq(MappingCoverage.firstStroke(new int[]{3, 1}), 1, "coverage: first stroke found");
+        checkEq(MappingCoverage.firstStroke(new int[]{-1}), -1, "coverage: no stroke found");
+    }
+
+    private static void testConverterCoverage() {
+        // Pure-CJK text "八" whose map only covers stroke 0; a trailing Latin
+        // stroke must never be deleted.
+        List<Stroke> orig = Arrays.asList(
+                line("c1", 100, 100, 200, 180, 0xFF445566),
+                line("c2", 260, 120, 320, 160, 0xFF445566));
+        Fixture off = new Fixture(orig, 0, 0);
+        off.recText = "八";
+        Converter.Outcome offOut = off.run();
+        check(!offOut.converted && !offOut.failed,
+                "coverage: partial CJK map skipped when mixed off");
+        check(off.page.sameElements(orig) && off.page.ops.isEmpty(),
+                "coverage: partial CJK map keeps all ink when mixed off");
+
+        Fixture on = new Fixture(orig, 0, 0);
+        on.recText = "八";
+        on.mixedEnabled = true;
+        Converter.Outcome onOut = on.run();
+        check(onOut.converted, "coverage: mixed on converts only the mapped run");
+        checkEq(onOut.removed, 1, "coverage: only mapped CJK stroke removed");
+        boolean trailingKept = false;
+        for (Stroke kept : on.page.objects) if ("c2".equals(kept.id)) trailingKept = true;
+        check(trailingKept, "coverage: trailing unmapped stroke preserved");
+        check(!on.page.ops.contains("remove:c2"),
+                "coverage: trailing stroke never removed");
+
+        // Full coverage still converts as before.
+        Fixture full = new Fixture(orig, 0, 1);
+        full.recText = "八";
+        Converter.Outcome fullOut = full.run();
+        check(fullOut.converted && fullOut.removed == 2,
+                "coverage: full CJK coverage converts whole line");
+    }
+
+    private static void testAppendBaseline() {
+        // Fresh blank page: first appendObject lands at index 0 => baseline 0.
+        PageTracker t = new PageTracker();
+        Object page = new Object();
+        PageTracker.Decision first = t.onUserAppend(page, "new-page", 501, 0, 1, true);
+        check(first.accepted && first.pageChanged && first.clearUndo && first.scheduleAuto,
+                "append: blank page first stroke schedules");
+        checkEq(first.baseline, 0, "append: blank page baseline 0");
+        checkEq(first.lastSeen, 1, "append: blank page lastSeen 1");
+        PageTracker.Decision second = t.onUserAppend(page, "new-page", 501, 1, 2, true);
+        check(second.accepted && !second.pageChanged && second.scheduleAuto,
+                "append: second stroke reschedules debounce");
+        checkEq(second.baseline, 0, "append: baseline stays 0 for second stroke");
+        checkEq(second.lastSeen, 2, "append: lastSeen 2");
+        checkEq(second.groupId, first.groupId, "append: same page keeps group id");
+
+        // getObjectList snapshot after the appends must not treat them as old content.
+        PageTracker.ObjectKey k1 = new PageTracker.ObjectKey("o1", 11);
+        PageTracker.ObjectKey k2 = new PageTracker.ObjectKey("o2", 12);
+        PageTracker.Decision snap = t.onObservation(
+                new PageTracker.Observation(page, "new-page", 501, Arrays.asList(k1, k2)), true);
+        check(snap.accepted && !snap.pageChanged, "append: snapshot keeps page");
+        checkEq(snap.baseline, 0, "append: authoritative baseline survives snapshot");
+        checkEq(snap.lastSeen, 2, "append: snapshot lastSeen 2");
+        check(!snap.scheduleAuto,
+                "append: equal-size snapshot does not re-arm the pending debounce");
+
+        // Existing note: first added stroke keeps all old objects out of range.
+        PageTracker t2 = new PageTracker();
+        Object oldPage = new Object();
+        PageTracker.Decision appendOnOld = t2.onUserAppend(oldPage, "old-note", 601, 6, 7, true);
+        check(appendOnOld.accepted && appendOnOld.pageChanged && appendOnOld.scheduleAuto,
+                "append: existing note append schedules");
+        checkEq(appendOnOld.baseline, 6, "append: existing note baseline = old object count");
+        checkEq(appendOnOld.lastSeen, 7, "append: existing note lastSeen 7");
+        PageTracker.Decision appendOnOld2 = t2.onUserAppend(oldPage, "old-note", 601, 7, 8, true);
+        checkEq(appendOnOld2.baseline, 6, "append: existing note baseline unchanged");
+        checkEq(appendOnOld2.lastSeen, 8, "append: existing note second append");
+
+        // A cold-start first snapshot on an existing note stays baseline-only.
+        PageTracker t3 = new PageTracker();
+        PageTracker.Decision cold = t3.onObservation(new PageTracker.Observation(
+                new Object(), "cold-note", 701, Arrays.asList(k1, k2)), true);
+        check(cold.pageChanged && !cold.scheduleAuto && cold.baseline == 2,
+                "append: cold existing note first snapshot is baseline only");
+        // Existing note already loaded with 2 objects; the next user append has
+        // index 2 and must convert only that new stroke.
+        PageTracker t4 = new PageTracker();
+        Object coldPage = new Object();
+        t4.onObservation(new PageTracker.Observation(
+                coldPage, "cold-note", 701, Arrays.asList(k1, k2)), true);
+        PageTracker.Decision coldAppend = t4.onUserAppend(coldPage, "cold-note", 701, 2, 3, true);
+        check(!coldAppend.pageChanged && coldAppend.scheduleAuto && coldAppend.baseline == 2,
+                "append: existing note append keeps old objects as baseline");
+
+        // Module's own writes are ignored by the caller (modifying flag), and an
+        // unusable index fails closed.
+        PageTracker.Decision bad = t.onUserAppend(page, "new-page", 501, 5, 3, true);
+        check(!bad.accepted && !bad.scheduleAuto, "append: unusable index ignored");
+        expectIae(new Runnable() {
+            public void run() {
+                new PageTracker().onUserAppend(null, "x", 1, 0, 1, true);
+            }
+        }, "append: null wrapper rejected");
     }
 }

@@ -96,6 +96,8 @@ public final class PageTracker {
     private final ArrayList<Alias> emptyCandidates = new ArrayList<Alias>();
     private int baseline = -1;
     private int lastSeen = -1;
+    /** True when baseline came from a public appendObject observation. */
+    private boolean authoritative = false;
     private final ArrayList<ObjectKey> contentKeys = new ArrayList<ObjectKey>();
 
     public long currentGroupId() {
@@ -146,10 +148,99 @@ public final class PageTracker {
                 "new-page-baseline");
     }
 
+    /**
+     * Authoritative baseline from a public appendObject/appendObjectList hook:
+     * the index of the first appended object is exactly the number of objects
+     * that already existed, so a blank page's first stroke gives baseline 0 and
+     * an existing note's first added stroke keeps every earlier object out of
+     * the conversion range. Only identity is used here; object content keys are
+     * refreshed by the next getObjectList snapshot.
+     */
+    public Decision onUserAppend(Object wrapper, String pageId, int runtimeHandle,
+            int newObjectIndex, int totalCount, boolean autoEnabled) {
+        if (wrapper == null) throw new IllegalArgumentException("wrapper required");
+        if (newObjectIndex < 0 || totalCount <= newObjectIndex) {
+            return ignored("append-index-unusable");
+        }
+        String id = (pageId != null && pageId.length() > 0) ? pageId : null;
+        // sameIdentity() already matches a different wrapper object through the
+        // public page id / runtime handle, so an append on an existing note
+        // keeps every earlier object outside the conversion range.
+        boolean same = hasGroup && sameIdentity(wrapper, id, runtimeHandle);
+        if (!same) {
+            if (hasGroup) preserveEmptyActiveAsCandidates();
+            hasGroup = true;
+            currentGroupId = nextGroupId++;
+            activePage = wrapper;
+            aliases.clear();
+            addAlias(wrapper, id, runtimeHandle);
+            baseline = newObjectIndex;
+            lastSeen = totalCount;
+            authoritative = true;
+            contentKeys.clear();
+            removeCandidate(wrapper, id, runtimeHandle);
+            return new Decision(true, true, true, autoEnabled, baseline, lastSeen,
+                    currentGroupId, activePage, "append-baseline-" + newObjectIndex);
+        }
+        if (baseline < 0 || baseline > newObjectIndex) baseline = newObjectIndex;
+        boolean grew = totalCount > lastSeen;
+        lastSeen = Math.max(lastSeen, totalCount);
+        authoritative = true;
+        activePage = wrapper;
+        addAlias(wrapper, id, runtimeHandle);
+        return new Decision(true, false, false, autoEnabled && grew,
+                baseline, lastSeen, currentGroupId, activePage, "append-same-page");
+    }
+
+    private boolean sameIdentity(Object wrapper, String id, int handle) {
+        for (Alias a : aliases) {
+            if (identityMatches(a, wrapper, id, handle)) return true;
+        }
+        return false;
+    }
+
+    private void addAlias(Object wrapper, String id, int handle) {
+        for (Alias a : aliases) {
+            if (a.wrapper == wrapper) {
+                if (id != null) a.id = id;
+                if (handle > 0) a.handle = handle;
+                return;
+            }
+        }
+        Alias a = new Alias();
+        a.wrapper = wrapper;
+        a.id = id;
+        a.handle = handle;
+        aliases.add(a);
+    }
+
+    private void removeCandidate(Object wrapper, String id, int handle) {
+        for (int i = emptyCandidates.size() - 1; i >= 0; i--) {
+            if (identityMatches(emptyCandidates.get(i), wrapper, id, handle)) {
+                emptyCandidates.remove(i);
+            }
+        }
+    }
+
+    /**
+     * Baseline update for a snapshot already proven to be the same page. When
+     * the baseline was established by a public append observation the exact
+     * new-object range is known, so a later large snapshot must not be treated
+     * as "existing content" (that protection is only for unproven first loads).
+     */
+    private PageBaseline.Decision samePageBaseline(int size, boolean autoEnabled) {
+        if (!authoritative) {
+            return PageBaseline.onSnapshot(true, activePage, null, baseline, lastSeen,
+                    activePage, null, size, autoEnabled);
+        }
+        int newBaseline = baseline < 0 ? size : baseline;
+        boolean grew = size > lastSeen;
+        boolean schedule = autoEnabled && grew && size > newBaseline;
+        return new PageBaseline.Decision(false, false, schedule, newBaseline, size);
+    }
+
     private Decision acceptSameGroup(Observation obs, boolean autoEnabled, String reason) {
-        PageBaseline.Decision bd = PageBaseline.onSnapshot(
-                true, activePage, null, baseline, lastSeen,
-                activePage, null, obs.objects.size(), autoEnabled);
+        PageBaseline.Decision bd = samePageBaseline(obs.objects.size(), autoEnabled);
         baseline = bd.baseline;
         lastSeen = bd.lastSeen;
         contentKeys.clear();
@@ -162,9 +253,7 @@ public final class PageTracker {
 
     private Decision mergeByContent(Observation obs, boolean autoEnabled) {
         String relation = contentRelation(contentKeys, obs.objects);
-        PageBaseline.Decision bd = PageBaseline.onSnapshot(
-                true, activePage, null, baseline, lastSeen,
-                activePage, null, obs.objects.size(), autoEnabled);
+        PageBaseline.Decision bd = samePageBaseline(obs.objects.size(), autoEnabled);
         baseline = bd.baseline;
         lastSeen = bd.lastSeen;
         contentKeys.clear();
@@ -187,6 +276,7 @@ public final class PageTracker {
         addAlias(obs);
         baseline = newBaseline;
         lastSeen = newLastSeen;
+        authoritative = false;
         contentKeys.clear();
         contentKeys.addAll(obs.objects);
         removeCandidate(obs);
