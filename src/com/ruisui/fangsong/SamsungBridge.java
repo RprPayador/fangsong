@@ -117,7 +117,13 @@ final class SamsungBridge {
         Class<?> imageClass = Class.forName(
                 "com.samsung.android.sdk.pen.document.SpenObjectImage", false, hostCl());
         Object image = imageClass.getConstructor().newInstance();
-        imageClass.getMethod("setImage", android.graphics.Bitmap.class).invoke(image, bitmap);
+        // Public SpenObjectImage.setImage(Bitmap, Rect) also supplies the source
+        // rect; the single-argument overload leaves it null and Notes may drop
+        // the object when it is appended.
+        android.graphics.Rect src = new android.graphics.Rect(0, 0,
+                bitmap.getWidth(), bitmap.getHeight());
+        imageClass.getMethod("setImage", android.graphics.Bitmap.class,
+                android.graphics.Rect.class).invoke(image, bitmap, src);
         baseClass().getMethod("setRect", android.graphics.RectF.class, boolean.class)
                 .invoke(image, new android.graphics.RectF(box.left, box.top, box.right, box.bottom), true);
         if (latex != null && latex.length() > 0) {

@@ -38,7 +38,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 108;
+    static final int VERSION = 109;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -72,6 +72,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Object appendBeforePage;
     static int appendBeforeCount = -1;
     static final java.util.ArrayList<Object> registeredNotes = new java.util.ArrayList<Object>();
+    static final java.util.ArrayList<Object> closedNotes = new java.util.ArrayList<Object>();
+    static final int CLOSED_NOTE_LIMIT = 64;
     static GlyphRepository glyphs;
 
     static Object recognizer;
@@ -222,6 +224,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
         try {
             synchronized (lock) {
                 if (registeredNotes.contains(note)) return;
+                if (closedNotes.contains(note)) return;
+                if (isNoteClosed(note)) {
+                    // Samsung reuses/closes note instances during load; a closed
+                    // note can never deliver events, so stop retrying it instead
+                    // of throwing SpenAlreadyClosedException on every stroke.
+                    closedNotes.add(note);
+                    log("note already closed; listener skipped ("
+                            + closedNotes.size() + " closed notes known)");
+                    return;
+                }
             }
             Object listener = java.lang.reflect.Proxy.newProxyInstance(
                     listenerClass.getClassLoader(), new Class<?>[]{listenerClass},
@@ -246,8 +258,50 @@ public class FangSongModule implements IXposedHookLoadPackage {
             log("object listener registered on note @" + Integer.toHexString(
                     System.identityHashCode(note)));
         } catch (Throwable t) {
-            logT("registerObjectEventListener", t);
+            Throwable root = rootCause(t);
+            if (isAlreadyClosed(root) || isAlreadyClosed(t)) {
+                synchronized (lock) {
+                    if (closedNotes.size() < CLOSED_NOTE_LIMIT) closedNotes.add(note);
+                }
+                log("registerObjectEventListener skipped: note already closed"
+                        + " (closed notes known=" + closedNotes.size() + ")");
+                return;
+            }
+            log("registerObjectEventListener failed: " + t.getClass().getName()
+                    + ": " + t.getMessage() + (root != t && root != null
+                    ? "; root=" + root.getClass().getName() + ": " + root.getMessage() : ""));
         }
+    }
+
+    private static Throwable rootCause(Throwable t) {
+        Throwable root = t;
+        int depth = 0;
+        while (root != null && root.getCause() != null && root.getCause() != root && depth < 8) {
+            root = root.getCause();
+            depth++;
+        }
+        return root;
+    }
+
+    private static boolean isAlreadyClosed(Throwable t) {
+        return t != null && t.getClass().getName().contains("SpenAlreadyClosedException");
+    }
+
+    /**
+     * Public SpenWNote.isClosed()/getHandle(): a closed note or an invalid
+     * handle can never deliver listener events, so it is skipped once.
+     */
+    private static boolean isNoteClosed(Object note) {
+        if (note == null) return true;
+        try {
+            Object closed = note.getClass().getMethod("isClosed").invoke(note);
+            if (closed instanceof Boolean && (Boolean) closed) return true;
+        } catch (Throwable ignored) {}
+        try {
+            Object handle = note.getClass().getMethod("getHandle").invoke(note);
+            if (handle instanceof Integer && (Integer) handle == 0) return true;
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private static void onObjectAddedEvent(Object note, Object[] args) {
@@ -788,9 +842,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 return buildFormulaObjectsLocked(latex, box, color);
             }
         };
+        Converter.Diagnostics diagnostics = new Converter.Diagnostics() {
+            @Override public void onFormulaFailure(String stage, Throwable cause) {
+                logFormulaFailure(stage, cause);
+            }
+        };
         Converter<Object> converter = new Converter<Object>(
                 recognizerAdapter, factory, PAGE_OPS, adapter, observer,
-                formulaFactory, mixedEnabled, formulaEnabled);
+                formulaFactory, diagnostics, mixedEnabled, formulaEnabled);
         return converter.convertLine(line);
     }
 
@@ -807,6 +866,38 @@ public class FangSongModule implements IXposedHookLoadPackage {
      * Optional formula path: Samsung's own HME models already released into the
      * Notes files dir. Everything is read-only and failure simply keeps ink.
      */
+    /**
+     * Bounded root-cause log for the optional formula path. Only the stage, the
+     * exception class/message and the unwrapped root are logged; no ink text,
+     * coordinates or other handwriting content is added.
+     */
+    private static void logFormulaFailure(String stage, Throwable t) {
+        Throwable root = t;
+        int depth = 0;
+        while (root != null && root.getCause() != null && root.getCause() != root && depth < 8) {
+            root = root.getCause();
+            depth++;
+        }
+        String message = t == null ? "null" : String.valueOf(t.getMessage());
+        String rootText = root == null || root == t ? ""
+                : "; root=" + root.getClass().getName() + ": " + root.getMessage();
+        log("formula: failed stage=" + stage + " cause="
+                + (t == null ? "null" : t.getClass().getName()) + ": " + message + rootText);
+    }
+
+    /** Cheap sanity check so a silently empty render is not written back. */
+    private static int countOpaquePixels(Bitmap bitmap) {
+        if (bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) return 0;
+        int step = Math.max(1, Math.min(bitmap.getWidth(), bitmap.getHeight()) / 64);
+        int drawn = 0;
+        for (int y = 0; y < bitmap.getHeight(); y += step) {
+            for (int x = 0; x < bitmap.getWidth(); x += step) {
+                if ((bitmap.getPixel(x, y) >>> 24) != 0) drawn++;
+            }
+        }
+        return drawn;
+    }
+
     private static String recognizeLatexLocked(List<Object> strokes) throws Exception {
         java.io.File model = new java.io.File(appCtx.getFilesDir(), "hme");
         if (!new java.io.File(model, "hme_language.dat").isFile()
@@ -860,9 +951,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
             float fontSize = Math.max(36f, Math.max(box.width(), box.height()) * 0.65f);
             renderer = rendererClass.getConstructor(String.class, float.class, float.class,
                     settingsClass).newInstance(fonts, fontSize, 160f, settings);
+            log("formula: renderer ready font=" + fontSize + " path=" + fonts);
             Object size = rendererClass.getMethod("layout", String.class).invoke(renderer, latex);
             if (!(size instanceof Size)) throw new IllegalStateException("invalid layout");
             Size s = (Size) size;
+            log("formula: layout " + s.getWidth() + "x" + s.getHeight());
             if (!FormulaGate.isUsableLayout(s.getWidth(), s.getHeight())) {
                 throw new IllegalStateException("unsafe formula layout " + s);
             }
@@ -874,8 +967,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (ok instanceof Boolean && !(Boolean) ok) {
                 throw new IllegalStateException("HME render returned false");
             }
+            int drawn = countOpaquePixels(bitmap);
+            if (drawn <= 0) {
+                throw new IllegalStateException("HME render produced an empty bitmap "
+                        + bitmap.getWidth() + "x" + bitmap.getHeight());
+            }
             log("formula: rendered " + bitmap.getWidth() + "x" + bitmap.getHeight()
-                    + " font=" + fontSize);
+                    + " opaque=" + drawn + " font=" + fontSize);
             return bitmap;
         } finally {
             if (renderer != null) {

@@ -107,6 +107,30 @@ assert "isUserAddEvent" in tracker_src
 assert "onObjectAddedEvent" in tracker_src
 assert "if (baseline < 0) baseline = newObjectIndex;" in norm(tracker_src), \
     "authoritative baseline must never move backwards"
+
+# 6c. v109: closed-note registration guard and bounded formula diagnostics.
+assert "closedNotes" in module and "CLOSED_NOTE_LIMIT" in module
+assert "isNoteClosed(" in module_n and 'getMethod("isClosed")' in module_n
+assert 'getMethod("getHandle")' in module_n
+assert "isAlreadyClosed(" in module_n
+assert "note already closed; listener skipped" in module
+assert "registerObjectEventListener skipped: note already closed" in module
+assert 'logT("registerObjectEventListener", t)' not in module, \
+    "closed-note registration must not print a stack per stroke"
+assert "logFormulaFailure(" in module_n
+assert "Converter.Diagnostics" in module_n
+assert "onFormulaFailure(" in module_n
+assert "root=" in module and "formula: failed stage=" in module
+converter_src = read("src/com/ruisui/fangsong/core/Converter.java")
+converter_n = norm(converter_src)
+assert "interface Diagnostics" in converter_n
+assert 'report("recognize", t)' in converter_n
+assert 'report("build", t)' in converter_n
+assert 'report("box", bad)' in converter_n
+bridge_src = read("src/com/ruisui/fangsong/SamsungBridge.java")
+bridge_n = norm(bridge_src)
+assert 'getMethod("setImage", android.graphics.Bitmap.class, android.graphics.Rect.class)' in bridge_n, \
+    "formula image must use the public setImage(Bitmap, Rect) overload"
 assert 'wp.getMethod("appendObject", SamsungBridge.baseClass())' in module_n
 assert 'wp.getMethod("appendObjectList", ArrayList.class)' in module_n
 assert 'pageObj.getClass().getMethod("getObjectCount", boolean.class)' in module_n
@@ -337,5 +361,5 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
 PY
