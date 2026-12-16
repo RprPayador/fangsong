@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ruisui.fangsong" android:versionCode="1" android:versionName="0.1">
+    package="com.ruisui.fangsong" android:versionCode="49" android:versionName="4.9">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
-    <application android:label="仿宋手写" android:allowBackup="false">
+    <application android:label="仿宋手写" android:icon="@android:drawable/ic_menu_edit" android:allowBackup="false">
+        <activity android:name=".ControlActivity" android:label="仿宋手写开关"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="三星笔记手写转仿宋" />
         <meta-data android:name="xposedminversion" android:value="93" />

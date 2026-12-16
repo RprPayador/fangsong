@@ -1,0 +1,111 @@
+package com.ruisui.fangsong;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/** A real launcher entry for users who should never need adb to stay safe. */
+public class ControlActivity extends Activity {
+    private static final String OP = "com.ruisui.fangsong.OP";
+    private TextView stateView;
+    private final Handler handler = new Handler();
+
+    private TextView text(String value, float size, int color) {
+        TextView v = new TextView(this);
+        v.setText(value);
+        v.setTextSize(size);
+        v.setTextColor(color);
+        v.setGravity(Gravity.START);
+        v.setPadding(0, 12, 0, 12);
+        return v;
+    }
+
+    private Button button(String value, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(value);
+        b.setTextSize(20);
+        b.setMinHeight(120);
+        b.setOnClickListener(listener);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, 12, 0, 12);
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    @Override public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(28 * getResources().getDisplayMetrics().density);
+        content.setPadding(pad, pad, pad, pad);
+        content.addView(text("仿宋手写开关", 30, Color.rgb(25, 25, 25)));
+        content.addView(text("自动转换默认关闭。开启后，只处理新增笔画，并等待连续 2.5 秒没有新笔画才转换。", 18,
+                Color.rgb(70, 70, 70)));
+        stateView = text("正在读取三星笔记中的开关状态…", 22, Color.rgb(25, 25, 25));
+        content.addView(stateView);
+        content.addView(button("关闭自动转换（安全）", new View.OnClickListener() {
+            @Override public void onClick(View v) { setAuto(false); }
+        }));
+        content.addView(button("开启自动转换", new View.OnClickListener() {
+            @Override public void onClick(View v) { setAuto(true); }
+        }));
+        content.addView(button("打开三星笔记", new View.OnClickListener() {
+            @Override public void onClick(View v) { openNotes(); }
+        }));
+        content.addView(text("也可以在电脑或 adb 中广播 com.ruisui.fangsong.OP，op=on / off。开关会持久保存。", 16,
+                Color.rgb(100, 100, 100)));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        scroll.setBackgroundColor(Color.WHITE);
+        setContentView(scroll);
+        queryStatus();
+    }
+
+    private void openNotes() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage("com.samsung.android.app.notes");
+        if (launch == null) {
+            Toast.makeText(this, "找不到三星笔记", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try { startActivity(launch); }
+        catch (ActivityNotFoundException e) { Toast.makeText(this, "无法打开三星笔记", Toast.LENGTH_LONG).show(); }
+    }
+
+    private void setAuto(boolean enabled) {
+        Intent intent = new Intent(OP).putExtra("op", enabled ? "on" : "off");
+        sendBroadcast(intent);
+        stateView.setText(enabled ? "正在开启…" : "正在关闭…");
+        handler.postDelayed(new Runnable() {
+            @Override public void run() { queryStatus(); }
+        }, 400);
+    }
+
+    private void queryStatus() {
+        Intent intent = new Intent(OP).putExtra("op", "status");
+        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                if (getResultCode() != 1 || extras == null || !extras.containsKey("auto")) {
+                    stateView.setText("未收到三星笔记回应。请先打开三星笔记，再返回这里操作。");
+                    return;
+                }
+                boolean enabled = extras.getBoolean("auto", false);
+                stateView.setText(enabled ? "当前：自动转换已开启" : "当前：自动转换已关闭（安全）");
+                stateView.setTextColor(enabled ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
+            }
+        }, handler, Activity.RESULT_CANCELED, null, null);
+    }
+}

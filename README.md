@@ -1,6 +1,6 @@
 # 仿宋手写（LSPosed）
 
-挂载 `com.samsung.android.app.notes`，在新增手写笔迹停笔约 500ms 后，尝试用三星自身识别器和 Make Me a Hanzi 中心线重画中文；不确定的输入保留原笔迹。
+挂载 `com.samsung.android.app.notes`。用户显式开启后，在新增手写笔迹连续 2.5 秒没有新笔画时，尝试用三星自身识别器和 Make Me a Hanzi 中心线重画中文；不确定的输入保留原笔迹。默认不自动改写。
 
 ## 构建
 
@@ -13,18 +13,26 @@ bash build.sh
 
 ## 当前行为
 
-- 默认开启自动处理，但打开已有页面只建立基线，不转换旧内容；切换页面会重新建立基线。
-- `WPage_GetObjectList` 检测新增笔画并重置 500ms 防抖；按实际垂直间距拆分空间行。
+- **默认关闭自动处理**；只有在桌面入口「仿宋手写开关」或广播中显式开启才工作。打开已有页面只建立基线，不转换旧内容；切换页面会重新建立基线。
+- `WPage_GetObjectList` 检测新增笔画并重置 **2500ms** 防抖；期间任何新笔画都会取消本次计时并重新等待。按实际垂直间距拆分空间行，每次只处理本次新增的连续笔画。
 - 中文识别使用 `SpenHwrTextRecognizer(zh_CN)`。纯中文只接受完整字库覆盖的结果；候选回退仅限前两名且至少三笔，既可把 `I` 回退为「工」，也避免把两笔箭头转成「十」或单笔对勾转成「一」。
 - 混排行使用候选零的字符→笔画映射，按连续 CJK 片段拆分识别结果并替换；英文、数字、标点、空白及其他片段不进删除列表，原笔迹不动。映射缺失、越界、重叠或段内不连续时整行保留；混排行不做候选回退，也不会再送入 HME 公式通路。
 - 孤立小点、长直线、包含其他笔画中心的闭环、局部下划线/删除线和反复折返的涂黑使用形态/位置过滤。多笔字内部的小点仍参与识别；下划线按局部字框和整行跨距双重判断，避免误删「世」的中横或真实「工」的底横。
 - 字符按原始笔画框、统一字高和共同基线布局；候选变化后不会复用候选零的字符索引。替换先完整追加新对象，再删除原笔迹，失败会回滚。
-- 画笔使用方向相关压力（横细竖粗）、起笔/收笔渐变量和方向相关笔宽。
+- 画笔沿用原笔的 `penName`、`penSize`、`color`。v49 起 InkPen2 使用 4 单位高密度采样、横细竖粗但不断墨的压力曲线，主体压力约 0.92～1.12，起收笔压力不低于 0.78；横/竖/斜笔宽倍率分别为 1.80/2.05/1.90。
 - 公式使用 Notes 已释放到 `files/hme` 的模型和 `SpenHmeRecognizerLatex`，再由 `SpenHmeRenderer` 渲染。手工 `SpenObjectFormula` 即使 `setRect` 成功也可能完全不可见，因此始终同时添加带同一 LaTeX 扩展数据的可见 `SpenObjectImage`；Formula 保留 LaTeX/源笔迹，二者作为一次撤销。
 - 每次转换保存原笔画数据，`undo` 可撤销最近一次转换；最多保留 20 次，进程退出后清空。20 次仍是内存上限，不是持久化历史。
-- `auto`、`autoFormula`、`preferHanzi` 默认开启，广播修改后同步写入 Notes 的 `shared_prefs/fangsong.xml`，重启 Notes 后保持。
+- `auto` 默认关闭，`autoFormula`、`preferHanzi` 默认开启。桌面开关或广播修改后同步写入 Notes 的 `shared_prefs/fangsong.xml`，重启 Notes 后保持。
 
-## 控制与诊断
+## 手动打开和关闭（不用 adb）
+
+在应用列表/桌面打开 **「仿宋手写开关」**：
+
+- 「关闭自动转换（安全）」立即关闭并持久化，也会取消尚未触发的自动任务。
+- 「开启自动转换」显式开启，只以当前内容为基线处理之后新增的笔画。
+- 页面会显示 Notes 返回的真实状态；若 Notes 未运行，可点「打开三星笔记」后再操作。
+
+## 广播控制与诊断
 
 ```sh
 # 在 Android 侧执行
@@ -50,6 +58,28 @@ am broadcast -a com.ruisui.fangsong.OP --es op tryconvert --ei n 5
 ```
 
 日志位于 `/data/adb/lspd/log/modules_*.log`，过滤 `FangSong`。
+
+## v49 紧急修复（2026-12-16）
+
+针对真实 S Pen 写字被 500ms 自动替换打断、生成笔画像「断墨」的问题：
+
+- 根因是旧 InkPen2 参数把横向压力降到 0.48、端点最低 0.08，且点距为 13；同时 500ms 静默窗口会在正常写字停顿中替换整组笔迹。
+- 在同一测试页用相同原始 InkPen2 的笔名、笔宽、颜色，对「工等周围」比较 `old`、`dense`、`pressure`、`solid`、`bold` 五种实际渲染。只加密改善有限，抬高主体和端点压力后笔画才连续厚实；最终采用 `bold`。
+- 自动触发延长到连续 2500ms 无新笔画，新笔画会重置等待；`auto` 默认关闭。替换仍先完整追加新对象，再删旧对象，任一步失败都回滚已追加/已删除对象。
+- 新增桌面 Activity「仿宋手写开关」，提供开启、关闭、状态显示及打开 Notes 按钮，不再只有 adb 可控。
+
+本轮截图、日志和 APK 在平板的 `/sdcard/fangsong-fix-ink/`：
+
+- `ink-old.png`、`ink-dense.png`、`ink-pressure.png`、`ink-solid.png`、`ink-bold.png` 及 `ink-comparison-sheet.png` 是实际 InkPen2 渲染对照。
+- `debounce-v49.log` 验证一组三笔在最后输入 2.503 秒后才处理，也验证每隔 1 秒续笔会取消前一次等待，最后一笔 2.503 秒后才处理；中途 `undo` 不增加，原笔迹不变。
+- `auto-before-v49.png` / `auto-final-v49.png` / `auto-final-v49.log`：最终 APK 在原始 19 笔页面注入三笔，1 秒时仍保留原始蓝色 `I`，2.502 秒后识别候选回退为「工」并完成 `removed=3 made=3`，最终三笔连续厚实。
+- `control-on-valid-v49.png` / `control-off-valid-v49.png` 及对应 status 文本：桌面 Activity 的真实「开启」「关闭」按钮分别得到 `auto=true` / `auto=false`，最终保持关闭。
+- `final-restored-v49.png`、`final-status-v49.txt/xml`：恢复后重新打开便签为原始 19 笔，重启 Notes 后 `auto=false`；`final-restore.diff` 和 `final-restore-after-open.diff` 均为 0 字节。
+- 最终 APK：`fangsong-v49.apk`，SHA-256 `aa6bc830b978c4f91a4e2b6d61754d893503a7853ba47aaeff09a960c45a753c`。
+
+恢复便签时需同时清理该便签的 `files/SPenSDK30/a8a05547@1797348345605.sdocx` 缓存，否则旧测试笔迹会重新出现。当前 Notes 的应用用户是 `u0_a262`；从旧 `/sdcard` 备份复制后要 `chown -R u0_a262:u0_a262` 并 `restorecon -R`，否则 Notes 会因无权读取而误报文件损坏。
+
+本轮自动回归仍使用注入笔画；物理 S Pen 的压感与侧键边界保持不变，需主人真笔冒烟。
 
 ## v48 实测（2026-12-16）
 

@@ -30,7 +30,8 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 48;
+    static final int VERSION = 49;
+    static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
     static Object lastPage;
@@ -42,9 +43,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Context appCtx;
     static ClassLoader hostCl;
 
-    // Auto is deliberately opt-out: opening an existing page only establishes a
-    // baseline, so enabling it here cannot rewrite old handwriting.
-    static boolean autoEnabled = true;
+    // Automatic rewriting is opt-in. Opening an existing page only establishes
+    // a baseline even after the user explicitly enables it.
+    static boolean autoEnabled = false;
     static boolean preferHanzi = true;
     static boolean autoFormula = true;
     static boolean settingsLoaded = false;
@@ -57,6 +58,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Handler mainHandler;
     static Runnable pendingTask;
     static final ArrayList<UndoEntry> undoStack = new ArrayList<UndoEntry>();
+    static final ArrayList<Object> inkTestObjects = new ArrayList<Object>();
 
     static void log(String s) { XposedBridge.log(TAG + s); }
     static void logT(String s, Throwable t) {
@@ -413,8 +415,59 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return meds != null && meds.length() > 0;
     }
 
+    static class InkStyle {
+        final String name;
+        final float spacing, directionBase, directionVertical, entryMin, exitMin, pressureMin;
+        final float horizontalFactor, verticalFactor, diagonalFactor, dotFactor;
+        final int smoothPasses;
+
+        InkStyle(String name, float spacing, float directionBase, float directionVertical,
+                float entryMin, float exitMin, float pressureMin, float horizontalFactor,
+                float verticalFactor, float diagonalFactor, float dotFactor, int smoothPasses) {
+            this.name = name;
+            this.spacing = spacing;
+            this.directionBase = directionBase;
+            this.directionVertical = directionVertical;
+            this.entryMin = entryMin;
+            this.exitMin = exitMin;
+            this.pressureMin = pressureMin;
+            this.horizontalFactor = horizontalFactor;
+            this.verticalFactor = verticalFactor;
+            this.diagonalFactor = diagonalFactor;
+            this.dotFactor = dotFactor;
+            this.smoothPasses = smoothPasses;
+        }
+    }
+
+    static final InkStyle OLD_INK = new InkStyle("old", 13f, 0.48f, 0.72f,
+            0.22f, 0.16f, 0.08f, 1.75f, 2.35f, 2.0f, 2.2f, 2);
+    static final InkStyle DENSE_INK = new InkStyle("dense", 4f, 0.48f, 0.72f,
+            0.22f, 0.16f, 0.08f, 1.75f, 2.35f, 2.0f, 2.2f, 2);
+    static final InkStyle PRESSURE_INK = new InkStyle("pressure", 4f, 0.84f, 0.30f,
+            0.72f, 0.70f, 0.70f, 1.75f, 2.35f, 2.0f, 2.2f, 2);
+    // Keep a healthy body and rounded, but not needle-thin, entry/exit. Dense
+    // samples prevent InkPen2 from rendering sparse low-pressure gaps.
+    static final InkStyle SOLID_INK = new InkStyle("solid", 4f, 0.90f, 0.20f,
+            0.78f, 0.75f, 0.75f, 1.55f, 1.85f, 1.70f, 1.80f, 2);
+    static final InkStyle BOLD_INK = new InkStyle("bold", 4f, 0.92f, 0.20f,
+            0.80f, 0.78f, 0.78f, 1.80f, 2.05f, 1.90f, 1.95f, 2);
+    static InkStyle productionInk = BOLD_INK;
+
+    static InkStyle inkStyleByName(String name) {
+        if ("old".equals(name)) return OLD_INK;
+        if ("dense".equals(name)) return DENSE_INK;
+        if ("pressure".equals(name)) return PRESSURE_INK;
+        if ("bold".equals(name)) return BOLD_INK;
+        return SOLID_INK;
+    }
+
     // Convert one median polyline (in 1024 y-up space) into a stroke in cell rect.
     static Object buildGlyphStroke(JSONArray med, RectF cell, int color, float basePen, String penName, Class<?> sc) throws Exception {
+        return buildGlyphStroke(med, cell, color, basePen, penName, sc, productionInk);
+    }
+
+    static Object buildGlyphStroke(JSONArray med, RectF cell, int color, float basePen, String penName,
+            Class<?> sc, InkStyle ink) throws Exception {
         // parse
         ArrayList<float[]> raw = new ArrayList<float[]>();
         for (int k = 0; k < med.length(); k++) {
@@ -424,7 +477,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (raw.size() == 0) return null;
         // Chaikin smoothing (2 passes) for rounder Song/FangSong curves
         ArrayList<float[]> smooth = raw;
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < ink.smoothPasses; pass++) {
             if (smooth.size() < 3) break;
             ArrayList<float[]> next = new ArrayList<float[]>();
             next.add(smooth.get(0));
@@ -441,10 +494,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
         float scale = size / 1024f;
         float ox = cell.left + (cell.width() - size) / 2f;
         float oy = cell.top + (cell.height() - size) / 2f;
-        // densify to ~13 glyph units per point
+        // Densify in glyph units; production uses four units per sample.
         ArrayList<PointF> pts = new ArrayList<PointF>();
         ArrayList<Float> pros = new ArrayList<Float>();
-        float spacing = 13f;
+        float spacing = ink.spacing;
         for (int k = 0; k + 1 < smooth.size(); k++) {
             float[] a = smooth.get(k), c = smooth.get(k + 1);
             float dx = Math.abs(c[0] - a[0]), dy = Math.abs(c[1] - a[1]);
@@ -471,15 +524,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
             float dx = Math.abs(after.x - before.x), dy = Math.abs(after.y - before.y);
             float vertical = dy / Math.max(0.001f, dx + dy);
             // InkPen2 uses pressure for width: 横细、竖粗，撇捺居中。
-            float directional = 0.48f + 0.72f * vertical;
-            float entry = t < 0.055f ? 0.22f + 0.78f * (t / 0.055f) : 1f;
-            float exit = t > 0.94f ? Math.max(0.16f, (1f - t) / 0.06f) : 1f;
+            float directional = ink.directionBase + ink.directionVertical * vertical;
+            float entry = t < 0.055f ? ink.entryMin + (1f - ink.entryMin) * (t / 0.055f) : 1f;
+            float exit = t > 0.94f ? Math.max(ink.exitMin, (1f - t) / 0.06f) : 1f;
             // A small shoulder near the start/end gives 起笔、收笔 rather than
             // a uniform centre-line, while the final taper avoids round blobs.
             float shoulder = 1f;
             if (t > 0.07f && t < 0.14f) shoulder = 1.10f;
             if (vertical < 0.45f && t > 0.84f && t < 0.92f) shoulder = 1.16f;
-            pres[k] = Math.max(0.08f, Math.min(1.35f, directional * entry * exit * shoulder));
+            pres[k] = Math.max(ink.pressureMin, Math.min(1.25f, directional * entry * exit * shoulder));
             ts[k] = k * 8;
         }
         PointF[] arr = pts.toArray(new PointF[0]);
@@ -491,10 +544,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
         float dys = smooth.get(smooth.size() - 1)[1] - smooth.get(0)[1];
         float adx = Math.abs(dxs), ady = Math.abs(dys);
         float factor;
-        if (adx + ady < 35f) factor = 2.2f;                 // dot
-        else if (ady > adx * 1.6f) factor = 2.35f;          // vertical
-        else if (adx > ady * 1.8f) factor = 1.75f;          // horizontal + pressure thinning
-        else factor = 2.0f;                                 // diagonal
+        if (adx + ady < 35f) factor = ink.dotFactor;
+        else if (ady > adx * 1.6f) factor = ink.verticalFactor;
+        else if (adx > ady * 1.8f) factor = ink.horizontalFactor;
+        else factor = ink.diagonalFactor;
         sc.getMethod("setPenSize", float.class).invoke(ns, basePen * factor);
         return ns;
     }
@@ -872,7 +925,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return sizeDelta;
     }
 
-    // Auto process newly added strokes (debounced 0.5s after pen lift).
+    // Auto process only the newly appended contiguous strokes after a quiet
+    // period. Any additional stroke cancels and restarts the full debounce.
     // Each spatial line is recognized independently; annotations are excluded
     // from recognition and, crucially, from the removal list.
     static void processNewGroup(boolean force) {
@@ -1199,13 +1253,87 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } catch (Throwable t) { logT("doRecognize", t); }
     }
 
+    // Render diagnostic glyphs without deleting or recognizing any existing
+    // ink. Only objects created by inktest are tracked and removable here.
+    static void clearInkTest() throws Exception {
+        if (page == null || inkTestObjects.isEmpty()) return;
+        synchronized (lock) {
+            modifying = true;
+            try {
+                Class<?> bc = baseClass();
+                int removed = 0;
+                for (Object o : inkTestObjects) {
+                    try { if (removePageObject(o, bc)) removed++; } catch (Throwable t) { logT("inktest remove", t); }
+                }
+                inkTestObjects.clear();
+                log("inktest: cleared=" + removed);
+            } finally { modifying = false; }
+        }
+    }
+
+    static void doInkTest(String text, String variant, float x, float y) {
+        if (page == null || lastList == null || lastList.isEmpty()) { log("inktest: no page/reference ink"); return; }
+        try {
+            loadMedians();
+            Class<?> sc = strokeClass();
+            Class<?> bc = baseClass();
+            Object ref = null;
+            for (Object o : lastList) if (sc.isInstance(o)) { ref = o; break; }
+            if (ref == null) return;
+            int color = (Integer) sc.getMethod("getColor").invoke(ref);
+            float basePen = (Float) sc.getMethod("getPenSize").invoke(ref);
+            String penName = (String) sc.getMethod("getPenName").invoke(ref);
+            InkStyle ink = inkStyleByName(variant);
+            clearInkTest();
+            synchronized (lock) {
+                modifying = true;
+                try {
+                    int points = 0, strokes = 0;
+                    float minPressure = Float.MAX_VALUE, maxPressure = 0f;
+                    float minSize = Float.MAX_VALUE, maxSize = 0f;
+                    float cursor = x;
+                    float side = 130f;
+                    for (int ci = 0; ci < text.length(); ci++) {
+                        String ch = String.valueOf(text.charAt(ci));
+                        JSONArray meds = medians.optJSONArray(ch);
+                        if (meds != null) {
+                            RectF cell = new RectF(cursor, y, cursor + side, y + side);
+                            for (int si = 0; si < meds.length(); si++) {
+                                Object ns = buildGlyphStroke(meds.getJSONArray(si), cell, color, basePen, penName, sc, ink);
+                                if (ns == null || !appendPageObject(ns, bc)) continue;
+                                inkTestObjects.add(ns);
+                                PointF[] pts = (PointF[]) sc.getMethod("getPoints").invoke(ns);
+                                float[] pres = (float[]) sc.getMethod("getPressures").invoke(ns);
+                                float size = (Float) sc.getMethod("getPenSize").invoke(ns);
+                                points += pts.length;
+                                strokes++;
+                                minSize = Math.min(minSize, size);
+                                maxSize = Math.max(maxSize, size);
+                                for (float p : pres) { minPressure = Math.min(minPressure, p); maxPressure = Math.max(maxPressure, p); }
+                            }
+                        }
+                        cursor += side + 20f;
+                    }
+                    log("inktest: variant=" + ink.name + " text=\"" + text + "\" strokes=" + strokes
+                            + " points=" + points + " pressure=" + minPressure + ".." + maxPressure
+                            + " penSize=" + minSize + ".." + maxSize + " pen=" + penName
+                            + " base=" + basePen + " at=" + x + "," + y);
+                } finally { modifying = false; }
+            }
+            refreshPageObjects();
+            autoBaseline = lastList == null ? autoBaseline : lastList.size();
+            lastSeenSize = autoBaseline;
+            lastKnownSize = autoBaseline;
+        } catch (Throwable t) { logT("inktest", t); }
+    }
+
     // ---------- broadcast control ----------
 
     static void loadSettings() {
         if (settingsLoaded || appCtx == null) return;
         try {
             android.content.SharedPreferences p = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE);
-            autoEnabled = p.getBoolean("auto", true);
+            autoEnabled = p.getBoolean("auto", false);
             autoFormula = p.getBoolean("autoFormula", true);
             preferHanzi = p.getBoolean("preferHanzi", true);
             settingsLoaded = true;
@@ -1218,7 +1346,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     static void saveSetting(String key, boolean value) {
         try {
-            // These are rare broadcast-driven writes. commit() avoids losing
+            // These are rare user-control writes. commit() avoids losing
             // the last toggle when Notes is force-stopped immediately after it.
             boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
                     .edit().putBoolean(key, value).commit();
@@ -1302,6 +1430,19 @@ public class FangSongModule implements IXposedHookLoadPackage {
                                 lastSeenSize = lastList.size();
                                 processNewGroup(true);
                             }
+                        }
+                        if ("inktest".equals(op)) {
+                            String text = i.getStringExtra("text");
+                            if (text == null || text.isEmpty()) text = "工等周围";
+                            doInkTest(text, i.getStringExtra("variant"),
+                                    i.getFloatExtra("x", 180f), i.getFloatExtra("y", 1380f));
+                        }
+                        if ("inkclear".equals(op)) {
+                            clearInkTest();
+                            refreshPageObjects();
+                            autoBaseline = lastList == null ? autoBaseline : lastList.size();
+                            lastSeenSize = autoBaseline;
+                            lastKnownSize = autoBaseline;
                         }
                         if ("undo".equals(op)) doUndo();
                         if ("size".equals(op) && lastList != null && !lastList.isEmpty()) {
@@ -1398,7 +1539,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             log("addstroke append -> " + r + " points=" + pts.length + " p=" + pts[0].x + "," + pts[0].y
                                 + "-" + pts[pts.length - 1].x + "," + pts[pts.length - 1].y);
                             // Force the same public getObjectList path used by
-                            // Notes; the hooked observer owns the 500ms timer.
+                            // Notes; the hooked observer owns the quiet-period timer.
                             refreshPageObjects();
                         }
                         if ("recog".equals(op)) doRecognize();
@@ -1444,8 +1585,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             if (n > autoBaseline && n > lastSeenSize) {
                                 lastSeenSize = n;
                                 if (autoEnabled) {
-                                    log("auto: strokes " + autoBaseline + "->" + n + ", wait 500ms");
-                                    scheduleAuto(500);
+                                    log("auto: strokes " + autoBaseline + "->" + n + ", wait " + AUTO_DEBOUNCE_MS + "ms");
+                                    scheduleAuto(AUTO_DEBOUNCE_MS);
                                 }
                             }
                         }
