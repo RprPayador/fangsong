@@ -3,7 +3,9 @@ package com.ruisui.fangsong;
 import android.graphics.PointF;
 import com.ruisui.fangsong.core.Geom;
 import com.ruisui.fangsong.core.GlyphRenderer;
+import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.StrokeSpec;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -11,12 +13,37 @@ import java.util.List;
 final class SamsungBridge {
     private static Class<?> strokeClass;
     private static Class<?> baseClass;
+    private static Method objectIdMethod;
+    private static Method objectHandleMethod;
 
     private SamsungBridge() {}
 
     static void init(ClassLoader cl) throws Exception {
         strokeClass = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectStroke", false, cl);
         baseClass = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectBase", false, cl);
+        try { objectIdMethod = baseClass.getMethod("getId"); } catch (Throwable ignored) {}
+        try { objectHandleMethod = baseClass.getMethod("getRuntimeHandle"); } catch (Throwable ignored) {}
+    }
+
+    /** Stable public object keys (UUID and native runtime handle), no geometry. */
+    static PageTracker.ObjectKey objectKey(Object obj) {
+        String id = null;
+        int handle = 0;
+        if (obj != null) {
+            if (objectIdMethod != null) {
+                try {
+                    Object v = objectIdMethod.invoke(obj);
+                    if (v instanceof String) id = (String) v;
+                } catch (Throwable ignored) {}
+            }
+            if (objectHandleMethod != null) {
+                try {
+                    Object v = objectHandleMethod.invoke(obj);
+                    if (v instanceof Integer) handle = (Integer) v;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return new PageTracker.ObjectKey(id, handle);
     }
 
     static Class<?> baseClass() {

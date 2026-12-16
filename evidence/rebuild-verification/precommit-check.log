@@ -1,9 +1,10 @@
-=== pre-commit record (v104 notes home, empty-page first stroke, log cleanup) ===
-2026-12-16T18:41:23+00:00
+=== pre-commit record (v105 page wrapper alias merge) ===
+2026-12-16T19:03:37+00:00
 
 === git status --short ===
 M  AndroidManifest.xml
 M  README.md
+A  docs/PAGE_IDENTITY_ANALYSIS.md
 M  docs/SAFETY_ARCHITECTURE.md
 M  docs/VERIFICATION.md
 M  evidence/rebuild-verification/apk.sha256
@@ -11,10 +12,9 @@ M  evidence/rebuild-verification/build.log
  M evidence/rebuild-verification/precommit-check.log
 M  evidence/rebuild-verification/static-check.log
 M  evidence/rebuild-verification/test.log
-M  src/com/ruisui/fangsong/ControlActivity.java
 M  src/com/ruisui/fangsong/FangSongModule.java
-M  src/com/ruisui/fangsong/core/ControlProtocol.java
-A  src/com/ruisui/fangsong/core/PageBaseline.java
+M  src/com/ruisui/fangsong/SamsungBridge.java
+A  src/com/ruisui/fangsong/core/PageTracker.java
 M  tests/com/ruisui/fangsong/core/CoreTests.java
 M  tools/check_control_security.sh
 
@@ -23,18 +23,18 @@ M  tools/check_control_security.sh
 === git diff --cached --check ===
 
 === git diff --cached --stat ===
- AndroidManifest.xml                               |   2 +-
- README.md                                         |   9 +-
- docs/SAFETY_ARCHITECTURE.md                       |   6 +-
- docs/VERIFICATION.md                              |  26 ++--
- evidence/rebuild-verification/apk.sha256          |   2 +-
- evidence/rebuild-verification/build.log           |   2 +-
- evidence/rebuild-verification/static-check.log    |   2 +-
- evidence/rebuild-verification/test.log            |   4 +-
- src/com/ruisui/fangsong/ControlActivity.java      |  28 ++++-
- src/com/ruisui/fangsong/FangSongModule.java       |  80 +++++++------
- src/com/ruisui/fangsong/core/ControlProtocol.java |   5 +
- src/com/ruisui/fangsong/core/PageBaseline.java    |  68 +++++++++++
- tests/com/ruisui/fangsong/core/CoreTests.java     | 137 ++++++++++++++++++++++
- tools/check_control_security.sh                   |  62 ++++++++--
- 14 files changed, 359 insertions(+), 74 deletions(-)
+ AndroidManifest.xml                            |   2 +-
+ README.md                                      |   7 +-
+ docs/PAGE_IDENTITY_ANALYSIS.md                 |  29 +++
+ docs/SAFETY_ARCHITECTURE.md                    |  10 +-
+ docs/VERIFICATION.md                           |  23 +-
+ evidence/rebuild-verification/apk.sha256       |   2 +-
+ evidence/rebuild-verification/build.log        |   2 +-
+ evidence/rebuild-verification/static-check.log |   2 +-
+ evidence/rebuild-verification/test.log         |   4 +-
+ src/com/ruisui/fangsong/FangSongModule.java    | 109 ++++++---
+ src/com/ruisui/fangsong/SamsungBridge.java     |  27 +++
+ src/com/ruisui/fangsong/core/PageTracker.java  | 292 +++++++++++++++++++++++++
+ tests/com/ruisui/fangsong/core/CoreTests.java  | 223 ++++++++++++++++++-
+ tools/check_control_security.sh                |  26 ++-
+ 14 files changed, 700 insertions(+), 58 deletions(-)

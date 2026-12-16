@@ -23,7 +23,7 @@
 ### 2.1 进程与 Hook 边界
 
 - 入口 `FangSongModule.handleLoadPackage` 第一行严格检查 `lp.packageName == "com.samsung.android.app.notes"`，其他任何进程/包直接返回，不安装任何 hook；若被加载到模块自身包只记录 `ignore module package ... no Samsung hooks` 日志，明确不初始化 Samsung bridge/hook/控制接收器。
-- 仅在 Notes 的 `handleLoadPackage` 中尽早初始化控制通道：优先用 `ActivityThread.currentApplication()`，为空时才尝试 `AndroidAppHelper.currentApplication()` 获取 Context，加载设置并注册签名保护接收器；若此时 Application 尚未就绪，用主 Looper 定时重试（最多 40 次 × 250ms，fail-closed），不 hook `Application`/系统框架类。`AndroidAppHelper` 的预期缺失只作为内部回退，不单独打印栈；只有两种方式都未取得 Context 时告警一次，避免 ActivityThread 已成功时误报。`getObjectList` 回调处理空列表/空白页快照时也先执行环境初始化与接收器注册，并用 `PageBaseline` 记录页面基线，因此空白页不依赖任何笔迹即可响应 status/on/off/undo。
+- 仅在 Notes 的 `handleLoadPackage` 中尽早初始化控制通道：优先用 `ActivityThread.currentApplication()`，为空时才尝试 `AndroidAppHelper.currentApplication()` 获取 Context，加载设置并注册签名保护接收器；若此时 Application 尚未就绪，用主 Looper 定时重试（最多 40 次 × 250ms，fail-closed），不 hook `Application`/系统框架类。`AndroidAppHelper` 的预期缺失只作为内部回退，不单独打印栈；只有两种方式都未取得 Context 时告警一次，避免 ActivityThread 已成功时误报。`getObjectList` 回调处理空列表/空白页快照时也先执行环境初始化与接收器注册，并用 `PageTracker`/`PageBaseline` 建立页面组与基线，因此空白页不依赖任何笔迹即可响应 status/on/off/undo。
 - 唯一 hook：在三星笔记进程内，对 `com.samsung.android.sdk.pen.worddoc.SpenWPage` 的**公开无参方法 `getObjectList()`** 安装一个精确的 `hookMethod` after 回调。
 - 不 hook `WPage_GetObjectList` 等 native/静态方法，不用 `hookAllMethods`，不 hook 构造器、`ActivityThread`、`system_server`、其他 App 或 zygote。
 - 如果目标类/方法不存在或 hook 安装失败：只记录日志并保持休眠，不 panic、不尝试其他全局 hook。
@@ -35,7 +35,8 @@
 
 ### 2.3 默认安全与保守转换策略
 
-- 自动转换默认关闭；只有 Notes 进程内 `fangsong` 偏好里的 `auto=true` 才工作；首次打开已有页面只建立基线，不转换旧内容；切换页面重建基线并取消待执行任务。
+- 自动转换默认关闭；只有 Notes 进程内 `fangsong` 偏好里的 `auto=true` 才工作；首次打开已有页面只建立基线，不转换旧内容；真实切换页面/笔记建立新 group、baseline=size 并清旧 undo。
+- 页面归并由 `PageTracker` 依据公开稳定信号证明同一视觉页（wrapper/pageId/runtimeHandle 直接匹配；非空对象列表按公开对象 UUID/runtimeHandle 的有序前缀关系；空白页候选）；两个不同 wrapper/id 的空白页交替首笔/次笔可合并同组并保持 baseline=0 与 undo；无法证明同页的非空未知页 fail-closed 仅建基线不转换，空探针只记候选不破坏当前页/定时器/undo。详见 `docs/PAGE_IDENTITY_ANALYSIS.md`。
 - 仅处理基线之后新增的连续对象；新增区间若包含非笔画对象则整段跳过；2500ms 静默防抖，任何新笔画重置计时；转换期间用 `modifying` 锁防止自身 `append/remove` 触发递归 hook。
 - 只处理新增笔画中按垂直间距拆分的每一行；明显注释（孤立小点、长直线、包围其他笔画的闭环、反复涂黑、长下划线/删除线）不进入识别和删除列表。
 - 只接受**候选零**为纯中文（CJK 加空白）、字库全覆盖、且识别器给出完整合法字符→笔画映射的行；映射缺失、越界、重叠、非中文、缺字、映射不合法时整行保留。不做候选回退、不做笔画数重打分、不做混排局部替换、不做公式转换。
@@ -64,7 +65,8 @@
 
 核心逻辑放在 `src/com/ruisui/fangsong/core/`，不依赖 Android/Xposed，主机 JVM 可直接编译测试：
 
-- `PageBaseline`：页面身份/基线/空页首笔/已有页首快照/空→多笔安全基线/null id 纯 Java 状态机。
+- `PageTracker`：视觉页组/alias 归并状态机（身份匹配、对象列表前缀证明、空候选、fail-closed、groupId）。
+- `PageBaseline`：基线数值状态机（空页首笔、已有页首快照、空→多笔安全基线）。
 - `Geom`：手势坐标路径解析与边界校验、包围盒、空间分行、字符格布局。
 - `GlyphRenderer`：字形中线→`StrokeSpec`，固定笔型/压力/时间戳/坐标变换。
 - `MarkerFilter`：注释过滤（纯几何）。
@@ -116,5 +118,5 @@
    - 笔型生命周期：固定 `InkPen2`、颜色/字格笔宽、先追加后删除顺序、成功/追加失败/删除失败/回滚失败的状态与页面一致性。
    - 异常回退：识别异常、识别空结果、非中文/混排、缺字、映射缺失/越界/重叠、字形构造异常、追加失败、删除失败、注释过滤、`SafeCall` 兜底，全部不抛出且不丢原笔迹。
 2. `bash build.sh`：现有 Android javac/D8/aapt/zipalign/apksigner 工具链编译出 `build/fangsong-p0.apk`，只读检查 APK 内容与清单，不安装。
-3. 静态边界检查（`tools/check_control_security.sh`，已接入 `test.sh`；输出明确标注 source/static only，不等同真机验证）：确认新代码不含 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本操作，不含 `WPage_` native 反射调用、不含 `hookAllMethods`、不含危险广播 op；并确认清单 signature 权限声明/请求、API 33 5 参 `registerReceiver` + `RECEIVER_EXPORTED` + `broadcastPermission`、无无权限导出/3 参注册、Notes-only 初始化、空列表快照不提前 return 且接入 `PageBaseline`、`ControlActivity` 的显式 MemoListActivity 启动与包内回退、撤销按钮与 status/undo 发送链均使用 `null` receiverPermission、undo 权限守卫与 `ok`/`none`/`failed` UI 分支、Notes 端 undo 结果回传、`AndroidAppHelper` 仅在双失败时告警；若 `build/fangsong-p0.apk` 存在则同时校验 APK 清单。
+3. 静态边界检查（`tools/check_control_security.sh`，已接入 `test.sh`；输出明确标注 source/static only，不等同真机验证）：确认新代码不含 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本操作，不含 `WPage_` native 反射调用、不含 `hookAllMethods`、不含危险广播 op；并确认清单 signature 权限声明/请求、API 33 5 参 `registerReceiver` + `RECEIVER_EXPORTED` + `broadcastPermission`、无无权限导出/3 参注册、Notes-only 初始化、空列表快照不提前 return 且接入 `PageTracker`（公开对象 key、wrapper/runtime 身份、无时间猜测、undo groupId）、`ControlActivity` 的显式 MemoListActivity 启动与包内回退、撤销按钮与 status/undo 发送链均使用 `null` receiverPermission、undo 权限守卫与 `ok`/`none`/`failed` UI 分支、Notes 端 undo 结果回传、`AndroidAppHelper` 仅在双失败时告警；若 `build/fangsong-p0.apk` 存在则同时校验 APK 清单。
 4. 明确未验证：真实三星笔记进程内的 hook 生效、识别器实际返回映射格式、Samsung SDK 构造器兼容性、真笔压感、LSPosed 安装与撤销栈实际行为；以及跨应用控制权限实际授予、Notes 进程内动态接收器在 API 33+/Android 14 上能否送达有序广播、第三方 App/adb 是否实际被拒——这些仅做静态检查与主机测试，必须后续在隔离/备份环境中由用户授权验证。

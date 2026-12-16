@@ -1,4 +1,4 @@
-# 重建后验证记录（含跨应用控制、界面撤销、早期初始化、空页首笔与 v104 修复）
+# 重建后验证记录（含跨应用控制、界面撤销、早期初始化、空页首笔、v104 与 v105 页面归并修复）
 
 环境：本机 Ubuntu 24.04 arm64 chroot，仅主机侧构建与 JVM/静态测试；未连接、未安装到平板。
 
@@ -12,7 +12,7 @@
 
 ## 2. 核心 + 控制协议测试（`bash test.sh`）
 
-结果：`OK: 184 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)`。
+结果：`OK: 227 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)`。
 日志：`evidence/rebuild-verification/test.log`。
 
 覆盖：
@@ -23,7 +23,8 @@
 - 异常回退：识别异常、空识别、非中文、混排、缺字、映射缺失/越界/重叠、字形渲染异常、空构造、追加失败、删除失败、注释过滤、`SafeCall` 捕获 `RuntimeException` 与 `Error`。
 - 注释过滤：孤立小点、长直线过滤；多笔画组内小点保留；仅注释行不调用识别器且不改页。
 - 控制协议：共享 action `com.ruisui.fangsong.OP`、signature 权限名 `com.ruisui.fangsong.permission.CONTROL`、Notes 主页常量 `NOTES_PACKAGE`/`NOTES_HOME_ACTIVITY`（`...memolist.MemoListActivity`，非 Composer）、仅允许 `status`/`on`/`off`/`undo`，旧危险 op 不在 allow-list；`EXTRA_OP`/`EXTRA_AUTO`/`EXTRA_UNDO_RESULT`、`RESULT_HANDLED` 及 undo 结果常量均已断言。
-- 页面基线（v104）：新增纯 Java `PageBaseline` 13 组场景断言：空白页首次空快照 baseline=0；空白页 0→1 首笔调度自动转换且不重复调度；已有笔记首次非空快照仅建立 baseline；已有笔记新增笔画调度；空占位符后一次暴露多笔（>1）建立 baseline 不转换；切换已有页面只建 baseline 并清 undo；page id 为 null 时同 wrapper 识别同一空白页、不同 wrapper 按新页建 baseline；非空 id 跨 wrapper 保持同页；null→非 null id 同 wrapper 保持空白页基线；新空白页 baseline=0；baseline=-1 恢复重设基线；空/负 size 等非法输入拒绝。
+- 页面基线（v104）：`PageBaseline` 场景断言（空白页首次空快照 baseline=0；空白页 0→1 首笔调度不重复；已有笔记首次非空仅建基线；已有笔记新增调度；空占位符后多笔只建基线；切换页面清 undo；null id wrapper 回退；baseline=-1 恢复等）。
+- 页面归并（v105）：新增纯 Java `PageTracker` 场景断言（约 80 条）：两个不同 wrapper/不同 pageId 的空页交替快照后，第一笔按新增调度 baseline=0；第二笔在另一 wrapper 上通过同一对象 UUID/runtime handle 的有序对象列表前缀证明合并同一视觉页，baseline 保持 0、lastSeen=2、重新防抖 2500ms、清 undo=false、groupId 不变；重复同内容不重复调度；对象 runtime handle 亦可证明同页；空候选身份首笔/次笔及旧空白页 wrapper 候选保留；已有笔记首次加载 baseline-only；真实不同页/不同对象内容按新 group baseline=size 隔离并 clearUndo；内容无法证明同页、对象 key 无效、pageId 冲突但 handle 碰撞均 fail-closed 不合并/不转换；空身份探针不破坏当前页、定时器和 undo；`updateBaseline` 同步模块转换后的基线。
 
 ## 3. 跨应用控制与界面撤销静态边界检查（`tools/check_control_security.sh`，已接入 `test.sh`）
 
@@ -49,6 +50,7 @@
 | Notes 主页打开按钮（v104） | 通过 | 静态检查 `ControlActivity.openNotes`：`ComponentName(ControlProtocol.NOTES_PACKAGE, ControlProtocol.NOTES_HOME_ACTIVITY)` 显式指向 `com.samsung.android.app.notes.memolist.MemoListActivity`，先 `setComponent` 再回退 `getLaunchIntentForPackage(NOTES_PACKAGE)` + `fallback.setPackage`，Toast「找不到三星笔记」保留，无 `ComposerActivity`/固定测试笔记 |
 | 空白页首笔与已有页基线（v104） | 通过 | 静态检查 `onPageObjects` 不再在 `list.isEmpty()` 提前 return，所有快照均更新 `page`/`lastList` 并接入 `PageBaseline.onSnapshot`；核心 JVM 测试覆盖空页首笔、已有页首快照、空→多笔、null id；不冒充真机 |
 | Context 获取告警降噪（v104） | 通过 | 静态检查：`ActivityThread.currentApplication()` 优先、`AndroidAppHelper` 仅作回退；无 `logT("AndroidAppHelper.currentApplication")`/`logT("currentApplication")` 误报；仅两种方式都失败时通过 `envFailureLogged` 记录一次告警并继续有限重试/fail-closed |
+| v105 页面归并（PageTracker） | 通过 | 源码/静态检查：`onPageObjects` 接入 `PageTracker.Observation`，读取公开 `SpenWPage.getId()`/`getRuntimeHandle()` 与每个对象的公开 `getId()`/`getRuntimeHandle()`，不使用时间窗口；`PageTracker` 实现对象列表前缀证明、空候选、fail-closed、groupId；`UndoEntry` 绑定 `PageTracker.currentGroupId()`；`FangSongModule` 在转换/undo/on 后同步 tracker baseline。仅 JVM/静态验证，真机由主 agent 复测 |
 | 其余安全边界 | 通过 | `src/` 仅 1 处 `XposedBridge.hookMethod`、无 `hookAllMethods`、无 `WPage_`/`/dev`/`/proc`/`/sys`/挂载/binder/系统字体/启动脚本等 token；无危险广播 op |
 
 ### 仅静态/主机验证，必须真机验证的事项
@@ -58,11 +60,11 @@
 
 ## 4. 构建验证（`bash build.sh`）
 
-- 构建成功，产物：`build/fangsong-p0.apk`，大小 2,568,652 字节。
-- SHA-256：`01e2b179f1dd91b3aaa59bfc907842171258b0140c1ac134c9bf07f8dc866379`。
+- 构建成功，产物：`build/fangsong-p0.apk`，大小 2,572,748 字节。
+- SHA-256：`17c3e5a4b16120bfae6e2d476fb84cb074b84ded3ad7cece2dec70b8bc0bbf63`。
 - 日志/哈希：`evidence/rebuild-verification/build.log`、`apk.sha256`。
 - APK 内容：`AndroidManifest.xml`、`assets/glyphs.txt`、`assets/xposed_init`（`com.ruisui.fangsong.FangSongModule`）、`classes.dex`、签名文件。
-- 清单：package `com.ruisui.fangsong`，versionCode 104，versionName `6.0-safety-r5`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
+- 清单：package `com.ruisui.fangsong`，versionCode 105，versionName `6.0-safety-r6`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
 - 未执行安装、adb、设备操作。
 
 ## 5. 签名检查（离线）
@@ -75,14 +77,15 @@
 
 - `assets/glyphs.txt`：gzip JSON，9574 个单字符字形键，308,695 条笔画，721,137 个点，全部为 `[radius, points]` 结构，坐标范围 -133..996，无非法键/坏点/短笔画（`evidence/rebuild-verification/asset-check.log`）。
 
-## 7. 主 agent 提供的 v103 真机观察（仅记录，不等同 v104 验证）
+## 7. 主 agent 提供的真机观察（仅记录，不等同 v105 验证）
 
 - Notes 空白页 `status/on/off/undo` 有回执；普通 shell（uid 2000）广播 result=0；模块包进程只记录 ignore、不安装 Samsung hooks。
 - 真实 `input stylus swipe` 笔迹进入，第二次新笔触发 2500ms 防抖，识别「咖」后 `removed=4 added=29`；`undo` 记录 `removedAdded=29 restored=4`，截图恢复；**识别准确率未验收**。
-- 以上是 v103 的主 agent 真机观察，不是 v104 真机验证；v104 的空白页首笔、打开 Notes 显式组件、告警降噪与新 APK 仍需主 agent 真机复测。
+- v104 真机复测（Notes PID26734）：新建空白笔记等待 8 秒，`getObjectList` 交替两个不同非空 getId（`33661448-...` 与 `33662672-...`）且均 baseline=0；随后第一笔 stylus swipe 使其中一个 id 变成 `page changed baseline=1`，第二笔在另一包装对象上只触发 `auto strokes 1->2`，识别 `added=1 text="'"`，首笔仍被当基线。这直接证明仅按 wrapper/pageId 不可靠，需要 v105 的对象列表/身份归并；v105 尚未真机验证。
+- 以上主 agent 真机观察不是 v105 验证；v105 的页面归并、空白页 0→1/1→2 合并、undo group、已有页保护与新 APK 仍由主 agent 真机复测。
 
 ## 8. 尚未验证（真实设备/运行时）
 
-- 未在真实三星笔记/LSPosed 环境安装或运行，所以 `SpenWPage.getObjectList()` 是否在该 Notes 版本被调用、识别器返回的候选零/字符索引格式、SDK 公开构造器与方法兼容性、实际字形渲染效果、真笔压感/侧键、LSPosed 日志与实际撤销/回滚行为均未验证。
-- v104 的空白页首笔是否真正转换、打开已有笔记首次快照是否不转换、空→多笔保护、显式 `MemoListActivity` 启动及回退、`AndroidAppHelper` 告警降噪后的日志行为仅 JVM/静态验证，需主 agent 真机复测；跨应用权限送达/拒绝、界面撤销、on/off 有序确认、onResume 刷新仍需真机持续验证。
+- 未在真实三星笔记/LSPosed 环境安装或运行，所以 `SpenWPage.getObjectList()` 在该 Notes 版本的真实调用顺序、识别器候选零/字符索引格式、SDK 公开构造器与方法兼容性、实际字形渲染效果、真笔压感/侧键、LSPosed 日志与实际撤销/回滚行为均未验证。
+- v105 的页面归并修复（两个不同 wrapper/id 的真实对象列表是否共享对象 UUID/runtime handle、空白页第一笔/第二笔真实 2500ms 合并、真实换页清 undo、日志中 runtimeHandle 是否非零稳定）仅 JVM/静态验证，需主 agent 真机复测；v104 已通过的显式 `MemoListActivity` 启动保持；跨应用权限送达/拒绝、界面撤销、on/off 有序确认、onResume 刷新仍需真机持续验证。
 - 需后续在隔离、可回滚、经用户授权的环境中做真机冒烟；本分支按要求未安装、未重启、未触碰任何系统文件。

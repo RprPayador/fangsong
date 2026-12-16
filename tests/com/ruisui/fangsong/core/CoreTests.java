@@ -20,6 +20,7 @@ public final class CoreTests {
         testMarkerAndSafeCall();
         testControlProtocol();
         testPageBaseline();
+        testPageTracker();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -770,5 +771,225 @@ public final class CoreTests {
                 PageBaseline.onSnapshot(false, null, null, -1, -1, new Object(), null, -1, true);
             }
         }, "negative size rejected");
+    }
+
+    private static PageTracker.Observation obs(Object wrapper, String id, int handle,
+            PageTracker.ObjectKey... keys) {
+        return new PageTracker.Observation(wrapper, id, handle, Arrays.asList(keys));
+    }
+
+    private static void testPageTracker() {
+        PageTracker.ObjectKey k1 = new PageTracker.ObjectKey("obj-1", 101);
+        PageTracker.ObjectKey k2 = new PageTracker.ObjectKey("obj-2", 102);
+        PageTracker.ObjectKey k3 = new PageTracker.ObjectKey("obj-3", 103);
+
+        // Two wrappers/ids that are provably the same visual page via shared object UUIDs.
+        PageTracker t1 = new PageTracker();
+        Object wA = new Object();
+        Object wB = new Object();
+        PageTracker.Decision d0 = t1.onObservation(obs(wA, "id-A", 1001), true);
+        check(d0.accepted && d0.pageChanged && d0.clearUndo && !d0.scheduleAuto,
+                "tracker: blank page creates group baseline 0");
+        checkEq(d0.baseline, 0, "tracker: blank baseline 0");
+        checkEq(d0.lastSeen, 0, "tracker: blank lastSeen 0");
+        long groupA = d0.groupId;
+        PageTracker.Decision d1 = t1.onObservation(obs(wB, "id-B", 2002), true);
+        check(!d1.accepted && !d1.pageChanged && !d1.clearUndo,
+                "tracker: other empty wrapper only recorded as candidate");
+        PageTracker.Decision d2 = t1.onObservation(obs(wA, "id-A", 1001, k1), true);
+        check(d2.accepted && !d2.pageChanged && d2.scheduleAuto,
+                "tracker: blank page first stroke schedules without baseline reset");
+        checkEq(d2.baseline, 0, "tracker: first stroke blank baseline 0");
+        checkEq(d2.lastSeen, 1, "tracker: first stroke lastSeen 1");
+        checkEq(d2.groupId, groupA, "tracker: first stroke same group");
+        PageTracker.Decision d3 = t1.onObservation(obs(wB, "id-B", 2002), true);
+        check(!d3.accepted && !d3.pageChanged && !d3.clearUndo,
+                "tracker: alternating empty wrapper does not clear undo/state");
+        PageTracker.Decision d4 = t1.onObservation(obs(wB, "id-B", 2002, k1, k2), true);
+        check(d4.accepted && !d4.pageChanged && !d4.clearUndo,
+                "tracker: second stroke on other wrapper merges same visual page");
+        check(d4.reason.contains("same-visual-page:content-prefix-extension"),
+                "tracker: merge reason content-prefix-extension");
+        checkEq(d4.baseline, 0, "tracker: merged second stroke keeps baseline 0");
+        checkEq(d4.lastSeen, 2, "tracker: merged second stroke lastSeen 2");
+        check(d4.scheduleAuto, "tracker: merged second stroke resets debounce");
+        checkEq(d4.groupId, groupA, "tracker: merged alias keeps group/undo");
+        check(d4.activePage == wB, "tracker: active wrapper updated to current alias");
+        PageTracker.Decision d5 = t1.onObservation(obs(wB, "id-B", 2002, k1, k2), true);
+        check(d5.accepted && !d5.scheduleAuto && d5.groupId == groupA,
+                "tracker: repeated equal snapshot does not reschedule");
+        PageTracker.Decision d6 = t1.onObservation(obs(wB, "id-B", 2002, k1, k2, k3), true);
+        check(d6.accepted && d6.scheduleAuto && d6.baseline == 0 && d6.lastSeen == 3
+                && d6.groupId == groupA, "tracker: third stroke extends merged page");
+
+        // Same visual page merge by native object runtime handle (ids absent/different).
+        PageTracker t2 = new PageTracker();
+        Object w1 = new Object();
+        Object w2 = new Object();
+        PageTracker.ObjectKey h1 = new PageTracker.ObjectKey(null, 42);
+        PageTracker.ObjectKey h2 = new PageTracker.ObjectKey("other", 43);
+        t2.onObservation(obs(w1, "p1", 11), true);
+        PageTracker.Decision m1 = t2.onObservation(obs(w1, "p1", 11, h1), true);
+        check(m1.scheduleAuto && m1.baseline == 0, "tracker: handle test first stroke");
+        PageTracker.Decision m2 = t2.onObservation(obs(w2, "p2", 22, h1, h2), true);
+        check(m2.accepted && !m2.clearUndo && m2.scheduleAuto
+                && m2.reason.startsWith("same-visual-page"),
+                "tracker: object runtime handle proves same visual page");
+        checkEq(m2.lastSeen, 2, "tracker: handle merge lastSeen 2");
+
+        // Empty candidate first stroke on another wrapper, then merge old wrapper.
+        PageTracker t3 = new PageTracker();
+        Object xA = new Object();
+        Object xB = new Object();
+        PageTracker.Decision e0 = t3.onObservation(obs(xA, "eA", 501), true);
+        t3.onObservation(obs(xB, "eB", 502), true);
+        PageTracker.Decision e1 = t3.onObservation(obs(xB, "eB", 502, k1), true);
+        check(e1.accepted && e1.pageChanged && e1.clearUndo && e1.scheduleAuto
+                && e1.baseline == 0 && e1.lastSeen == 1
+                && e1.reason.contains("empty-candidate-first-stroke"),
+                "tracker: empty candidate first stroke is new, not baseline");
+        long groupB = e1.groupId;
+        PageTracker.Decision e2 = t3.onObservation(obs(xA, "eA", 501, k1, k2), true);
+        check(e2.accepted && !e2.pageChanged && !e2.clearUndo && e2.scheduleAuto
+                && e2.baseline == 0 && e2.lastSeen == 2 && e2.groupId == groupB
+                && e2.reason.startsWith("same-visual-page"),
+                "tracker: alternate wrapper merges into new blank group");
+        check(e0.groupId != groupB, "tracker: new group id assigned for candidate first stroke");
+
+        // Existing note first load is baseline-only; real switch isolates and clears undo.
+        PageTracker t4 = new PageTracker();
+        Object ex = new Object();
+        PageTracker.ObjectKey q1 = new PageTracker.ObjectKey("q-1", 701);
+        PageTracker.ObjectKey q2 = new PageTracker.ObjectKey("q-2", 702);
+        PageTracker.ObjectKey q3 = new PageTracker.ObjectKey("q-3", 703);
+        PageTracker.Decision r0 = t4.onObservation(obs(ex, "existing", 801, q1, q2), true);
+        check(r0.accepted && r0.pageChanged && r0.clearUndo && !r0.scheduleAuto
+                && r0.baseline == 2 && r0.lastSeen == 2,
+                "tracker: existing note first snapshot only baseline");
+        PageTracker.Decision r1 = t4.onObservation(obs(ex, "existing", 801, q1, q2, q3), true);
+        check(r1.accepted && !r1.pageChanged && r1.scheduleAuto
+                && r1.baseline == 2 && r1.lastSeen == 3 && r1.groupId == r0.groupId,
+                "tracker: new stroke on existing note schedules");
+        Object other = new Object();
+        PageTracker.ObjectKey z1 = new PageTracker.ObjectKey("z-1", 901);
+        PageTracker.ObjectKey z2 = new PageTracker.ObjectKey("z-2", 902);
+        PageTracker.Decision r2 = t4.onObservation(obs(other, "other-note", 901, z1, z2), true);
+        check(r2.accepted && r2.pageChanged && r2.clearUndo && !r2.scheduleAuto
+                && r2.baseline == 2 && r2.lastSeen == 2 && r2.groupId != r1.groupId,
+                "tracker: different page isolates state and clears undo");
+        check(r2.reason.contains("new-page-baseline"),
+                "tracker: different page baseline reason");
+
+        // Unprovable alias (different object IDs) is fail-closed: never merged/converted.
+        PageTracker t5 = new PageTracker();
+        Object uA = new Object();
+        Object uC = new Object();
+        t5.onObservation(obs(uA, "uA", 1101), true);
+        PageTracker.Decision u1 = t5.onObservation(obs(uA, "uA", 1101, k1), true);
+        long g = u1.groupId;
+        PageTracker.ObjectKey bad1 = new PageTracker.ObjectKey("different-1", 1201);
+        PageTracker.ObjectKey bad2 = new PageTracker.ObjectKey("different-2", 1202);
+        PageTracker.Decision u2 = t5.onObservation(obs(uC, "uC", 1202, bad1, bad2), true);
+        check(u2.accepted && u2.pageChanged && u2.clearUndo && !u2.scheduleAuto,
+                "tracker: unprovable alias treated as new page baseline (fail-closed)");
+        check(u2.groupId != g && u2.baseline == 2 && u2.lastSeen == 2,
+                "tracker: unprovable alias isolated with baseline 2");
+        check(u2.reason.contains("new-page-baseline"),
+                "tracker: unprovable alias reason");
+
+        // Empty probe from another identity keeps active page, pending timer and undo.
+        PageTracker t6 = new PageTracker();
+        Object pA = new Object();
+        Object pB = new Object();
+        t6.onObservation(obs(pA, "pA", 1301), true);
+        PageTracker.Decision p1 = t6.onObservation(obs(pA, "pA", 1301, k1), true);
+        PageTracker.Decision p2 = t6.onObservation(obs(pB, "pB", 1302), true);
+        check(!p2.accepted && !p2.pageChanged && !p2.clearUndo,
+                "tracker: different empty probe does not disturb active page");
+        checkEq(p2.baseline, 0, "tracker: empty probe baseline unchanged");
+        checkEq(p2.lastSeen, 1, "tracker: empty probe lastSeen unchanged");
+        PageTracker.Decision p3 = t6.onObservation(obs(pA, "pA", 1301, k1, k2), true);
+        check(p3.accepted && p3.scheduleAuto && p3.baseline == 0 && p3.lastSeen == 2
+                && p3.groupId == p1.groupId,
+                "tracker: active page continues after empty probe");
+
+        // Empty page exposing multiple strokes at once retains protection.
+        PageTracker t7 = new PageTracker();
+        Object w7 = new Object();
+        PageTracker.Decision s0 = t7.onObservation(obs(w7, "s0", 1401), true);
+        PageTracker.Decision s1 = t7.onObservation(obs(w7, "s0", 1401, k1, k2), true);
+        check(s1.accepted && !s1.pageChanged && !s1.scheduleAuto
+                && s1.baseline == 2 && s1.lastSeen == 2 && s1.groupId == s0.groupId,
+                "tracker: empty->multi content is baseline only");
+
+        // Invalid object keys cannot prove same page.
+        PageTracker t8 = new PageTracker();
+        Object v8 = new Object();
+        t8.onObservation(obs(v8, "v0", 1501), true);
+        t8.onObservation(obs(v8, "v0", 1501, k1), true);
+        PageTracker.ObjectKey invalid = new PageTracker.ObjectKey("", 0);
+        PageTracker.Decision v8b = t8.onObservation(obs(new Object(), "v1", 1502, invalid, k2), true);
+        check(v8b.pageChanged && v8b.clearUndo && !v8b.scheduleAuto && v8b.baseline == 2,
+                "tracker: invalid object keys fail closed as new page");
+
+        // Same existing content on another wrapper merges without scheduling.
+        PageTracker t9 = new PageTracker();
+        Object cA = new Object();
+        Object cB = new Object();
+        PageTracker.Decision c0 = t9.onObservation(
+                obs(cA, "cA", 1601, k1, k2), true);
+        PageTracker.Decision c1 = t9.onObservation(
+                obs(cB, "cB", 1602, k1, k2), true);
+        check(c1.accepted && !c1.pageChanged && !c1.clearUndo && !c1.scheduleAuto
+                && c1.baseline == 2 && c1.lastSeen == 2 && c1.groupId == c0.groupId
+                && c1.reason.contains("content-equal"),
+                "tracker: equal content on another wrapper merges without conversion");
+
+        // Empty candidate whose content cannot be proven same must not merge/convert.
+        PageTracker t12 = new PageTracker();
+        Object qA = new Object();
+        Object qB = new Object();
+        t12.onObservation(obs(qA, "qA", 1901), true);
+        t12.onObservation(obs(qB, "qB", 1902), true);
+        PageTracker.Decision q1st = t12.onObservation(obs(qA, "qA", 1901, k1), true);
+        PageTracker.ObjectKey other1 = new PageTracker.ObjectKey("o-1", 2001);
+        PageTracker.ObjectKey other2 = new PageTracker.ObjectKey("o-2", 2002);
+        PageTracker.Decision qBad = t12.onObservation(obs(qB, "qB", 1902, other1, other2), true);
+        check(qBad.accepted && qBad.pageChanged && qBad.clearUndo && !qBad.scheduleAuto
+                && qBad.baseline == 2 && qBad.lastSeen == 2 && qBad.groupId != q1st.groupId
+                && qBad.reason.contains("empty-candidate-loaded-content"),
+                "tracker: unprovable candidate content becomes baseline-only new page");
+
+        // Conflicting public ids cannot be merged even if a numeric handle collides.
+        PageTracker t11 = new PageTracker();
+        Object idA = new Object();
+        Object idB = new Object();
+        PageTracker.Decision k0 = t11.onObservation(obs(idA, "page-x", 1801, k1, k2), true);
+        PageTracker.Decision k1d = t11.onObservation(obs(idB, "page-y", 1801, k2, k3), true);
+        check(k1d.accepted && k1d.pageChanged && k1d.clearUndo
+                && k1d.groupId != k0.groupId && !k1d.scheduleAuto,
+                "tracker: conflicting page ids with same handle fail closed");
+        PageTracker.ObjectKey kA = new PageTracker.ObjectKey("same-id-but-diff", 1802);
+        PageTracker.ObjectKey kB = new PageTracker.ObjectKey("other-object", 1802);
+        check(!kA.sameAs(kB), "tracker: conflicting object ids do not match by handle alone");
+
+        // Baseline sync after module mutation.
+        PageTracker t10 = new PageTracker();
+        Object b10 = new Object();
+        PageTracker.ObjectKey k4 = new PageTracker.ObjectKey("obj-4", 104);
+        PageTracker.ObjectKey k5 = new PageTracker.ObjectKey("obj-5", 105);
+        PageTracker.ObjectKey k6 = new PageTracker.ObjectKey("obj-6", 106);
+        t10.onObservation(obs(b10, "b10", 1701), true);
+        t10.onObservation(obs(b10, "b10", 1701, k1), true);
+        t10.updateBaseline(5, 5);
+        PageTracker.Decision b1 = t10.onObservation(
+                obs(b10, "b10", 1701, k1, k2, k3, k4, k5), true);
+        check(b1.accepted && !b1.pageChanged && !b1.scheduleAuto
+                && b1.baseline == 5 && b1.lastSeen == 5,
+                "tracker: synced baseline preserved for same-size snapshot");
+        PageTracker.Decision b2 = t10.onObservation(
+                obs(b10, "b10", 1701, k1, k2, k3, k4, k5, k6), true);
+        check(b2.accepted && b2.baseline == 5 && b2.lastSeen == 6 && b2.scheduleAuto,
+                "tracker: stroke beyond synced baseline schedules");
     }
 }

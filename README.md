@@ -9,7 +9,8 @@
 - 仅对三星笔记生效；其他进程直接返回，不安装 hook。
 - 默认关闭，偏好键为 Notes 的 `fangsong` SharedPreferences 中 `auto`，默认 `false`；只保留 `status`、`on`、`off`、`undo` 四个安全广播操作，且仅同签名模块 App 能送达。
 - 开启后只处理基线之后新增的连续笔画；默认打开已有页面只建立基线；切换页面重建基线并清空内存撤销；新增区间包含非笔画对象时整段跳过。
-- 空白页也建立页面身份、`lastList`、`baseline=0`（不保留空页面 undo）：空白页第一笔作为新增笔画按 2500ms 防抖处理，不再被误记为 baseline=1；已有笔记的首次非空快照仍只建立基线不转换；空页/占位符一次暴露多条已有笔画（>1）时按已加载内容建立基线而非自动转换；page id 为 null 时回退 wrapper 身份，同 wrapper 的 null→非 null id 不重复建基线。
+- 空白页也建立页面身份、`lastList`、`baseline=0`（不保留空页面 undo）：空白页第一笔作为新增笔画按 2500ms 防抖处理，不再被误记为 baseline=1；已有笔记的首次非空快照仍只建立基线不转换；空页/占位符一次暴露多条已有笔画（>1）时按已加载内容建立基线而非自动转换。
+- v105 页面归并：`PageTracker` 通过公开页面身份（wrapper/`getId`/`getRuntimeHandle`）、对象列表公开对象 UUID/runtime handle 的前缀关系、空白页候选身份证明同一视觉页；两个不同 wrapper/id 的空白页交替首笔/次笔可合并为同一视觉页组（baseline 保持 0、2500ms 从第二笔重新计时、undo 不被清空）。无法证明同页时 fail-closed：非空未知页只建立基线不转换、隔离 group 并清空 undo；空身份探针只记录候选不破坏当前页/定时器/undo。详见 `docs/PAGE_IDENTITY_ANALYSIS.md`。
 - 2500ms 静默防抖：任何新笔画都会取消并重启计时；转换期间用 `modifying` 防止自身写回递归触发。
 - 新增笔画按垂直间距拆成空间行；明显注释（孤立小点、长直线、闭合圈、涂黑、下划线/删除线）保持原样。
 - 只接受识别器**候选零**为纯中文、字库全覆盖，且识别器字符→笔画映射完整、顺序一致、不重叠的行；映射缺失、越界、重叠、混排、缺字时整行保留原笔迹。
@@ -30,7 +31,7 @@ bash test.sh    # 纯 Java 核心测试 + 控制面静态检查
 bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，不安装
 ```
 
-`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 104，versionName `6.0-safety-r5`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
+`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 105，versionName `6.0-safety-r6`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
 
 ## 控制（不用 adb）
 
@@ -51,5 +52,5 @@ bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，�
 ## 尚未验证
 
 - 未在真实三星笔记/LSPosed 环境运行，因此 hook 是否在目标 Notes 版本被调用、识别器实际返回值与字符索引格式、Samsung SDK 构造器/页面方法兼容性、真笔压感与侧键、内存占用与真实撤销行为均未验证。
-- v104 的新增修复（空白页首笔基线、`PageBaseline` 空→多笔安全基线/null id 处理、显式 MemoListActivity 启动与包内回退、AndroidAppHelper 告警降噪）仅完成主机 JVM 测试（`bash test.sh` 184 断言）与源码静态检查（`tools/check_control_security.sh` 明确标注 source/static only）；**v104 尚未真机验证，也不声称识别准确率已验收**。主 agent 报告的是 v103 的真机观察，v104 真机复测由主 agent 执行。
+- v105 的页面归并修复（`PageTracker` 多 wrapper/不同 id 同视觉页合并、对象列表前缀证明、空候选首笔/次笔、不可证明时 fail-closed、undo 绑定 group）仅完成主机 JVM 测试（`bash test.sh` 227 断言）与源码静态检查（`tools/check_control_security.sh` 明确标注 source/static only）；**v105 尚未真机验证，也不声称识别准确率已验收**。主 agent 负责安装与真机复测。
 - 需要后续在隔离环境（备份、用户授权、可回滚）中做真机冒烟；本分支不包含真机安装或试验。

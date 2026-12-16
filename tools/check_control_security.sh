@@ -109,18 +109,33 @@ assert "INIT_RETRY_LIMIT" in retry_body and "postDelayed" in retry_body
 assert "Looper.getMainLooper()" in retry_body
 assert "ensureEnvironmentLocked()" in retry_body and "regReceiverLocked()" in retry_body
 
-# 5. Empty-list snapshot still initializes and page baseline handles first stroke.
+# 5. Empty-list snapshot still initializes and PageTracker resolves wrapper aliases.
 page_body = norm(method_body(module, r"private static void onPageObjects\(XC_MethodHook\.MethodHookParam p\)"))
 assert "ensureEnvironmentLocked()" in page_body
 assert "if (!reg) regReceiverLocked()" in page_body
 assert page_body.index("ensureEnvironmentLocked()") < page_body.index("instanceof List")
 assert page_body.index("if (!reg) regReceiverLocked()") < page_body.index("instanceof List")
 assert "if (list.isEmpty()) return;" not in page_body, "empty list must not bypass registration/baseline"
-assert "PageBaseline.onSnapshot(" in page_body
-assert "page = p.thisObject;" in page_body and "lastList = list;" in page_body
+assert "pageTracker.onObservation(observation, autoEnabled)" in page_body
+assert "PageTracker.Observation" in page_body
+assert "SamsungBridge.objectKey(o)" in page_body
+assert "pageIdOf(p.thisObject)" in page_body and "pageRuntimeHandleOf(p.thisObject)" in page_body
 assert "autoBaseline = decision.baseline;" in page_body
 assert "lastSeenSize = decision.lastSeen;" in page_body
+assert "snapshot ignored; wrapper=" in module and "same visual page merged" in module
+assert "reason=" in module
 assert "list.isEmpty() ? \" (empty page)\"" in module, "empty page baseline log missing"
+assert 'getMethod("getId")' in module and 'getRuntimeHandle' in module
+bridge_src = read("src/com/ruisui/fangsong/SamsungBridge.java")
+assert "PageTracker.ObjectKey objectKey(" in bridge_src
+assert '"getId"' in bridge_src and '"getRuntimeHandle"' in bridge_src
+tracker_src = read("src/com/ruisui/fangsong/core/PageTracker.java")
+tracker_n = norm(tracker_src)
+assert "sameAs(ObjectKey" in tracker_n and "contentProvesSamePage" in tracker_n
+assert "same-visual-page:" in tracker_n and "new-page-baseline" in tracker_n
+assert "empty-candidate-first-stroke" in tracker_n and "existing-page-baseline" in tracker_n
+for bad in ("currentTimeMillis", "nanoTime", "sleep("):
+    assert bad not in tracker_src, "PageTracker must not use time guessing: " + bad
 baseline_src = read("src/com/ruisui/fangsong/core/PageBaseline.java")
 assert "pageChanged" in baseline_src and "clearUndo" in baseline_src
 assert "fromEmptyBaseline && size > 1" in norm(baseline_src), \
@@ -150,6 +165,9 @@ assert "return ControlProtocol.UNDO_NONE" in undo_body
 assert undo_body.index("if (page == null || undoStack.isEmpty())") < undo_body.index("Replacement.replace")
 assert "return ControlProtocol.UNDO_OK" in undo_body
 assert "return ControlProtocol.UNDO_FAILED" in undo_body
+assert "pageTracker.currentGroupId()" in undo_body and "entry.groupId != currentGroup" in undo_body
+assert "pageTracker.currentGroupId()" in module_n, "undo entries must record visual page group id"
+assert "pageTracker.updateBaseline" in module, "module must sync tracker baseline after mutations"
 
 # 7. ControlActivity sender chain and explicit Notes home launch.
 activity = read("src/com/ruisui/fangsong/ControlActivity.java")
@@ -237,5 +255,5 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)")
 PY
