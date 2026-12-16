@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 54;
+    static final int VERSION = 55;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -399,7 +399,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static void loadMedians() throws Exception {
         if (medians != null) return;
         medians = loadGlyphAsset("glyphs.txt");
-        log("LXGW WenKai skeletons loaded " + medians.length());
+        log("ZhuqueFangsong skeletons loaded " + medians.length());
     }
 
     static JSONObject loadGlyphAsset(String name) throws Exception {
@@ -423,7 +423,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     static final String FANGSONG_PEN = "com.samsung.android.sdk.pen.pen.preload.InkPen2";
 
-    // One median stroke from Make Me a Hanzi == exactly one pen stroke, so the
+    // One centre-line stroke of the source font == exactly one pen stroke, so the
     // output is made of the same kind of objects as real handwriting: a single
     // continuous SpenObjectStroke per stroke of the character (never a pile of
     // fragments). Medians are 1024-unit, y-up, already smooth; we only densify
@@ -432,7 +432,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (stroke == null || stroke.length() < 2) return null;
         float size = Math.max(cell.width(), cell.height());
         if (size < 12f) size = 12f;
-        float scale = size / 1024f;
+        float scale = size / 1000f;
         float ox = cell.left + (cell.width() - size) / 2f;
         float oy = cell.top + (cell.height() - size) / 2f;
 
@@ -440,7 +440,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         for (int k = 0; k < stroke.length(); k++) {
             JSONArray pt = stroke.getJSONArray(k);
             float gx = (float) pt.getDouble(0), gy = (float) pt.getDouble(1);
-            raw.add(new float[]{ ox + gx * scale, oy + (1024f - gy) * scale });
+            raw.add(new float[]{ ox + gx * scale, oy + (1000f - gy) * scale });
         }
         if (raw.size() < 2) return null;
 
@@ -765,6 +765,41 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } catch (Throwable t) { logT("doFangSong", t); }
     }
 
+    // Expected number of pen strokes for the given text, from the glyph data.
+    static int glyphStrokeCount(String text) {
+        if (medians == null || text == null) return -1;
+        int total = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (Character.isWhitespace(ch)) continue;
+            JSONArray g = medians.optJSONArray(String.valueOf(ch));
+            if (g == null || g.length() == 0) return -1;
+            total += g.length();
+        }
+        return total;
+    }
+
+    // A recognition is plausible when the strokes we have roughly match the
+    // strokes the recognised characters need (handwriting merges/splits some
+    // strokes, so this is deliberately loose).
+    static boolean strokeCountPlausible(String text, int inkStrokes) {
+        int need = glyphStrokeCount(text);
+        if (need <= 0 || inkStrokes <= 0) return true;
+        float ratio = need / (float) inkStrokes;
+        return ratio >= 0.55f && ratio <= 1.85f;
+    }
+
+    static String pickPlausibleCandidate(String[] candidates, int inkStrokes) {
+        if (candidates == null) return null;
+        for (int i = 0; i < Math.min(6, candidates.length); i++) {
+            String c = candidates[i] == null ? null : candidates[i].trim();
+            if (c == null || c.isEmpty()) continue;
+            if (!containsCjk(c) || !fullGlyphCoverage(c) || hasNonCjkText(c)) continue;
+            if (strokeCountPlausible(c, inkStrokes)) return c;
+        }
+        return null;
+    }
+
     static boolean fullGlyphCoverage(String text) {
         int need = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -914,6 +949,22 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         catch (Throwable t) { logT("auto recognize", t); continue; }
                         String text = out.text == null ? "" : out.text;
                         boolean changedCandidate = false;
+                        // Reject recognitions whose glyph stroke count is wildly
+                        // different from the ink we actually have. This is what
+                        // stops 等周围 from being redrawn as 艾周围 (12 strokes
+                        // read as 5) and similar confident-but-wrong guesses.
+                        if (!strokeCountPlausible(text, cand.size())) {
+                            String better = pickPlausibleCandidate(out.candidates, cand.size());
+                            if (better != null) {
+                                text = better;
+                                changedCandidate = true;
+                                log("auto: stroke-count rescue -> \"" + better + "\" for " + cand.size() + " strokes");
+                            } else {
+                                log("auto: stroke count mismatch for \"" + text + "\" (" + cand.size()
+                                        + " strokes) -> keep handwriting");
+                                continue;
+                            }
+                        }
                         if (preferHanzi && cand.size() >= 3 && !(fullGlyphCoverage(text) && containsCjk(text))
                                 && !(containsCjk(text) && hasNonCjkText(text)) && out.candidates != null) {
                             // Only candidate zero/one are safe fallbacks, and
