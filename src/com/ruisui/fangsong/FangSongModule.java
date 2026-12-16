@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 56;
+    static final int VERSION = 57;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -430,6 +430,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     // them and soften the corners slightly so the round pen glides.
     static Object buildGlyphStroke(JSONArray stroke, RectF cell, int color, float penSize, Class<?> sc) throws Exception {
         if (stroke == null || stroke.length() < 2) return null;
+        // Two data shapes exist: [radius, [[x,y],...]] and plain [[x,y],...].
+        JSONArray ptsArr = stroke;
+        if (stroke.opt(0) instanceof Number) {
+            ptsArr = stroke.optJSONArray(1);
+            if (ptsArr == null) return null;
+        }
+        if (ptsArr.length() < 2) return null;
         float size = Math.max(cell.width(), cell.height());
         if (size < 12f) size = 12f;
         float scale = size / 1000f;
@@ -437,8 +444,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         float oy = cell.top + (cell.height() - size) / 2f;
 
         ArrayList<float[]> raw = new ArrayList<float[]>();
-        for (int k = 0; k < stroke.length(); k++) {
-            JSONArray pt = stroke.getJSONArray(k);
+        for (int k = 0; k < ptsArr.length(); k++) {
+            JSONArray pt = ptsArr.getJSONArray(k);
             float gx = (float) pt.getDouble(0), gy = (float) pt.getDouble(1);
             raw.add(new float[]{ ox + gx * scale, oy + (1000f - gy) * scale });
         }
@@ -777,7 +784,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (Character.isWhitespace(ch)) continue;
             JSONArray g = medians.optJSONArray(String.valueOf(ch));
             if (g == null || g.length() == 0) return -1;
-            total += g.length();
+            total += g.length();   // number of centre-line segments in the glyph
         }
         return total;
     }
