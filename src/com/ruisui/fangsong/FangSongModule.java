@@ -38,7 +38,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 107;
+    static final int VERSION = 108;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -71,6 +71,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static int initRetryCount = 0;
     static Object appendBeforePage;
     static int appendBeforeCount = -1;
+    static final java.util.ArrayList<Object> registeredNotes = new java.util.ArrayList<Object>();
     static GlyphRepository glyphs;
 
     static Object recognizer;
@@ -181,6 +182,129 @@ public class FangSongModule implements IXposedHookLoadPackage {
         });
         log("hooked SpenWPage.getObjectList v" + VERSION);
         hookUserAppend(wp);
+        hookNoteObjectListener(cl);
+    }
+
+    /**
+     * Registers the public SpenWNote.ObjectEventListener on every note instance
+     * so real handwriting additions are observed through Samsung's own public
+     * listener instead of assuming the public appendObject wrapper is used.
+     * Only public SpenWNote constructors are hooked; no native/private method.
+     */
+    private static void hookNoteObjectListener(ClassLoader cl) {
+        Class<?> noteClass;
+        final Class<?> pageClass;
+        final Class<?> listenerClass;
+        try {
+            noteClass = XposedHelpers.findClass("com.samsung.android.sdk.pen.worddoc.SpenWNote", cl);
+            pageClass = XposedHelpers.findClass("com.samsung.android.sdk.pen.worddoc.SpenWPage", cl);
+            listenerClass = XposedHelpers.findClass(
+                    "com.samsung.android.sdk.pen.worddoc.SpenWNote$ObjectEventListener", cl);
+        } catch (Throwable t) {
+            logT("note listener classes unavailable; listener path disabled", t);
+            return;
+        }
+        try {
+            XposedBridge.hookAllConstructors(noteClass, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.thisObject == null || p.hasThrowable()) return;
+                    registerNoteListener(p.thisObject, pageClass, listenerClass);
+                }
+            });
+            log("hooked SpenWNote constructors for ObjectEventListener v" + VERSION);
+        } catch (Throwable t) {
+            logT("note constructor hook", t);
+        }
+    }
+
+    private static void registerNoteListener(final Object note, Class<?> pageClass,
+            Class<?> listenerClass) {
+        try {
+            synchronized (lock) {
+                if (registeredNotes.contains(note)) return;
+            }
+            Object listener = java.lang.reflect.Proxy.newProxyInstance(
+                    listenerClass.getClassLoader(), new Class<?>[]{listenerClass},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override public Object invoke(Object proxy, Method m, Object[] args) {
+                            try {
+                                if ("onObjectAdded".equals(m.getName())) {
+                                    onObjectAddedEvent(note, args);
+                                }
+                                return null;
+                            } catch (Throwable t) {
+                                logT("object listener", t);
+                                return null;
+                            }
+                        }
+                    });
+            note.getClass().getMethod("registerObjectEventListener", listenerClass)
+                    .invoke(note, listener);
+            synchronized (lock) {
+                registeredNotes.add(note);
+            }
+            log("object listener registered on note @" + Integer.toHexString(
+                    System.identityHashCode(note)));
+        } catch (Throwable t) {
+            logT("registerObjectEventListener", t);
+        }
+    }
+
+    private static void onObjectAddedEvent(Object note, Object[] args) {
+        if (args == null || args.length < 3) return;
+        Object pageObj = args[0];
+        Object listObj = args[1];
+        int historyType = args[2] instanceof Integer ? (Integer) args[2] : -1;
+        if (!(pageObj instanceof Object) || !(listObj instanceof List)) return;
+        int added = ((List<?>) listObj).size();
+        synchronized (lock) {
+            if (modifying) {
+                log("object listener: module write ignored (modifying)");
+                return;
+            }
+            if (!PageTracker.isUserAddEvent(historyType)) {
+                log("object listener: ignored history event " + historyType);
+                return;
+            }
+            ensureEnvironmentLocked();
+            if (!reg) regReceiverLocked();
+            int after = publicObjectCount(pageObj);
+            if (after < added) after = lastSeenSize + added;
+            String id = pageIdOf(pageObj);
+            int runtimeHandle = pageRuntimeHandleOf(pageObj);
+            PageTracker.Decision decision = pageTracker.onObjectAddedEvent(
+                    pageObj, id, runtimeHandle, added, after, historyType, autoEnabled);
+            if (!decision.accepted) {
+                log("object listener ignored: added=" + added + " after=" + after
+                        + " reason=" + decision.reason);
+                return;
+            }
+            page = pageObj;
+            if (id != null || decision.pageChanged) lastPageId = id;
+            autoBaseline = decision.baseline;
+            lastSeenSize = decision.lastSeen;
+            // Cache the new objects so a cold-start list that never included
+            // them still has the exact conversion range.
+            ArrayList<Object> fresh = new ArrayList<Object>();
+            if (lastList != null) fresh.addAll(lastList);
+            while (fresh.size() < decision.baseline) fresh.add(null);
+            for (Object o : (List<?>) listObj) fresh.add(o);
+            lastList = fresh;
+            if (lastList.size() < after) refreshLastListLocked();
+            if (decision.clearUndo && !undoStack.isEmpty()) {
+                undoStack.clear();
+                log("object listener: page group changed; cleared in-memory undo");
+            }
+            log("object added: wrapper=@" + Integer.toHexString(
+                            System.identityHashCode(pageObj))
+                    + " id=" + id + " added=" + added + " after=" + after
+                    + " baseline=" + decision.baseline + " reason=" + decision.reason);
+            if (decision.scheduleAuto) {
+                log("auto: object added " + decision.baseline + "->" + decision.lastSeen
+                        + ", wait " + AUTO_DEBOUNCE_MS + " ms");
+                scheduleAutoLocked(AUTO_DEBOUNCE_MS);
+            }
+        }
     }
 
     /**

@@ -88,7 +88,25 @@ assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
 # Three explicit public-method hooks on SpenWPage only: getObjectList (snapshot)
 # plus appendObject/appendObjectList (precise baseline). No hookAllMethods.
 assert module_n.count("XposedBridge.hookMethod(") == 3, "expected exactly three targeted hooks"
+assert module_n.count("hookAllConstructors(") == 1, \
+    "only SpenWNote constructors may be hooked for the public listener"
 assert "hookAllMethods" not in module
+assert 'findClass("com.samsung.android.sdk.pen.worddoc.SpenWNote", cl)' in module_n
+assert 'SpenWNote$ObjectEventListener' in module
+assert 'getMethod("registerObjectEventListener", listenerClass)' in module_n
+assert "java.lang.reflect.Proxy.newProxyInstance(" in module_n
+assert "onObjectAdded" in module_n
+assert "PageTracker.isUserAddEvent(historyType)" in module_n
+assert "onObjectAddedEvent(" in module_n and "pageTracker.onObjectAddedEvent(" in module_n
+for bad in ("WNote_registerObjectEventListener", "Model_WPage", "WPage_AppendObject",
+            "nativeHook", "Hook_Method"):
+    assert bad not in module, "forbidden private/native token: " + bad
+tracker_src = read("src/com/ruisui/fangsong/core/PageTracker.java")
+assert "HISTORY_UNDO = 1" in tracker_src and "HISTORY_REDO = 2" in tracker_src
+assert "isUserAddEvent" in tracker_src
+assert "onObjectAddedEvent" in tracker_src
+assert "if (baseline < 0) baseline = newObjectIndex;" in norm(tracker_src), \
+    "authoritative baseline must never move backwards"
 assert 'wp.getMethod("appendObject", SamsungBridge.baseClass())' in module_n
 assert 'wp.getMethod("appendObjectList", ArrayList.class)' in module_n
 assert 'pageObj.getClass().getMethod("getObjectCount", boolean.class)' in module_n
@@ -319,5 +337,5 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
 PY
