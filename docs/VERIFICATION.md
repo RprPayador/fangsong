@@ -1,4 +1,4 @@
-# 重建后验证记录（v100→v108）
+# 重建后验证记录（v100→v109）
 
 环境：本机 Ubuntu 24.04 arm64 chroot，仅主机侧构建与 JVM/静态测试；未连接、未安装到平板。
 
@@ -12,7 +12,7 @@
 
 ## 2. 核心 + 控制协议测试（`bash test.sh`）
 
-结果：`OK: 438 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: ... page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)`。
+结果：`OK: 452 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: ... page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)`。
 日志：`evidence/rebuild-verification/test.log`。
 
 覆盖：
@@ -24,6 +24,7 @@
 - 注释过滤：孤立小点、长直线过滤；多笔画组内小点保留；仅注释行不调用识别器且不改页。
 - 控制协议：共享 action `com.ruisui.fangsong.OP`、signature 权限名 `com.ruisui.fangsong.permission.CONTROL`、Notes 主页常量 `NOTES_PACKAGE`/`NOTES_HOME_ACTIVITY`（`...memolist.MemoListActivity`，非 Composer）、仅允许 `status`/`on`/`off`/`undo`，旧危险 op 不在 allow-list；`EXTRA_OP`/`EXTRA_AUTO`/`EXTRA_UNDO_RESULT`、`RESULT_HANDLED` 及 undo 结果常量均已断言。
 - 页面基线（v104）：`PageBaseline` 场景断言（空白页首次空快照 baseline=0；空白页 0→1 首笔调度不重复；已有笔记首次非空仅建基线；已有笔记新增调度；空占位符后多笔只建基线；切换页面清 undo；null id wrapper 回退；baseline=-1 恢复等）。
+- v109：`Converter.Diagnostics` 公式失败阶段日志（recognize/box/build 各一条、成功无记录、CJK 无记录）、关闭 note 注册守卫静态断言、`setImage(Bitmap, Rect)` 公开重载断言、空位图拒绝。
 - v108：`PageTracker.onObjectAddedEvent` 与 `isUserAddEvent`（commit/submit 才算新增；undo/redo/remove 忽略；精确 before=after-added）、空白页首笔 baseline 0、旧笔记补笔 baseline=已有对象数、`SUBMIT` 批量、非法计数与 null fail-closed、authoritative 基线不回退、"append hook 完全不命中"仍可转换、无证明首快照仍只建基线。
 - v107 修复：`MappingCoverage` 覆盖判定、纯 CJK + 尾部未映射笔画的保留/混排行为、公式弱 HWR 文本（`I`）仍调用 HME 与 HME 不合格保留、CJK 不走公式、`PageTracker.onUserAppend` 精确基线（新页首笔 0、旧笔记首笔=对象数、二次追加、快照不误判、冷启动旧页仅基线、非法索引 fail-closed）。
 - v106 新功能：`InkStyle`（三风格、默认/未知回退、压力范围与包络连续性、STANDARD 与 v105 逐点一致、方向宽度、渲染差异、仍为 InkPen2）、`MixedPlanner`（单/双 run、关闭、越界、重叠、负数、不连续、映射长度、缺字）、Converter 混排（只删 CJK 笔画、拉丁保留、单事务、追加失败回滚）与公式（默认关闭、合规转换、非数学/空 LaTeX/识别异常/空构造/追加失败均保留笔迹、CJK 不走公式）、`FormulaGate` 门槛。
@@ -64,10 +65,10 @@
 ## 4. 构建验证（`bash build.sh`）
 
 - 构建成功，产物：`build/fangsong-p0.apk`，大小 2,580,940 字节。
-- SHA-256：`fa861d2cadd1a186ebce8ce861ad6e3888e69029551149f606285c469edcb6e3`。
+- SHA-256：`e7b79ecbe363dc543a7eae241b2db641ee1cf523f9ec9dd5a9e74e24ae0316d5`。
 - 日志/哈希：`evidence/rebuild-verification/build.log`、`apk.sha256`。
 - APK 内容：`AndroidManifest.xml`、`assets/glyphs.txt`、`assets/xposed_init`（`com.ruisui.fangsong.FangSongModule`）、`classes.dex`、签名文件。
-- 清单：package `com.ruisui.fangsong`，versionCode 108，versionName `6.0-safety-r9`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
+- 清单：package `com.ruisui.fangsong`，versionCode 109，versionName `6.0-safety-r10`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
 - 未执行安装、adb、设备操作。
 
 ## 5. 签名检查（离线）
@@ -90,6 +91,7 @@
 ## 8. 尚未验证（真实设备/运行时）
 
 - 未在真实三星笔记/LSPosed 环境安装或运行，所以 `SpenWPage.getObjectList()` 在该 Notes 版本的真实调用顺序、识别器候选零/字符索引格式、SDK 公开构造器与方法兼容性、实际字形渲染效果、真笔压感/侧键、LSPosed 日志与实际撤销/回滚行为均未验证。
+- v108 真机结论（记录，已通过）：温热新页首笔 `baseline=0`、第二笔同页、旧测试页追加 `baseline=2` 只转新增 2 笔、`removed=4 added=10` 后模块写回事件全部 modifying 忽略、MappingCoverage 未越界；公式 HME 识别/布局成功但写回失败（v109 修复）。
 - v107 真机结论（记录）：真实手写不经过公开 `SpenWPage.appendObject/appendObjectList`，v107 首笔未转换，原笔迹保留；v108 改用公开 `SpenWNote$ObjectEventListener`，其是否被真实手写触发仍需真机确认，若未触发则保持 fail-closed。
 - v107 的 appendObject 精确基线、公式门槛顺序、映射覆盖保护仅 JVM/静态验证，需主 agent 真机复测（温热新页首笔、旧测试页追加保护、HME 正例/undo、混排保留与纯中文/笔形回归）。
 - v105 的页面归并修复仅 JVM/静态验证（v105 真机核心闭环已由主 agent 确认：首笔+第二笔合并、识别「八」、undo 恢复、重开不误转）；v106 的三种笔形实际观感/断墨、混排真实映射质量、公式 HME 模型存在性与 Image 可见性、公式 LaTeX 门槛、以及 v106 是否回归 v105 首笔/undo/换页隔离，全部需要主 agent 真机验收。识别准确率与公式编辑 UI 仍未实现/未验收。
