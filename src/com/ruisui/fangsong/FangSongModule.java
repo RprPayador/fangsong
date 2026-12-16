@@ -14,7 +14,9 @@ import android.os.Looper;
 import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.Geom;
+import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
 import com.ruisui.fangsong.core.FormulaGate;
+import com.ruisui.fangsong.core.FormulaSizing;
 import com.ruisui.fangsong.core.GlyphRenderer;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.PageTracker;
@@ -38,7 +40,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 109;
+    static final int VERSION = 110;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -74,6 +76,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final java.util.ArrayList<Object> registeredNotes = new java.util.ArrayList<Object>();
     static final java.util.ArrayList<Object> closedNotes = new java.util.ArrayList<Object>();
     static final int CLOSED_NOTE_LIMIT = 64;
+    static final ClosedNoteLogPolicy closedNoteLog =
+            new ClosedNoteLogPolicy(ClosedNoteLogPolicy.DEFAULT_REPORT_EVERY, CLOSED_NOTE_LIMIT);
     static GlyphRepository glyphs;
 
     static Object recognizer;
@@ -229,9 +233,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     // Samsung reuses/closes note instances during load; a closed
                     // note can never deliver events, so stop retrying it instead
                     // of throwing SpenAlreadyClosedException on every stroke.
-                    closedNotes.add(note);
-                    log("note already closed; listener skipped ("
-                            + closedNotes.size() + " closed notes known)");
+                    // Logging is throttled: first degrade, then sparse summaries.
+                    if (closedNotes.size() < CLOSED_NOTE_LIMIT) closedNotes.add(note);
+                    if (closedNoteLog.shouldLog(closedNotes.size())) {
+                        log("note already closed; listener skipped ("
+                                + closedNotes.size() + " closed notes known, "
+                                + "limit=" + CLOSED_NOTE_LIMIT + ")");
+                    }
                     return;
                 }
             }
@@ -262,9 +270,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (isAlreadyClosed(root) || isAlreadyClosed(t)) {
                 synchronized (lock) {
                     if (closedNotes.size() < CLOSED_NOTE_LIMIT) closedNotes.add(note);
+                    if (closedNoteLog.shouldLog(closedNotes.size())) {
+                        log("registerObjectEventListener skipped: note already closed"
+                                + " (closed notes known=" + closedNotes.size()
+                                + ", limit=" + CLOSED_NOTE_LIMIT + ")");
+                    }
                 }
-                log("registerObjectEventListener skipped: note already closed"
-                        + " (closed notes known=" + closedNotes.size() + ")");
                 return;
             }
             log("registerObjectEventListener failed: " + t.getClass().getName()
@@ -948,7 +959,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 "com.samsung.android.sdk.pen.recogengine.hme.SpenHmeRenderer", false, hostCl);
         Object renderer = null;
         try {
-            float fontSize = Math.max(36f, Math.max(box.width(), box.height()) * 0.65f);
+            // Height-driven font size: the renderer lays out LaTeX at a fixed
+            // font size, so using the ink width made long formulas explode
+            // (8078x2023 for a 12430px-wide box). See FormulaSizing.
+            float fontSize = FormulaSizing.fontSize(box.width(), box.height());
             renderer = rendererClass.getConstructor(String.class, float.class, float.class,
                     settingsClass).newInstance(fonts, fontSize, 160f, settings);
             log("formula: renderer ready font=" + fontSize + " path=" + fonts);

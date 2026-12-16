@@ -115,6 +115,24 @@ assert 'getMethod("getHandle")' in module_n
 assert "isAlreadyClosed(" in module_n
 assert "note already closed; listener skipped" in module
 assert "registerObjectEventListener skipped: note already closed" in module
+assert "closedNoteLog.shouldLog(" in module_n, \
+    "closed-note degrade logging must be throttled"
+assert module_n.count("closedNoteLog.shouldLog(") == 2, \
+    "both closed-note log sites must be throttled"
+assert "ClosedNoteLogPolicy(" in module_n
+log_policy = read("src/com/ruisui/fangsong/core/ClosedNoteLogPolicy.java")
+log_n = norm(log_policy)
+assert "shouldLog(int closedCount)" in log_n and "limitReported" in log_n
+assert "closedCount % reportEvery == 0" in log_n
+sizing_src = read("src/com/ruisui/fangsong/core/FormulaSizing.java")
+sizing_n = norm(sizing_src)
+assert "MAX_FONT = 160f" in sizing_n and "MIN_FONT = 36f" in sizing_n
+assert "h * HEIGHT_RATIO" in sizing_n, "font must derive from height"
+assert "boxWidth" in sizing_n
+assert "FormulaSizing.fontSize(box.width(), box.height())" in module_n, \
+    "renderer font must use the height-driven sizing helper"
+assert "Math.max(box.width(), box.height()) * 0.65f" not in module_n, \
+    "width-driven font sizing must be removed"
 assert 'logT("registerObjectEventListener", t)' not in module, \
     "closed-note registration must not print a stack per stroke"
 assert "logFormulaFailure(" in module_n
@@ -361,5 +379,5 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
 PY
