@@ -32,6 +32,11 @@ public final class Converter<T> {
         List<T> buildObjects(String latex, Geom.Box box, int color) throws Exception;
     }
 
+    /** Optional structured diagnostics; implementations must not log ink text. */
+    public interface Diagnostics {
+        void onFormulaFailure(String stage, Throwable cause);
+    }
+
     public static final class Recognition {
         public String text = "";
         public String[] candidates = new String[0];
@@ -89,25 +94,27 @@ public final class Converter<T> {
     private final StrokeAdapter<T> adapter;
     private final Replacement.Observer<T> observer;
     private final FormulaFactory<T> formula;
+    private final Diagnostics diagnostics;
     private final boolean mixedEnabled;
     private final boolean formulaEnabled;
 
     public Converter(Recognizer<T> recognizer, GlyphFactory<T> glyphFactory,
             Replacement.PageOps<T> page, StrokeAdapter<T> adapter,
             Replacement.Observer<T> observer) {
-        this(recognizer, glyphFactory, page, adapter, observer, null, false, false);
+        this(recognizer, glyphFactory, page, adapter, observer, null, null, false, false);
     }
 
     public Converter(Recognizer<T> recognizer, GlyphFactory<T> glyphFactory,
             Replacement.PageOps<T> page, StrokeAdapter<T> adapter,
             Replacement.Observer<T> observer, FormulaFactory<T> formula,
-            boolean mixedEnabled, boolean formulaEnabled) {
+            Diagnostics diagnostics, boolean mixedEnabled, boolean formulaEnabled) {
         this.recognizer = recognizer;
         this.glyphFactory = glyphFactory;
         this.page = page;
         this.adapter = adapter;
         this.observer = observer;
         this.formula = formula;
+        this.diagnostics = diagnostics;
         this.mixedEnabled = mixedEnabled;
         this.formulaEnabled = formulaEnabled;
     }
@@ -264,6 +271,7 @@ public final class Converter<T> {
         try {
             latex = formula.recognizeLatex(candidates);
         } catch (Throwable t) {
+            report("recognize", t);
             return Outcome.skip("formula recognition failed; keep ink", t0);
         }
         if (!FormulaGate.isPlausible(latex, candidates.size())) {
@@ -276,6 +284,7 @@ public final class Converter<T> {
                 box.include(Geom.bbox(points.get(i)));
             }
         } catch (IllegalArgumentException bad) {
+            report("box", bad);
             return Outcome.skip("invalid formula box", t0);
         }
         int color;
@@ -284,9 +293,11 @@ public final class Converter<T> {
             color = adapter.color(candidates.get(candidates.size() - 1));
             objects = formula.buildObjects(latex, box, color);
         } catch (Throwable t) {
+            report("build", t);
             return Outcome.skip("formula build failed; keep ink", t0);
         }
         if (objects == null || objects.isEmpty()) {
+            report("build", new IllegalStateException("formula produced no objects"));
             return Outcome.skip("formula produced no objects; keep ink", t0);
         }
         Replacement.Result<T> result = Replacement.replace(candidates, objects, page, observer);
@@ -349,6 +360,13 @@ public final class Converter<T> {
         Replacement.Result<T> result = Replacement.replace(strokes, additions, page, observer);
         if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
         return Outcome.success(text, result.removed.size(), result.added.size(), t0);
+    }
+
+    private void report(String stage, Throwable cause) {
+        if (diagnostics == null) return;
+        try {
+            diagnostics.onFormulaFailure(stage, cause);
+        } catch (Throwable ignored) {}
     }
 
     private static int coveredStrokes(int[] start, int[] end) {

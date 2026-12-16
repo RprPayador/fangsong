@@ -30,6 +30,7 @@ public final class CoreTests {
         testConverterCoverage();
         testAppendBaseline();
         testObjectAddedEvents();
+        testFormulaDiagnostics();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -380,7 +381,9 @@ public final class CoreTests {
         boolean formulaEnabled = false;
         String latex = "";
         boolean formulaBuildNull = false;
+        boolean formulaBuildThrows = false;
         boolean formulaThrow = false;
+        final List<String> formulaFailures = new ArrayList<String>();
         final List<Integer> formulaColors = new ArrayList<Integer>();
         final List<String> formulaBoxes = new ArrayList<String>();
         Converter.Outcome outcome;
@@ -446,6 +449,12 @@ public final class CoreTests {
                     return new Stroke("g" + calls.size(), pts, spec.color);
                 }
             };
+            Converter.Diagnostics formulaDiagnostics = new Converter.Diagnostics() {
+                @Override public void onFormulaFailure(String stage, Throwable cause) {
+                    formulaFailures.add(stage + ":"
+                            + (cause == null ? "null" : cause.getClass().getSimpleName()));
+                }
+            };
             List<String> observerEvents = new ArrayList<String>();
             Replacement.Observer<Stroke> obs = new Replacement.Observer<Stroke>() {
                 @Override public void beforeRemove(List<Stroke> originals, List<Stroke> additions) {
@@ -465,8 +474,12 @@ public final class CoreTests {
                     if (formulaThrow) throw new IllegalStateException("latex failed");
                     return latex;
                 }
-                @Override public List<Stroke> buildObjects(String value, Geom.Box box, int color) {
+                @Override public List<Stroke> buildObjects(String value, Geom.Box box, int color)
+                        throws Exception {
                     calls.add("buildFormula:" + value);
+                    if (formulaBuildThrows) {
+                        throw new IllegalStateException("render failed", new RuntimeException("root"));
+                    }
                     formulaColors.add(color);
                     formulaBoxes.add(Math.round(box.width()) + "x" + Math.round(box.height()));
                     if (formulaBuildNull) return null;
@@ -478,7 +491,7 @@ public final class CoreTests {
                 }
             };
             Converter<Stroke> converter = new Converter<Stroke>(rec, glyph, page, adapter, obs,
-                    formulaFactory, mixedEnabled, formulaEnabled);
+                    formulaFactory, formulaDiagnostics, mixedEnabled, formulaEnabled);
             outcome = converter.convertLine(strokes);
             calls.add("pageOps:" + page.ops.size());
             return outcome;
@@ -1610,5 +1623,64 @@ public final class CoreTests {
                 new Object(), "unproven", 907, Arrays.asList(k1, k2, k2)), true);
         check(unproven.pageChanged && !unproven.scheduleAuto && unproven.baseline == 3,
                 "listener: unproven first snapshot stays baseline-only");
+    }
+
+    private static void testFormulaDiagnostics() {
+        List<Stroke> strokes = Arrays.asList(
+                line("d1", 100, 100, 200, 100, 0xFF445566),
+                line("d2", 120, 100, 180, 200, 0xFF445566),
+                line("d3", 210, 150, 260, 150, 0xFF445566));
+
+        // Recognition failure is reported with a stage and keeps the ink.
+        Fixture recog = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        recog.recText = "+1=\\";
+        recog.formulaEnabled = true;
+        recog.formulaThrow = true;
+        Converter.Outcome recogOut = recog.run();
+        check(!recogOut.converted && !recogOut.failed, "formula diag: recognition failure skipped");
+        checkEq(recog.formulaFailures.size(), 1, "formula diag: recognition failure reported once");
+        check(recog.formulaFailures.get(0).startsWith("recognize:"),
+                "formula diag: recognize stage recorded (" + recog.formulaFailures + ")");
+        check(recog.page.sameElements(strokes), "formula diag: recognition failure keeps ink");
+
+        // Build failure (render/create) is reported with the build stage.
+        Fixture build = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        build.recText = "+1=\\";
+        build.latex = "+1=1";
+        build.formulaEnabled = true;
+        build.formulaBuildThrows = true;
+        Converter.Outcome buildOut = build.run();
+        check(!buildOut.converted && !buildOut.failed, "formula diag: build failure skipped");
+        checkEq(build.formulaFailures.size(), 1, "formula diag: build failure reported once");
+        check(build.formulaFailures.get(0).startsWith("build:"),
+                "formula diag: build stage recorded (" + build.formulaFailures + ")");
+        check(build.page.sameElements(strokes), "formula diag: build failure keeps ink");
+
+        // Empty object list is also reported as a build failure.
+        Fixture empty = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        empty.recText = "+1=\\";
+        empty.latex = "+1=1";
+        empty.formulaEnabled = true;
+        empty.formulaBuildNull = true;
+        Converter.Outcome emptyOut = empty.run();
+        check(!emptyOut.converted, "formula diag: empty build skipped");
+        checkEq(empty.formulaFailures.size(), 1, "formula diag: empty build reported");
+        check(empty.formulaFailures.get(0).startsWith("build:"),
+                "formula diag: empty build stage recorded");
+
+        // Successful conversion reports nothing.
+        Fixture ok = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        ok.recText = "+1=\\";
+        ok.latex = "+1=1";
+        ok.formulaEnabled = true;
+        Converter.Outcome okOut = ok.run();
+        check(okOut.converted, "formula diag: successful conversion still works");
+        checkEq(ok.formulaFailures.size(), 0, "formula diag: no failure reported on success");
+
+        // Non-formula paths never report formula failures.
+        Fixture cjk = new Fixture(gongStrokes(), 0, 2);
+        cjk.recText = "工";
+        cjk.run();
+        checkEq(cjk.formulaFailures.size(), 0, "formula diag: CJK path reports nothing");
     }
 }
