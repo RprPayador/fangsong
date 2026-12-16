@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 53;
+    static final int VERSION = 54;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -444,23 +444,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         if (raw.size() < 2) return null;
 
-        // Chaikin once: keeps the stroke flowing without rounding the
-        // character's real corners away.
-        if (raw.size() >= 3) {
-            ArrayList<float[]> nx = new ArrayList<float[]>(raw.size() * 2);
-            nx.add(raw.get(0));
-            for (int k = 0; k + 1 < raw.size(); k++) {
-                float[] a = raw.get(k), c = raw.get(k + 1);
-                nx.add(new float[]{ a[0] * 0.78f + c[0] * 0.22f, a[1] * 0.78f + c[1] * 0.22f });
-                nx.add(new float[]{ a[0] * 0.22f + c[0] * 0.78f, a[1] * 0.22f + c[1] * 0.78f });
+        // Low-pass the median so tiny pen jitter in the source does not turn
+        // into visible spurs once a wide round pen rides on top of it. End
+        // points stay fixed so strokes still start/end where the glyph says.
+        if (raw.size() >= 5) {
+            ArrayList<float[]> sm = new ArrayList<float[]>(raw.size());
+            for (int k = 0; k < raw.size(); k++) {
+                int lo = Math.max(1, k - 2), hi = Math.min(raw.size() - 2, k + 2);
+                if (k == 0 || k == raw.size() - 1 || hi < lo) { sm.add(raw.get(k)); continue; }
+                float sx = 0f, sy = 0f;
+                int cnt = 0;
+                for (int j = lo; j <= hi; j++) { sx += raw.get(j)[0]; sy += raw.get(j)[1]; cnt++; }
+                sm.add(new float[]{ sx / cnt, sy / cnt });
             }
-            nx.add(raw.get(raw.size() - 1));
-            raw = nx;
+            raw = sm;
         }
 
         // Densify so the round pen draws a clean curve (no long straight chords).
         ArrayList<PointF> pts = new ArrayList<PointF>();
-        float step = Math.max(1.6f, size / 90f);
+        float step = Math.max(0.9f, size / 260f);
         for (int k = 0; k + 1 < raw.size(); k++) {
             float[] a = raw.get(k), c = raw.get(k + 1);
             float dx = c[0] - a[0], dy = c[1] - a[1];
