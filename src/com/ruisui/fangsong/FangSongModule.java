@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 51;
+    static final int VERSION = 52;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -398,8 +398,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static JSONObject medians;
     static void loadMedians() throws Exception {
         if (medians != null) return;
-        medians = loadGlyphAsset("fangsong.txt");
-        log("FandolFang skeletons loaded " + medians.length());
+        medians = loadGlyphAsset("glyphs.txt");
+        log("LXGW WenKai skeletons loaded " + medians.length());
     }
 
     static JSONObject loadGlyphAsset(String name) throws Exception {
@@ -423,7 +423,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     static final String FANGSONG_PEN = "com.samsung.android.sdk.pen.pen.preload.InkPen2";
 
-    // Render one centre line extracted from FandolFang. The extracted radius
+    // Render one centre line extracted from LXGW WenKai. The extracted radius
     // controls a fixed pen size, preserving the font's own weight contrast.
     // v51 adds Chaikin sub-division (handwriting flow), a tapered brush
     // pressure envelope (light entry, firm middle, flicked exit) and a very
@@ -501,7 +501,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return ns;
     }
 
-    // Generate fixed-style FandolFang strokes for one character inside cell.
+    // Generate fixed-style LXGW WenKai strokes for one character inside cell.
     static void appendGlyph(String ch, RectF cell, int color, float basePen, String penName, Class<?> sc, ArrayList<Object> out) throws Exception {
         JSONArray strokes = medians.optJSONArray(ch);
         if (strokes == null) return;

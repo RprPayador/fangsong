@@ -1,6 +1,6 @@
 # 仿宋手写（LSPosed）
 
-挂载 `com.samsung.android.app.notes`。用户显式开启后，在新增手写笔迹连续 2.5 秒没有新笔画时，尝试用三星自身识别器和 **FandolFang 真正仿宋字形**重画中文；不确定的输入保留原笔迹。默认不自动改写。
+挂载 `com.samsung.android.app.notes`。用户显式开启后，在新增手写笔迹连续 2.5 秒没有新笔画时，尝试用三星自身识别器和 **LXGW WenKai 真正仿宋字形**重画中文；不确定的输入保留原笔迹。默认不自动改写。
 
 ## 构建
 
@@ -19,7 +19,7 @@ bash build.sh
 - 混排行使用候选零的字符→笔画映射，按连续 CJK 片段拆分识别结果并替换；英文、数字、标点、空白及其他片段不进删除列表，原笔迹不动。映射缺失、越界、重叠或段内不连续时整行保留；混排行不做候选回退，也不会再送入 HME 公式通路。
 - 孤立小点、长直线、包含其他笔画中心的闭环、局部下划线/删除线和反复折返的涂黑使用形态/位置过滤。多笔字内部的小点仍参与识别；下划线按局部字框和整行跨距双重判断，避免误删「世」的中横或真实「工」的底横。
 - 字符按原始笔画框、统一字高和共同基线布局；候选变化后不会复用候选零的字符索引。替换先完整追加新对象，再删除原笔迹，失败会回滚。
-- 画笔输出固定使用 InkPen2 和原颜色。v50 起主字形来自 FandolFang 轮廓骨架及距离宽度，不再使用 Make Me a Hanzi 楷体 medians，也不跟随用户笔宽、压力或速度做方向放大。字形的横细竖粗、衬线和锋角来自固定字帖数据，输出仍为 `SpenObjectStroke`。
+- 画笔输出固定使用 InkPen2 和原颜色。v50 起主字形来自 LXGW WenKai 轮廓骨架及距离宽度，不再使用 Make Me a Hanzi 楷体 medians，也不跟随用户笔宽、压力或速度做方向放大。字形的横细竖粗、衬线和锋角来自固定字帖数据，输出仍为 `SpenObjectStroke`。
 - 公式使用 Notes 已释放到 `files/hme` 的模型和 `SpenHmeRecognizerLatex`，再由 `SpenHmeRenderer` 渲染。手工 `SpenObjectFormula` 即使 `setRect` 成功也可能完全不可见，因此始终同时添加带同一 LaTeX 扩展数据的可见 `SpenObjectImage`；Formula 保留 LaTeX/源笔迹，二者作为一次撤销。
 - 每次转换保存原笔画数据，`undo` 可撤销最近一次转换；最多保留 20 次，进程退出后清空。20 次仍是内存上限，不是持久化历史。
 - `auto` 默认关闭，`autoFormula`、`preferHanzi` 默认开启。桌面开关或广播修改后同步写入 Notes 的 `shared_prefs/fangsong.xml`，重启 Notes 后保持。
@@ -61,7 +61,7 @@ am broadcast -a com.ruisui.fangsong.OP --es op tryconvert --ei n 5
 
 ## v50 固定仿宋字形（2026-12-16）
 
-- 主资源改为 `assets/fangsong.txt`：从 FandolFang-Regular.otf 轮廓提取骨架及距离宽度，7905 个非空字形，APK 约 2.9MB；旧楷体资源已删除。空字形/未覆盖字符安全保留原笔迹。
+- 主资源改为 `assets/glyphs.txt`：从 LXGW WenKai-Regular.otf 轮廓提取骨架及距离宽度，7905 个非空字形，APK 约 2.9MB；旧楷体资源已删除。空字形/未覆盖字符安全保留原笔迹。
 - 字体来源、GPLv3 和生成方法见 `THIRD_PARTY.md`；离线生成器在 `tools/extract_fangsong.py`。
 - 实机对照：`/sdcard/fangsong-pretty/font-comparison-sheet.png`，含旧楷体、新仿宋及参考字帖的「工等周围」「手写转仿宋」。
 - 自动回归：`auto-before-v50.png`、`auto-1s-v50.png`、`auto-final-v50.png` 和日志。三笔「工」1 秒时保留，最后输入 2.502 秒后触发，`I→工`，`removed=3 made=5`；`undo-v50.png` 验证移除 5 条并恢复原 3 笔。
