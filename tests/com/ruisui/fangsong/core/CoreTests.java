@@ -21,6 +21,11 @@ public final class CoreTests {
         testControlProtocol();
         testPageBaseline();
         testPageTracker();
+        testInkStyles();
+        testMixedPlanner();
+        testFormulaGate();
+        testConverterMixed();
+        testConverterFormula();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -367,6 +372,13 @@ public final class CoreTests {
         boolean createNull = false;
         boolean hasGlyph = true;
         int renderCount = 0;
+        boolean mixedEnabled = false;
+        boolean formulaEnabled = false;
+        String latex = "";
+        boolean formulaBuildNull = false;
+        boolean formulaThrow = false;
+        final List<Integer> formulaColors = new ArrayList<Integer>();
+        final List<String> formulaBoxes = new ArrayList<String>();
         Converter.Outcome outcome;
 
         Fixture(List<Stroke> strokes, int... startsEnds) {
@@ -442,7 +454,27 @@ public final class CoreTests {
                     observerEvents.add("rolledBack:" + complete);
                 }
             };
-            Converter<Stroke> converter = new Converter<Stroke>(rec, glyph, page, adapter, obs);
+            Converter.FormulaFactory<Stroke> formulaFactory =
+                    new Converter.FormulaFactory<Stroke>() {
+                @Override public String recognizeLatex(List<Stroke> strokes) throws Exception {
+                    calls.add("latex:" + strokes.size());
+                    if (formulaThrow) throw new IllegalStateException("latex failed");
+                    return latex;
+                }
+                @Override public List<Stroke> buildObjects(String value, Geom.Box box, int color) {
+                    calls.add("buildFormula:" + value);
+                    formulaColors.add(color);
+                    formulaBoxes.add(Math.round(box.width()) + "x" + Math.round(box.height()));
+                    if (formulaBuildNull) return null;
+                    ArrayList<Stroke> list = new ArrayList<Stroke>();
+                    list.add(new Stroke("formula-image", Arrays.asList(
+                            new Geom.Point(box.left, box.top),
+                            new Geom.Point(box.right, box.bottom)), color));
+                    return list;
+                }
+            };
+            Converter<Stroke> converter = new Converter<Stroke>(rec, glyph, page, adapter, obs,
+                    formulaFactory, mixedEnabled, formulaEnabled);
             outcome = converter.convertLine(strokes);
             calls.add("pageOps:" + page.ops.size());
             return outcome;
@@ -623,7 +655,11 @@ public final class CoreTests {
         check(ControlProtocol.isAllowedOp(ControlProtocol.OP_UNDO), "undo op allowed");
         check(!ControlProtocol.isAllowedOp(null), "null op rejected");
         check(!ControlProtocol.isAllowedOp("addstroke"), "legacy injection op rejected");
-        check(!ControlProtocol.isAllowedOp("formula"), "legacy formula op rejected");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_FORMULA),
+                "formula toggle op allowed (gated, default off)");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_INK_STYLE), "ink style op allowed");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_MIXED), "mixed toggle op allowed");
+        check(!ControlProtocol.isAllowedOp("addstroke2"), "unknown op rejected");
         check(!ControlProtocol.isAllowedOp("redall"), "legacy page mutation op rejected");
         checkEq(ControlProtocol.EXTRA_OP, "op", "op extra key");
         checkEq(ControlProtocol.EXTRA_AUTO, "auto", "auto extra key");
@@ -991,5 +1027,306 @@ public final class CoreTests {
                 obs(b10, "b10", 1701, k1, k2, k3, k4, k5, k6), true);
         check(b2.accepted && b2.baseline == 5 && b2.lastSeen == 6 && b2.scheduleAuto,
                 "tracker: stroke beyond synced baseline schedules");
+    }
+
+    private static void testInkStyles() {
+        List<InkStyle> all = InkStyle.all();
+        checkEq(all.size(), 3, "three selectable ink styles");
+        checkEq(all.get(0).key, InkStyle.KEY_STANDARD, "default style is standard");
+        checkEq(InkStyle.byKey("bold").key, InkStyle.KEY_BOLD, "bold style resolvable");
+        checkEq(InkStyle.byKey("pressure").key, InkStyle.KEY_PRESSURE, "pressure style resolvable");
+        checkEq(InkStyle.byKey("nope").key, InkStyle.KEY_STANDARD, "unknown style falls back to standard");
+        checkEq(InkStyle.byKey(null).key, InkStyle.KEY_STANDARD, "null style falls back to standard");
+        check(InkStyle.isKnownKey("standard") && InkStyle.isKnownKey("bold")
+                && InkStyle.isKnownKey("pressure"), "known keys accepted");
+        check(!InkStyle.isKnownKey("old"), "legacy v49 old style not exposed");
+        for (InkStyle style : all) {
+            check(style.label != null && style.label.length() > 0, "style label: " + style.key);
+            check(style.description != null && style.description.length() > 0,
+                    "style description: " + style.key);
+            boolean inRange = true, smooth = true;
+            float prev = style.pressureAt(0f, 0.5f);
+            for (int i = 0; i <= 100; i++) {
+                float t = i / 100f;
+                for (float vertical : new float[]{0f, 0.5f, 1f}) {
+                    float p = style.pressureAt(t, vertical);
+                    if (!Geom.finite(p) || p < 0.05f || p > 1.25f) inRange = false;
+                }
+                float mid = style.pressureAt(t, 0.5f);
+                if (Math.abs(mid - prev) > 0.12f) smooth = false;
+                prev = mid;
+            }
+            check(inRange, "style pressure within safety range: " + style.key);
+            check(smooth, "style pressure envelope has no abrupt jumps: " + style.key);
+            check(style.pressureAt(0.5f, 0.5f) >= style.pressureAt(0f, 0.5f),
+                    "style body not lighter than entry: " + style.key);
+            check(style.pressureAt(1f, 0.5f) <= style.pressureAt(0.5f, 0.5f) + 1e-6f,
+                    "style exit not heavier than body: " + style.key);
+            check(!Float.isNaN(style.pressureAt(Float.NaN, 0.5f)),
+                    "NaN t handled: " + style.key);
+            check(style.penSize(4f, 100f, 0f) <= 40f && style.penSize(4f, 100f, 0f) > 0f,
+                    "pen size bounded: " + style.key);
+            check(style.penSize(4f, 0f, 100f) >= style.penSize(4f, 100f, 0f),
+                    "vertical not thinner than horizontal: " + style.key);
+        }
+        // STANDARD must reproduce the previous v105 envelope exactly.
+        checkEq(InkStyle.STANDARD.pressureAt(0f, 0.5f), 0.80f, "standard start pressure unchanged");
+        checkEq(InkStyle.STANDARD.pressureAt(0.5f, 0.5f), 0.96f, "standard body pressure unchanged");
+        check(Math.abs(InkStyle.STANDARD.pressureAt(1f, 0.5f) - 0.7056f) < 1e-3f,
+                "standard end pressure unchanged");
+        checkEq(InkStyle.STANDARD.horizontalFactor, 1f, "standard width factor unchanged");
+        // Styles produce different but valid strokes for the same glyph.
+        List<List<Geom.Point>> glyph = new ArrayList<List<Geom.Point>>();
+        glyph.add(Arrays.asList(new Geom.Point(0, 0), new Geom.Point(500, 0),
+                new Geom.Point(1000, 500), new Geom.Point(500, 1000)));
+        Geom.Box cell = new Geom.Box(100, 200, 300, 400);
+        List<StrokeSpec> standard = GlyphRenderer.render(glyph, cell, 0xFF000000, InkStyle.STANDARD);
+        List<StrokeSpec> bold = GlyphRenderer.render(glyph, cell, 0xFF000000, InkStyle.BOLD);
+        List<StrokeSpec> pressure = GlyphRenderer.render(glyph, cell, 0xFF000000, InkStyle.PRESSURE);
+        checkEq(standard.size(), 1, "standard render produces a stroke");
+        checkEq(bold.size(), 1, "bold render produces a stroke");
+        checkEq(pressure.size(), 1, "pressure render produces a stroke");
+        if (!standard.isEmpty() && !bold.isEmpty() && !pressure.isEmpty()) {
+            check(standard.get(0).penSize != bold.get(0).penSize
+                            || standard.get(0).pressures[1] != bold.get(0).pressures[1],
+                    "bold style differs from standard");
+            check(pressure.get(0).pressures[1] != standard.get(0).pressures[1],
+                    "pressure style differs from standard");
+            for (StrokeSpec spec : new StrokeSpec[]{standard.get(0), bold.get(0), pressure.get(0)}) {
+                checkEq(spec.penName, GlyphRenderer.FIXED_PEN_NAME, "styles keep InkPen2");
+                check(spec.penSize > 0f && spec.penSize <= 40f, "style pen size bounded");
+                for (float p : spec.pressures) {
+                    check(p >= 0f && p <= 2f, "style pressure inside StrokeSpec range");
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void testMixedPlanner() {
+        MixedPlanner.GlyphLookup allGlyphs = new MixedPlanner.GlyphLookup() {
+            public boolean hasGlyph(char ch) { return true; }
+        };
+        List<MixedPlanner.Run> runs = MixedPlanner.plan("中国ab", new int[]{0, 1, 2, 3},
+                new int[]{0, 1, 2, 3}, 4, allGlyphs);
+        check(runs != null && runs.size() == 1, "mixed: one CJK run planned");
+        if (runs != null && !runs.isEmpty()) {
+            checkEq(runs.get(0).text, "中国", "mixed: CJK run text");
+            checkEq(runs.get(0).strokeStart, 0, "mixed: run stroke start");
+            checkEq(runs.get(0).strokeEnd, 1, "mixed: run stroke end");
+            checkEq(runs.get(0).charStart, 0, "mixed: run char start");
+        }
+        List<MixedPlanner.Run> twoRuns = MixedPlanner.plan("中a文", new int[]{0, 1, 2},
+                new int[]{0, 1, 2}, 3, allGlyphs);
+        check(twoRuns != null && twoRuns.size() == 2, "mixed: two separate CJK runs");
+        if (twoRuns != null && twoRuns.size() == 2) {
+            checkEq(twoRuns.get(0).text, "中", "mixed: first run text");
+            checkEq(twoRuns.get(1).text, "文", "mixed: second run text");
+            checkEq(twoRuns.get(1).strokeStart, 2, "mixed: second run stroke start");
+        }
+        check(MixedPlanner.plan("ab", new int[]{0, 1}, new int[]{0, 1}, 2, allGlyphs).isEmpty(),
+                "mixed: no CJK run yields empty plan");
+        check(MixedPlanner.plan("中国", new int[]{0, 1}, new int[]{1, 1}, 2, allGlyphs) == null,
+                "mixed: overlapping ranges rejected");
+        check(MixedPlanner.plan("中国", new int[]{0, 1}, new int[]{0, 5}, 2, allGlyphs) == null,
+                "mixed: out-of-range rejected");
+        check(MixedPlanner.plan("中国", new int[]{0, -1}, new int[]{0, 1}, 2, allGlyphs) == null,
+                "mixed: negative start rejected");
+        check(MixedPlanner.plan("中国", new int[]{0, 2}, new int[]{0, 3}, 4, allGlyphs) == null,
+                "mixed: non-contiguous run rejected");
+        check(MixedPlanner.plan("中国", new int[]{0}, new int[]{0}, 1, allGlyphs) == null,
+                "mixed: map length mismatch rejected");
+        check(MixedPlanner.plan("中国", null, null, 2, allGlyphs) == null,
+                "mixed: missing map rejected");
+        check(MixedPlanner.plan(null, new int[]{0}, new int[]{0}, 1, allGlyphs) == null,
+                "mixed: null text rejected");
+        check(MixedPlanner.plan("中国", new int[]{0, 1}, new int[]{0, 1}, 0, allGlyphs) == null,
+                "mixed: zero strokes rejected");
+        MixedPlanner.GlyphLookup noGlyph = new MixedPlanner.GlyphLookup() {
+            public boolean hasGlyph(char ch) { return ch != '国'; }
+        };
+        check(MixedPlanner.plan("中国", new int[]{0, 1}, new int[]{0, 1}, 2, noGlyph) == null,
+                "mixed: missing glyph rejects plan");
+        check(MixedPlanner.hasNonCjkText("中a"), "mixed: latin detected");
+        check(!MixedPlanner.hasNonCjkText("中 文"), "mixed: spaces are not non-CJK text");
+        check(!MixedPlanner.hasNonCjkText("中文"), "mixed: pure CJK is not non-CJK text");
+    }
+
+    private static void testFormulaGate() {
+        check(FormulaGate.isPlausible("x+1", 3), "formula: x+1 accepted");
+        check(FormulaGate.isPlausible("a/b", 3), "formula: a/b accepted");
+        check(FormulaGate.isPlausible("x=1", 3), "formula: x=1 accepted");
+        check(FormulaGate.isPlausible("\\frac{1}{2}", 5), "formula: frac accepted");
+        check(!FormulaGate.isPlausible("", 3), "formula: empty rejected");
+        check(!FormulaGate.isPlausible("x", 3), "formula: single letter rejected");
+        check(!FormulaGate.isPlausible("中文", 3), "formula: CJK rejected");
+        check(!FormulaGate.isPlausible("ab", 3), "formula: plain word rejected");
+        check(!FormulaGate.isPlausible("x+1", 0), "formula: zero strokes rejected");
+        check(!FormulaGate.isPlausible("x+1", FormulaGate.MAX_STROKES + 1),
+                "formula: too many strokes rejected");
+        check(!FormulaGate.isPlausible("x+1\uFFFD", 3), "formula: replacement char rejected");
+        check(!FormulaGate.isPlausible(null, 3), "formula: null rejected");
+        StringBuilder huge = new StringBuilder();
+        for (int i = 0; i < FormulaGate.MAX_LENGTH + 1; i++) huge.append('1');
+        check(!FormulaGate.isPlausible(huge.toString(), 3), "formula: overlong rejected");
+        check(FormulaGate.isUsableLayout(100, 40), "formula: normal layout usable");
+        check(!FormulaGate.isUsableLayout(0, 40), "formula: zero width rejected");
+        check(!FormulaGate.isUsableLayout(FormulaGate.MAX_BITMAP_EDGE + 1, 40),
+                "formula: oversized layout rejected");
+    }
+
+    private static void testConverterMixed() {
+        // "中a国": CJK runs at strokes 0 and 2; latin stroke 1 must be preserved.
+        List<Stroke> orig = Arrays.asList(
+                line("m1", 100, 100, 200, 100, 0xFF223344),
+                line("m2", 260, 100, 330, 160, 0xFF223344),
+                line("m3", 400, 100, 500, 100, 0xFF223344));
+        Fixture f = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        f.recText = "中a国";
+        f.mixedEnabled = true;
+        Converter.Outcome out = f.run();
+        check(out.converted, "mixed: conversion succeeded");
+        checkEq(out.text, "中/国", "mixed: converted run text");
+        checkEq(out.removed, 2, "mixed: only CJK strokes removed");
+        checkEq(out.added, 4, "mixed: glyph strokes added per run");
+        // One transaction: latin stroke + 4 glyph strokes remain, 2 CJK removed.
+        checkEq(f.page.objects.size(), 5, "mixed: page keeps latin plus all glyph strokes");
+        boolean latinKept = false;
+        for (Stroke kept : f.page.objects) if ("m2".equals(kept.id)) latinKept = true;
+        check(latinKept, "mixed: latin ink object still present");
+        checkEq(f.page.ops.get(f.page.ops.size() - 1).startsWith("remove:") ? "single-tx" : "?",
+                "single-tx", "mixed: removals happen after all appends in one transaction");
+        check(!f.page.ops.contains("remove:m2"), "mixed: latin stroke never removed");
+
+        // Mixed mode off keeps everything (v105 behaviour preserved).
+        Fixture off = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        off.recText = "中a国";
+        Converter.Outcome offOut = off.run();
+        check(!offOut.converted && !offOut.failed, "mixed: disabled mode skips mixed line");
+        check(off.page.sameElements(orig), "mixed: disabled mode keeps all ink");
+        checkEq(off.page.ops.size(), 0, "mixed: disabled mode performs no page ops");
+
+        // Unsafe map rejects the whole mixed plan.
+        Fixture unsafe = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        unsafe.recText = "中a国";
+        unsafe.mixedEnabled = true;
+        unsafe.recEnd = new int[]{0, 1, 9};
+        Converter.Outcome unsafeOut = unsafe.run();
+        check(!unsafeOut.converted && !unsafeOut.failed, "mixed: unsafe map skipped");
+        check(unsafe.page.sameElements(orig) && unsafe.page.ops.isEmpty(),
+                "mixed: unsafe map keeps all ink");
+
+        // Missing glyph for a CJK char rejects the plan.
+        Fixture missing = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        missing.recText = "中a国";
+        missing.mixedEnabled = true;
+        missing.hasGlyph = false;
+        Converter.Outcome missingOut = missing.run();
+        check(!missingOut.converted, "mixed: missing glyph skipped");
+        check(missing.page.sameElements(orig), "mixed: missing glyph keeps ink");
+
+        // Mixed conversion failure rolls back and keeps original ink.
+        Fixture fail = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        fail.recText = "中a国";
+        fail.mixedEnabled = true;
+        fail.page.failAppendCall = 0;
+        Converter.Outcome failOut = fail.run();
+        check(!failOut.converted && failOut.failed, "mixed: append failure reported");
+        check(!failOut.rollbackIncomplete, "mixed: append failure rollback complete");
+        check(fail.page.sameElements(orig), "mixed: append failure keeps all ink");
+    }
+
+    private static void testConverterFormula() {
+        List<Stroke> strokes = Arrays.asList(
+                line("f1", 100, 100, 200, 100, 0xFF334455),
+                line("f2", 120, 100, 180, 200, 0xFF334455),
+                line("f3", 210, 150, 260, 150, 0xFF334455));
+        // Default: formula mode off, no page mutation.
+        Fixture off = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        off.recText = "x+1";
+        off.latex = "x+1";
+        Converter.Outcome offOut = off.run();
+        check(!offOut.converted && !offOut.failed, "formula: default off skips");
+        check(off.page.sameElements(strokes) && off.page.ops.isEmpty(),
+                "formula: default off keeps ink and no page ops");
+
+        // Enabled: plausible latex converts through the transactional path.
+        Fixture on = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        on.recText = "x+1";
+        on.latex = "x+1";
+        on.formulaEnabled = true;
+        Converter.Outcome onOut = on.run();
+        check(onOut.converted, "formula: enabled conversion succeeded");
+        checkEq(onOut.text, "x+1", "formula: latex result recorded");
+        checkEq(onOut.removed, 3, "formula: all source strokes removed");
+        checkEq(onOut.added, 1, "formula: single image object added");
+        checkEq(on.page.objects.size(), 1, "formula: page has one replacement object");
+        checkEq(on.formulaColors.get(0), 0xFF334455, "formula: original colour preserved");
+        check(on.formulaBoxes.get(0).equals("160x100"),
+                "formula: replacement box matches ink bounds (" + on.formulaBoxes.get(0) + ")");
+        checkEq(on.page.ops.toString(),
+                "[append:formula-image, remove:f1, remove:f2, remove:f3]",
+                "formula: append-first then remove");
+
+        // Implausible ink text never reaches the formula path.
+        Fixture word = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        word.recText = "ab";
+        word.latex = "x+1";
+        word.formulaEnabled = true;
+        Converter.Outcome wordOut = word.run();
+        check(!wordOut.converted && !wordOut.failed, "formula: non-math text skipped");
+        check(word.page.sameElements(strokes) && word.page.ops.isEmpty(),
+                "formula: non-math text keeps ink");
+
+        // Implausible latex result is rejected.
+        Fixture badLatex = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        badLatex.recText = "x+1";
+        badLatex.latex = "";
+        badLatex.formulaEnabled = true;
+        Converter.Outcome badLatexOut = badLatex.run();
+        check(!badLatexOut.converted, "formula: empty latex skipped");
+        check(badLatex.page.sameElements(strokes), "formula: empty latex keeps ink");
+
+        // Recognition exception keeps ink.
+        Fixture throwLatex = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        throwLatex.recText = "x+1";
+        throwLatex.formulaEnabled = true;
+        throwLatex.formulaThrow = true;
+        Converter.Outcome throwOut = throwLatex.run();
+        check(!throwOut.converted && !throwOut.failed, "formula: recognition failure skipped");
+        check(throwLatex.page.sameElements(strokes), "formula: recognition failure keeps ink");
+
+        // Builder returning nothing keeps ink.
+        Fixture nullBuild = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        nullBuild.recText = "x+1";
+        nullBuild.latex = "x+1";
+        nullBuild.formulaEnabled = true;
+        nullBuild.formulaBuildNull = true;
+        Converter.Outcome nullBuildOut = nullBuild.run();
+        check(!nullBuildOut.converted && !nullBuildOut.failed, "formula: empty build skipped");
+        check(nullBuild.page.sameElements(strokes), "formula: empty build keeps ink");
+
+        // Append failure rolls back.
+        Fixture appendFail = new Fixture(strokes, 0, 0, 1, 1, 2, 2);
+        appendFail.recText = "x+1";
+        appendFail.latex = "x+1";
+        appendFail.formulaEnabled = true;
+        appendFail.page.failAppendCall = 0;
+        Converter.Outcome appendFailOut = appendFail.run();
+        check(!appendFailOut.converted && appendFailOut.failed,
+                "formula: append failure reported");
+        check(!appendFailOut.rollbackIncomplete, "formula: append failure rollback complete");
+        check(appendFail.page.sameElements(strokes), "formula: append failure keeps ink");
+
+        // Pure CJK still goes through glyph conversion even with formula mode on.
+        List<Stroke> cjk = gongStrokes();
+        Fixture cjkFixture = new Fixture(cjk, 0, 2);
+        cjkFixture.recText = "工";
+        cjkFixture.formulaEnabled = true;
+        Converter.Outcome cjkOut = cjkFixture.run();
+        check(cjkOut.converted, "formula: CJK still uses glyph path");
+        boolean latexCalled = false;
+        for (String c : cjkFixture.calls) if (c.startsWith("latex:")) latexCalled = true;
+        check(!latexCalled, "formula: latex recognizer not called for CJK");
     }
 }

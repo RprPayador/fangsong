@@ -4,11 +4,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Minimal conservative conversion pipeline:
+ * Conservative conversion pipeline:
  * new strokes -> spatial line -> marker filter -> recognizer (candidate zero)
- * -> strict pure-CJK + complete glyph coverage + valid stroke map
- * -> mapped cell layout -> build all glyph strokes -> transactional replace.
- * Any exception or uncertainty leaves original ink untouched.
+ * -> pure-CJK full-line conversion, or (opt-in) provable mixed CJK runs, or
+ * (opt-in) gated formula conversion. Anything uncertain leaves the original
+ * ink untouched; every replacement is append-first with rollback.
  */
 public final class Converter<T> {
     public interface StrokeAdapter<T> {
@@ -24,6 +24,12 @@ public final class Converter<T> {
 
     public interface Recognizer<T> {
         Recognition recognize(List<T> strokes) throws Exception;
+    }
+
+    /** Optional formula path; must return null when it cannot build safely. */
+    public interface FormulaFactory<T> {
+        String recognizeLatex(List<T> strokes) throws Exception;
+        List<T> buildObjects(String latex, Geom.Box box, int color) throws Exception;
     }
 
     public static final class Recognition {
@@ -82,15 +88,28 @@ public final class Converter<T> {
     private final Replacement.PageOps<T> page;
     private final StrokeAdapter<T> adapter;
     private final Replacement.Observer<T> observer;
+    private final FormulaFactory<T> formula;
+    private final boolean mixedEnabled;
+    private final boolean formulaEnabled;
 
     public Converter(Recognizer<T> recognizer, GlyphFactory<T> glyphFactory,
             Replacement.PageOps<T> page, StrokeAdapter<T> adapter,
             Replacement.Observer<T> observer) {
+        this(recognizer, glyphFactory, page, adapter, observer, null, false, false);
+    }
+
+    public Converter(Recognizer<T> recognizer, GlyphFactory<T> glyphFactory,
+            Replacement.PageOps<T> page, StrokeAdapter<T> adapter,
+            Replacement.Observer<T> observer, FormulaFactory<T> formula,
+            boolean mixedEnabled, boolean formulaEnabled) {
         this.recognizer = recognizer;
         this.glyphFactory = glyphFactory;
         this.page = page;
         this.adapter = adapter;
         this.observer = observer;
+        this.formula = formula;
+        this.mixedEnabled = mixedEnabled;
+        this.formulaEnabled = formulaEnabled;
     }
 
     public Outcome convertLine(List<T> line) {
@@ -134,75 +153,173 @@ public final class Converter<T> {
             }
             String text = rec.text;
             boolean hasCjk = false;
+            boolean pureCjkCovered = true;
             for (int i = 0; i < text.length(); i++) {
                 char ch = text.charAt(i);
                 if (Character.isWhitespace(ch)) continue;
-                if (!isCjkChar(ch)) return Outcome.skip("non-CJK text", t0);
-                if (!glyphFactory.hasGlyph(ch)) return Outcome.skip("missing glyph for " + ch, t0);
+                if (!isCjkChar(ch)) { pureCjkCovered = false; continue; }
                 hasCjk = true;
-            }
-            if (!hasCjk) return Outcome.skip("no CJK text", t0);
-
-            if (rec.start == null || rec.end == null
-                    || rec.start.length != text.length() || rec.end.length != text.length()) {
-                return Outcome.skip("missing character/stroke map", t0);
+                if (!glyphFactory.hasGlyph(ch)) pureCjkCovered = false;
             }
 
-            Geom.Box[] charBoxes = new Geom.Box[text.length()];
-            int lastEnd = -1;
-            for (int ci = 0; ci < text.length(); ci++) {
-                char ch = text.charAt(ci);
-                if (Character.isWhitespace(ch)) continue;
-                int s = rec.start[ci];
-                int e = rec.end[ci];
-                if (s < 0 || e < s || e >= candidates.size()) {
-                    return Outcome.skip("bad stroke range at " + ci, t0);
+            boolean mapped = rec.start != null && rec.end != null
+                    && rec.start.length == text.length() && rec.end.length == text.length();
+
+            if (pureCjkCovered && hasCjk) {
+                if (!mapped) return Outcome.skip("missing character/stroke map", t0);
+                return convertCjk(candidates, candidatePoints, text, rec.start, rec.end,
+                        candidates.size(), true, t0);
+            }
+
+            if (hasCjk && mixedEnabled && mapped) {
+                List<MixedPlanner.Run> runs = MixedPlanner.plan(text, rec.start, rec.end,
+                        candidates.size(), new MixedPlanner.GlyphLookup() {
+                            @Override public boolean hasGlyph(char ch) {
+                                return glyphFactory.hasGlyph(ch);
+                            }
+                        });
+                if (runs == null || runs.isEmpty()) {
+                    return Outcome.skip("mixed plan unsafe; keep ink", t0);
                 }
-                if (s <= lastEnd) return Outcome.skip("overlapping stroke ranges", t0);
-                ArrayList<Geom.Point> sub = new ArrayList<Geom.Point>();
-                for (int k = s; k <= e; k++) sub.addAll(candidatePoints.get(k));
-                Geom.Box cb;
+                // Build every run first, then replace all CJK ink in one
+                // transaction so undo restores the whole mixed line at once.
+                ArrayList<T> runStrokes = new ArrayList<T>();
+                ArrayList<T> additions = new ArrayList<T>();
+                StringBuilder convertedText = new StringBuilder();
+                for (MixedPlanner.Run run : runs) {
+                    ArrayList<T> strokes = new ArrayList<T>();
+                    ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
+                    for (int k = run.strokeStart; k <= run.strokeEnd; k++) {
+                        strokes.add(candidates.get(k));
+                        points.add(candidatePoints.get(k));
+                    }
+                    int len = run.text.length();
+                    int[] s = new int[len];
+                    int[] e = new int[len];
+                    for (int k = 0; k < len; k++) {
+                        s[k] = rec.start[run.charStart + k] - run.strokeStart;
+                        e[k] = rec.end[run.charStart + k] - run.strokeStart;
+                    }
+                    ArrayList<T> built = buildCjkObjects(strokes, points, run.text, s, e,
+                            strokes.size());
+                    if (built == null) return Outcome.skip("mixed run not convertible; keep ink", t0);
+                    runStrokes.addAll(strokes);
+                    additions.addAll(built);
+                    if (convertedText.length() > 0) convertedText.append('/');
+                    convertedText.append(run.text);
+                }
+                if (runStrokes.isEmpty() || additions.isEmpty()) {
+                    return Outcome.skip("no mixed replacement objects", t0);
+                }
+                txStarted = true;
+                Replacement.Result<T> mixedResult =
+                        Replacement.replace(runStrokes, additions, page, observer);
+                if (!mixedResult.ok) {
+                    return Outcome.fail(mixedResult.error, !mixedResult.rollbackComplete, t0);
+                }
+                return Outcome.success(convertedText.toString(), mixedResult.removed.size(),
+                        mixedResult.added.size(), t0);
+            }
+
+            if (!hasCjk && formulaEnabled && formula != null) {
+                if (!FormulaGate.isPlausible(text, candidates.size())) {
+                    return Outcome.skip("formula gate rejected; keep ink", t0);
+                }
+                String latex;
                 try {
-                    cb = Geom.bbox(sub);
-                } catch (IllegalArgumentException badBox) {
-                    return Outcome.skip("invalid character box", t0);
+                    latex = formula.recognizeLatex(candidates);
+                } catch (Throwable t) {
+                    return Outcome.skip("formula recognition failed; keep ink", t0);
                 }
-                if (cb.width() <= 0f && cb.height() <= 0f) {
-                    return Outcome.skip("degenerate character box", t0);
+                if (!FormulaGate.isPlausible(latex, candidates.size())) {
+                    return Outcome.skip("latex not plausible; keep ink", t0);
                 }
-                charBoxes[ci] = cb;
-                lastEnd = e;
+                Geom.Box box;
+                try {
+                    box = Geom.bbox(candidatePoints.get(0));
+                    for (int i = 1; i < candidatePoints.size(); i++) {
+                        box.include(Geom.bbox(candidatePoints.get(i)));
+                    }
+                } catch (IllegalArgumentException bad) {
+                    return Outcome.skip("invalid formula box", t0);
+                }
+                int color = adapter.color(candidates.get(candidates.size() - 1));
+                List<T> objects;
+                try {
+                    objects = formula.buildObjects(latex, box, color);
+                } catch (Throwable t) {
+                    return Outcome.skip("formula build failed; keep ink", t0);
+                }
+                if (objects == null || objects.isEmpty()) {
+                    return Outcome.skip("formula produced no objects; keep ink", t0);
+                }
+                txStarted = true;
+                Replacement.Result<T> result = Replacement.replace(candidates, objects, page, observer);
+                if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
+                return Outcome.success(latex, result.removed.size(), result.added.size(), t0);
             }
 
-            Geom.Box[] cells = Geom.layoutMappedCells(text, charBoxes);
-            if (cells == null) return Outcome.skip("unsafe cell layout", t0);
-
-            int color = adapter.color(candidates.get(candidates.size() - 1));
-            ArrayList<T> additions = new ArrayList<T>();
-            for (int ci = 0; ci < text.length(); ci++) {
-                char ch = text.charAt(ci);
-                if (Character.isWhitespace(ch)) continue;
-                List<StrokeSpec> specs = glyphFactory.render(ch, cells[ci], color);
-                if (specs == null || specs.isEmpty()) {
-                    return Outcome.skip("glyph rendered no strokes for " + ch, t0);
-                }
-                for (StrokeSpec spec : specs) {
-                    T obj = glyphFactory.create(spec);
-                    if (obj == null) throw new IllegalStateException("glyph factory returned null object");
-                    additions.add(obj);
-                }
-            }
-            if (additions.isEmpty()) return Outcome.skip("no replacement strokes", t0);
-
-            txStarted = true;
-            Replacement.Result<T> result = Replacement.replace(candidates, additions, page, observer);
-            if (!result.ok) {
-                return Outcome.fail(result.error, !result.rollbackComplete, t0);
-            }
-            return Outcome.success(text, result.removed.size(), result.added.size(), t0);
+            return Outcome.skip("no safe conversion path; keep ink", t0);
         } catch (Throwable t) {
             return Outcome.fail(Replacement.describe(t), txStarted, t0);
         }
+    }
+
+    /** Builds replacement objects for one CJK run, or null when unsafe. */
+    private ArrayList<T> buildCjkObjects(List<T> strokes, List<List<Geom.Point>> points,
+            String text, int[] start, int[] end, int strokeCount) throws Exception {
+        if (start == null || end == null || start.length != text.length()
+                || end.length != text.length()) {
+            return null;
+        }
+        Geom.Box[] charBoxes = new Geom.Box[text.length()];
+        int lastEnd = -1;
+        for (int ci = 0; ci < text.length(); ci++) {
+            char ch = text.charAt(ci);
+            if (Character.isWhitespace(ch)) continue;
+            int s = start[ci];
+            int e = end[ci];
+            if (s < 0 || e < s || e >= strokeCount) return null;
+            if (s <= lastEnd) return null;
+            ArrayList<Geom.Point> sub = new ArrayList<Geom.Point>();
+            for (int k = s; k <= e; k++) sub.addAll(points.get(k));
+            Geom.Box cb;
+            try {
+                cb = Geom.bbox(sub);
+            } catch (IllegalArgumentException badBox) {
+                return null;
+            }
+            if (cb.width() <= 0f && cb.height() <= 0f) return null;
+            charBoxes[ci] = cb;
+            lastEnd = e;
+        }
+        Geom.Box[] cells = Geom.layoutMappedCells(text, charBoxes);
+        if (cells == null) return null;
+
+        int color = adapter.color(strokes.get(strokes.size() - 1));
+        ArrayList<T> additions = new ArrayList<T>();
+        for (int ci = 0; ci < text.length(); ci++) {
+            char ch = text.charAt(ci);
+            if (Character.isWhitespace(ch)) continue;
+            List<StrokeSpec> specs = glyphFactory.render(ch, cells[ci], color);
+            if (specs == null || specs.isEmpty()) return null;
+            for (StrokeSpec spec : specs) {
+                T obj = glyphFactory.create(spec);
+                if (obj == null) throw new IllegalStateException("glyph factory returned null object");
+                additions.add(obj);
+            }
+        }
+        return additions.isEmpty() ? null : additions;
+    }
+
+    private Outcome convertCjk(List<T> strokes, List<List<Geom.Point>> points,
+            String text, int[] start, int[] end, int strokeCount,
+            boolean requireMap, long t0) throws Exception {
+        ArrayList<T> additions = buildCjkObjects(strokes, points, text, start, end, strokeCount);
+        if (additions == null) return Outcome.skip("CJK run not convertible; keep ink", t0);
+        Replacement.Result<T> result = Replacement.replace(strokes, additions, page, observer);
+        if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
+        return Outcome.success(text, result.removed.size(), result.added.size(), t0);
     }
 
     public static boolean isCjkChar(char ch) {
