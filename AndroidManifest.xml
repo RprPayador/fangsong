@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ruisui.fangsong" android:versionCode="50" android:versionName="5.0">
+    package="com.ruisui.fangsong" android:versionCode="101" android:versionName="6.0-safety-r2">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
+    <permission android:name="com.ruisui.fangsong.permission.CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.ruisui.fangsong.permission.CONTROL" />
     <application android:label="仿宋手写" android:icon="@android:drawable/ic_menu_edit" android:allowBackup="false">
         <activity android:name=".ControlActivity" android:label="仿宋手写开关"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="true">
@@ -11,7 +14,7 @@
             </intent-filter>
         </activity>
         <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription" android:value="三星笔记手写转仿宋" />
+        <meta-data android:name="xposeddescription" android:value="三星笔记手写转仿宋（安全重建最小版）" />
         <meta-data android:name="xposedminversion" android:value="93" />
     </application>
 </manifest>

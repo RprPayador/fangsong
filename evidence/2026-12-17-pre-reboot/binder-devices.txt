@@ -1,0 +1,9 @@
+lrwxrwxrwx. 1 root root u:object_r:binder_device:s0     20 Oct 18  1973 /dev/binder -> /dev/binderfs/binder
+lrwxrwxrwx. 1 root root u:object_r:hwbinder_device:s0   22 Oct 18  1973 /dev/hwbinder -> /dev/binderfs/hwbinder
+lrwxrwxrwx. 1 root root u:object_r:vndbinder_device:s0  23 Oct 18  1973 /dev/vndbinder -> /dev/binderfs/vndbinder
+
+/dev/binderfs:
+total 0
+crw-rw-rw-. 1 root root u:object_r:binder_device:s0    235, 1 Dec 16 16:56 binder
+crw-rw-rw-. 1 root root u:object_r:hwbinder_device:s0  235, 2 Dec 16 16:56 hwbinder
+crw-rw-rw-. 1 root root u:object_r:vndbinder_device:s0 235, 3 Dec 16 16:56 vndbinder

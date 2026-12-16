@@ -1,0 +1,7 @@
+df: /sdcard: Transport endpoint is not connected
+df: /mnt/sdcard: Transport endpoint is not connected
+Filesystem       Size  Used Avail Use% Mounted on
+tmpfs            6.9G  2.5M  6.9G   1% /dev
+/dev/block/dm-6  5.9G  5.9G  3.4M 100% /system
+/dev/block/dm-9  1.8G  1.8G  1.5M 100% /vendor
+/dev/block/dm-8  320M  319M  1.3M 100% /product

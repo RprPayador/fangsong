@@ -1,0 +1,301 @@
+--------- beginning of crash
+12-17 01:01:56.538 11894 11894 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:01:56.543 11894 11894 F DEBUG   : Revision: '5'
+12-17 01:01:56.544 11894 11894 F DEBUG   : ABI: 'arm64'
+12-17 01:01:56.545 11894 11894 F DEBUG   : Processor: '3'
+12-17 01:01:56.547 11894 11894 F DEBUG   : Timestamp: 2026-12-17 01:01:56.259445175+0800
+12-17 01:01:56.548 11894 11894 F DEBUG   : Process uptime: 0s
+12-17 01:01:56.550 11894 11894 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:01:56.551 11894 11894 F DEBUG   : pid: 11891, tid: 11891, name: dumpsys  >>> dumpsys <<<
+12-17 01:01:56.551 11894 11894 F DEBUG   : uid: 0
+12-17 01:01:56.551 11894 11894 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:01:56.551 11894 11894 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:01:56.551 11894 11894 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:01:56.551 11894 11894 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x0  0000000000000000  x1  0000000000002e73  x2  0000000000000006  x3  0000007ff272cac0
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x8  00000000000000f0  x9  0000007b8f0a7278  x10 0000000000000001  x11 0000007b8f0efba0
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x12 0000007ff272ca80  x13 0000000000000000  x14 0000007ff272cc50  x15 00000035c6cd295e
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x16 0000007b8f158d18  x17 0000007b8f1336c0  x18 0000007b93800000  x19 0000000000002e73
+12-17 01:01:56.556 11894 11894 F DEBUG   :     x20 0000000000002e73  x21 00000000ffffffff  x22 0000007b92f26000  x23 0000000000000028
+12-17 01:01:56.564 11894 11894 F DEBUG   :     x24 0000000079646165  x25 0000007ff272d3f1  x26 0000007b92f26000  x27 0000007ff272d1e8
+12-17 01:01:56.564 11894 11894 F DEBUG   :     x28 0000000000000000  x29 0000007ff272cb40
+12-17 01:01:56.566 11894 11894 F DEBUG   :     lr  0000007b8f0e0744  sp  0000007ff272caa0  pc  0000007b8f0e0770  pst 0000000000001000
+12-17 01:01:56.566 11894 11894 F DEBUG   : 12 total frames
+12-17 01:01:56.567 11894 11894 F DEBUG   : backtrace:
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:01:56.569 11894 11894 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.569 11894 11894 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:01:56.576 11894 11894 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:01:59.847 11915 11915 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11915 (dumpsys), pid 11915 (dumpsys)
+12-17 01:02:00.295 11918 11918 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:00.296 11918 11918 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:00.297 11918 11918 F DEBUG   : Revision: '5'
+12-17 01:02:00.298 11918 11918 F DEBUG   : ABI: 'arm64'
+12-17 01:02:00.299 11918 11918 F DEBUG   : Processor: '1'
+12-17 01:02:00.299 11918 11918 F DEBUG   : Timestamp: 2026-12-17 01:01:59.998465278+0800
+12-17 01:02:00.300 11918 11918 F DEBUG   : Process uptime: 0s
+12-17 01:02:00.309 11918 11918 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:00.311 11918 11918 F DEBUG   : pid: 11915, tid: 11915, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:00.311 11918 11918 F DEBUG   : uid: 0
+12-17 01:02:00.312 11918 11918 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:00.312 11918 11918 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:00.313 11918 11918 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:00.314 11918 11918 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:00.315 11918 11918 F DEBUG   :     x0  0000000000000000  x1  0000000000002e8b  x2  0000000000000006  x3  0000007fda1876f0
+12-17 01:02:00.316 11918 11918 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:00.319 11918 11918 F DEBUG   :     x8  00000000000000f0  x9  00000072714e3278  x10 0000000000000001  x11 000000727152bba0
+12-17 01:02:00.320 11918 11918 F DEBUG   :     x12 0000007fda1876b0  x13 0000000000000000  x14 0000007fda187880  x15 00000035cb43de88
+12-17 01:02:00.321 11918 11918 F DEBUG   :     x16 0000007271594d18  x17 000000727156f6c0  x18 0000007275b5c000  x19 0000000000002e8b
+12-17 01:02:00.322 11918 11918 F DEBUG   :     x20 0000000000002e8b  x21 00000000ffffffff  x22 00000072757fc000  x23 0000000000000028
+12-17 01:02:00.322 11918 11918 F DEBUG   :     x24 0000000079646165  x25 0000007fda188021  x26 00000072757fc000  x27 0000007fda187e18
+12-17 01:02:00.323 11918 11918 F DEBUG   :     x28 0000000000000000  x29 0000007fda187770
+12-17 01:02:00.324 11918 11918 F DEBUG   :     lr  000000727151c744  sp  0000007fda1876d0  pc  000000727151c770  pst 0000000000001000
+12-17 01:02:00.324 11918 11918 F DEBUG   : 12 total frames
+12-17 01:02:00.325 11918 11918 F DEBUG   : backtrace:
+12-17 01:02:00.325 11918 11918 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:00.326 11918 11918 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:00.327 11918 11918 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:00.328 11918 11918 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.329 11918 11918 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.330 11918 11918 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:00.330 11918 11918 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.331 11918 11918 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.332 11918 11918 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:00.333 11918 11918 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.334 11918 11918 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:00.335 11918 11918 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.146 11932 11932 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11932 (cmd), pid 11932 (cmd)
+12-17 01:02:03.202 11935 11935 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:03.202 11935 11935 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:03.202 11935 11935 F DEBUG   : Revision: '5'
+12-17 01:02:03.202 11935 11935 F DEBUG   : ABI: 'arm64'
+12-17 01:02:03.202 11935 11935 F DEBUG   : Processor: '4'
+12-17 01:02:03.202 11935 11935 F DEBUG   : Timestamp: 2026-12-17 01:02:03.181315485+0800
+12-17 01:02:03.202 11935 11935 F DEBUG   : Process uptime: 0s
+12-17 01:02:03.202 11935 11935 F DEBUG   : Cmdline: cmd package path moe.shizuku.privileged.api
+12-17 01:02:03.202 11935 11935 F DEBUG   : pid: 11932, tid: 11932, name: cmd  >>> cmd <<<
+12-17 01:02:03.202 11935 11935 F DEBUG   : uid: 0
+12-17 01:02:03.202 11935 11935 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:03.202 11935 11935 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:03.202 11935 11935 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:03.202 11935 11935 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x0  0000000000000000  x1  0000000000002e9c  x2  0000000000000006  x3  0000007fc3b90810
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x8  00000000000000f0  x9  000000796a8c7278  x10 0000000000000001  x11 000000796a90fba0
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x12 0000007fc3b907d0  x13 0000000000000000  x14 0000007fc3b909a0  x15 00000035cf0ad86c
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x16 000000796a978d18  x17 000000796a9536c0  x18 000000796ceca000  x19 0000000000002e9c
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x20 0000000000002e9c  x21 00000000ffffffff  x22 0000000000000001  x23 0000000000000000
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x24 000000796bd74000  x25 0000000000000000  x26 000000796bd74000  x27 0000007fc3b90f38
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x28 0000000000000000  x29 0000007fc3b90890
+12-17 01:02:03.202 11935 11935 F DEBUG   :     lr  000000796a900744  sp  0000007fc3b907f0  pc  000000796a900770  pst 0000000000001000
+12-17 01:02:03.203 11935 11935 F DEBUG   : 10 total frames
+12-17 01:02:03.203 11935 11935 F DEBUG   : backtrace:
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #07 pc 00000000000052f0  /system/bin/cmd (cmdMain(std::__1::vector<std::__1::basic_string_view<char, std::__1::char_traits<char> >, std::__1::allocator<std::__1::basic_string_view<char, std::__1::char_traits<char> > > > const&, android::TextOutput&, android::TextOutput&, int, int, int, RunMode)+84) (BuildId: 54f30380f031d5ccebb8b2602e9f9e89)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #08 pc 0000000000005144  /system/bin/cmd (main+236) (BuildId: 54f30380f031d5ccebb8b2602e9f9e89)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #09 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.576 11946 11946 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11946 (dumpsys), pid 11946 (dumpsys)
+12-17 01:02:03.864 11953 11953 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:03.866 11953 11953 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:03.867 11953 11953 F DEBUG   : Revision: '5'
+12-17 01:02:03.869 11953 11953 F DEBUG   : ABI: 'arm64'
+12-17 01:02:03.871 11953 11953 F DEBUG   : Processor: '2'
+12-17 01:02:03.872 11953 11953 F DEBUG   : Timestamp: 2026-12-17 01:02:03.725252047+0800
+12-17 01:02:03.874 11953 11953 F DEBUG   : Process uptime: 0s
+12-17 01:02:03.875 11953 11953 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:03.876 11953 11953 F DEBUG   : pid: 11946, tid: 11946, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:03.877 11953 11953 F DEBUG   : uid: 0
+12-17 01:02:03.878 11953 11953 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:03.879 11953 11953 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:03.880 11953 11953 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:03.881 11953 11953 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:03.884 11953 11953 F DEBUG   :     x0  0000000000000000  x1  0000000000002eaa  x2  0000000000000006  x3  0000007fc1c480f0
+12-17 01:02:03.886 11953 11953 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:03.887 11953 11953 F DEBUG   :     x8  00000000000000f0  x9  000000796fc62278  x10 0000000000000001  x11 000000796fcaaba0
+12-17 01:02:03.888 11953 11953 F DEBUG   :     x12 0000007fc1c480b0  x13 0000000000000000  x14 0000007fc1c48280  x15 00000035cf883abc
+12-17 01:02:03.889 11953 11953 F DEBUG   :     x16 000000796fd13d18  x17 000000796fcee6c0  x18 000000797274c000  x19 0000000000002eaa
+12-17 01:02:03.889 11953 11953 F DEBUG   :     x20 0000000000002eaa  x21 00000000ffffffff  x22 000000797164d000  x23 0000000000000028
+12-17 01:02:03.894 11953 11953 F DEBUG   :     x24 0000000079646165  x25 0000007fc1c48a21  x26 000000797164d000  x27 0000007fc1c48818
+12-17 01:02:03.895 11953 11953 F DEBUG   :     x28 0000000000000000  x29 0000007fc1c48170
+12-17 01:02:03.897 11953 11953 F DEBUG   :     lr  000000796fc9b744  sp  0000007fc1c480d0  pc  000000796fc9b770  pst 0000000000001000
+12-17 01:02:03.897 11953 11953 F DEBUG   : 12 total frames
+12-17 01:02:03.898 11953 11953 F DEBUG   : backtrace:
+12-17 01:02:03.900 11953 11953 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.900 11953 11953 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.901 11953 11953 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.903 11953 11953 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.905 11953 11953 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.906 11953 11953 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:03.907 11953 11953 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.908 11953 11953 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.909 11953 11953 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:03.910 11953 11953 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.912 11953 11953 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:03.913 11953 11953 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:07.407 11956 11956 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11956 (dumpsys), pid 11956 (dumpsys)
+12-17 01:02:07.861 11959 11959 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:07.862 11959 11959 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:07.863 11959 11959 F DEBUG   : Revision: '5'
+12-17 01:02:07.863 11959 11959 F DEBUG   : ABI: 'arm64'
+12-17 01:02:07.864 11959 11959 F DEBUG   : Processor: '1'
+12-17 01:02:07.864 11959 11959 F DEBUG   : Timestamp: 2026-12-17 01:02:07.605288035+0800
+12-17 01:02:07.865 11959 11959 F DEBUG   : Process uptime: 0s
+12-17 01:02:07.866 11959 11959 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:07.866 11959 11959 F DEBUG   : pid: 11956, tid: 11956, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:07.867 11959 11959 F DEBUG   : uid: 0
+12-17 01:02:07.868 11959 11959 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:07.868 11959 11959 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:07.869 11959 11959 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:07.870 11959 11959 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:07.870 11959 11959 F DEBUG   :     x0  0000000000000000  x1  0000000000002eb4  x2  0000000000000006  x3  0000007fd4057d90
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x8  00000000000000f0  x9  00000075e00e3278  x10 0000000000000001  x11 00000075e012bba0
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x12 0000007fd4057d50  x13 0000000000000000  x14 0000007fd4057f20  x15 00000035d3e95cde
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x16 00000075e0194d18  x17 00000075e016f6c0  x18 00000075e4630000  x19 0000000000002eb4
+12-17 01:02:07.876 11959 11959 F DEBUG   :     x20 0000000000002eb4  x21 00000000ffffffff  x22 00000075e3df5000  x23 0000000000000028
+12-17 01:02:07.876 11959 11959 F DEBUG   :     x24 0000000079646165  x25 0000007fd40586c1  x26 00000075e3df5000  x27 0000007fd40584b8
+12-17 01:02:07.877 11959 11959 F DEBUG   :     x28 0000000000000000  x29 0000007fd4057e10
+12-17 01:02:07.877 11959 11959 F DEBUG   :     lr  00000075e011c744  sp  0000007fd4057d70  pc  00000075e011c770  pst 0000000000001000
+12-17 01:02:07.878 11959 11959 F DEBUG   : 12 total frames
+12-17 01:02:07.878 11959 11959 F DEBUG   : backtrace:
+12-17 01:02:07.878 11959 11959 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:07.878 11959 11959 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:07.879 11959 11959 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:07.879 11959 11959 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.880 11959 11959 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.880 11959 11959 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:07.881 11959 11959 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.882 11959 11959 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.883 11959 11959 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:07.883 11959 11959 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.884 11959 11959 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:07.884 11959 11959 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:11.160 11964 11964 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11964 (dumpsys), pid 11964 (dumpsys)
+12-17 01:02:11.544 11967 11967 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:11.544 11967 11967 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:11.545 11967 11967 F DEBUG   : Revision: '5'
+12-17 01:02:11.546 11967 11967 F DEBUG   : ABI: 'arm64'
+12-17 01:02:11.547 11967 11967 F DEBUG   : Processor: '2'
+12-17 01:02:11.547 11967 11967 F DEBUG   : Timestamp: 2026-12-17 01:02:11.373001159+0800
+12-17 01:02:11.548 11967 11967 F DEBUG   : Process uptime: 0s
+12-17 01:02:11.549 11967 11967 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:11.549 11967 11967 F DEBUG   : pid: 11964, tid: 11964, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:11.550 11967 11967 F DEBUG   : uid: 0
+12-17 01:02:11.550 11967 11967 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:11.550 11967 11967 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:11.551 11967 11967 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:11.551 11967 11967 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:11.551 11967 11967 F DEBUG   :     x0  0000000000000000  x1  0000000000002ebc  x2  0000000000000006  x3  0000007ffe460480
+12-17 01:02:11.551 11967 11967 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x8  00000000000000f0  x9  0000007b0dc8f278  x10 0000000000000001  x11 0000007b0dcd7ba0
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x12 0000007ffe460440  x13 0000000000000000  x14 0000007ffe460610  x15 00000035d83618b6
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x16 0000007b0dd40d18  x17 0000007b0dd1b6c0  x18 0000007b113a2000  x19 0000000000002ebc
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x20 0000000000002ebc  x21 00000000ffffffff  x22 0000007b104bf000  x23 0000000000000028
+12-17 01:02:11.553 11967 11967 F DEBUG   :     x24 0000000079646165  x25 0000007ffe460db1  x26 0000007b104bf000  x27 0000007ffe460ba8
+12-17 01:02:11.553 11967 11967 F DEBUG   :     x28 0000000000000000  x29 0000007ffe460500
+12-17 01:02:11.553 11967 11967 F DEBUG   :     lr  0000007b0dcc8744  sp  0000007ffe460460  pc  0000007b0dcc8770  pst 0000000000001000
+12-17 01:02:11.554 11967 11967 F DEBUG   : 12 total frames
+12-17 01:02:11.554 11967 11967 F DEBUG   : backtrace:
+12-17 01:02:11.554 11967 11967 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:11.554 11967 11967 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:11.554 11967 11967 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:11.557 11967 11967 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:14.742 11982 11982 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11982 (dumpsys), pid 11982 (dumpsys)
+12-17 01:02:14.968 11985 11985 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:14.969 11985 11985 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:14.970 11985 11985 F DEBUG   : Revision: '5'
+12-17 01:02:14.971 11985 11985 F DEBUG   : ABI: 'arm64'
+12-17 01:02:14.971 11985 11985 F DEBUG   : Processor: '3'
+12-17 01:02:14.972 11985 11985 F DEBUG   : Timestamp: 2026-12-17 01:02:14.868343606+0800
+12-17 01:02:14.972 11985 11985 F DEBUG   : Process uptime: 0s
+12-17 01:02:14.973 11985 11985 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:14.974 11985 11985 F DEBUG   : pid: 11982, tid: 11982, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:14.975 11985 11985 F DEBUG   : uid: 0
+12-17 01:02:14.976 11985 11985 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:14.977 11985 11985 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:14.977 11985 11985 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:14.978 11985 11985 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x0  0000000000000000  x1  0000000000002ece  x2  0000000000000006  x3  0000007fe5fdae10
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x8  00000000000000f0  x9  0000007f50a45278  x10 0000000000000001  x11 0000007f50a8dba0
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x12 0000007fe5fdadd0  x13 0000000000000000  x14 0000007fe5fdafa0  x15 00000035dc4f8ec0
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x16 0000007f50af6d18  x17 0000007f50ad16c0  x18 0000007f54dfa000  x19 0000000000002ece
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x20 0000000000002ece  x21 00000000ffffffff  x22 0000007f544a3000  x23 0000000000000028
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x24 0000000079646165  x25 0000007fe5fdb741  x26 0000007f544a3000  x27 0000007fe5fdb538
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x28 0000000000000000  x29 0000007fe5fdae90
+12-17 01:02:14.980 11985 11985 F DEBUG   :     lr  0000007f50a7e744  sp  0000007fe5fdadf0  pc  0000007f50a7e770  pst 0000000000001000
+12-17 01:02:14.981 11985 11985 F DEBUG   : 12 total frames
+12-17 01:02:14.982 11985 11985 F DEBUG   : backtrace:
+12-17 01:02:14.983 11985 11985 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:14.983 11985 11985 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:14.983 11985 11985 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.985 11985 11985 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.985 11985 11985 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:14.985 11985 11985 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.986 11985 11985 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:14.986 11985 11985 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:18.184 11997 11997 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11997 (dumpsys), pid 11997 (dumpsys)
+12-17 01:02:18.411 12000 12000 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:18.412 12000 12000 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:18.413 12000 12000 F DEBUG   : Revision: '5'
+12-17 01:02:18.413 12000 12000 F DEBUG   : ABI: 'arm64'
+12-17 01:02:18.414 12000 12000 F DEBUG   : Processor: '0'
+12-17 01:02:18.414 12000 12000 F DEBUG   : Timestamp: 2026-12-17 01:02:18.309889698+0800
+12-17 01:02:18.415 12000 12000 F DEBUG   : Process uptime: 0s
+12-17 01:02:18.415 12000 12000 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:18.415 12000 12000 F DEBUG   : pid: 11997, tid: 11997, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:18.416 12000 12000 F DEBUG   : uid: 0
+12-17 01:02:18.416 12000 12000 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:18.416 12000 12000 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:18.416 12000 12000 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:18.417 12000 12000 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:18.417 12000 12000 F DEBUG   :     x0  0000000000000000  x1  0000000000002edd  x2  0000000000000006  x3  0000007ffba0f770
+12-17 01:02:18.417 12000 12000 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x8  00000000000000f0  x9  0000007ef9a68278  x10 0000000000000001  x11 0000007ef9ab0ba0
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x12 0000007ffba0f730  x13 0000000000000000  x14 0000007ffba0f900  x15 00000035e0400515
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x16 0000007ef9b19d18  x17 0000007ef9af46c0  x18 0000007efdb00000  x19 0000000000002edd
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x20 0000000000002edd  x21 00000000ffffffff  x22 0000007efcfa0000  x23 0000000000000028
+12-17 01:02:18.419 12000 12000 F DEBUG   :     x24 0000000079646165  x25 0000007ffba100a1  x26 0000007efcfa0000  x27 0000007ffba0fe98
+12-17 01:02:18.419 12000 12000 F DEBUG   :     x28 0000000000000000  x29 0000007ffba0f7f0
+12-17 01:02:18.419 12000 12000 F DEBUG   :     lr  0000007ef9aa1744  sp  0000007ffba0f750  pc  0000007ef9aa1770  pst 0000000000001000
+12-17 01:02:18.419 12000 12000 F DEBUG   : 12 total frames
+12-17 01:02:18.419 12000 12000 F DEBUG   : backtrace:
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.422 12000 12000 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:18.422 12000 12000 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.422 12000 12000 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:18.423 12000 12000 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)

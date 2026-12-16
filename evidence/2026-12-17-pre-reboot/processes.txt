@@ -1,0 +1,916 @@
+  PID  PPID %CPU %MEM COMMAND         COMMAND
+    1     0  0.8  0.0 init            /system/bin/init second_stage
+    2     0  0.0  0.0 kthreadd        [kthreadd]
+    3     2  0.0  0.0 rcu_gp          [rcu_gp]
+    4     2  0.0  0.0 rcu_par_gp      [rcu_par_gp]
+    8     2  0.0  0.0 mm_percpu_wq    [mm_percpu_wq]
+   10     2  0.0  0.0 rcu_tasks_kthre [rcu_tasks_kthre]
+   11     2  0.0  0.0 rcu_tasks_trace [rcu_tasks_trace]
+   12     2  0.0  0.0 ksoftirqd/0     [ksoftirqd/0]
+   13     2  1.0  0.0 rcu_preempt     [rcu_preempt]
+   14     2  2.0  0.0 rcuog/0         [rcuog/0]
+   15     2  0.3  0.0 rcuop/0         [rcuop/0]
+   16     2  0.0  0.0 rcub/0          [rcub/0]
+   17     2  0.0  0.0 rcuc/0          [rcuc/0]
+   18     2  0.0  0.0 migration/0     [migration/0]
+   19     2  0.0  0.0 cpuhp/0         [cpuhp/0]
+   20     2  0.0  0.0 cpuhp/1         [cpuhp/1]
+   21     2  0.0  0.0 migration/1     [migration/1]
+   22     2  0.0  0.0 rcuc/1          [rcuc/1]
+   23     2  0.0  0.0 ksoftirqd/1     [ksoftirqd/1]
+   26     2  0.3  0.0 rcuop/1         [rcuop/1]
+   27     2  0.0  0.0 cpuhp/2         [cpuhp/2]
+   28     2  0.0  0.0 migration/2     [migration/2]
+   29     2  0.0  0.0 rcuc/2          [rcuc/2]
+   30     2  0.0  0.0 ksoftirqd/2     [ksoftirqd/2]
+   33     2  0.3  0.0 rcuop/2         [rcuop/2]
+   34     2  0.0  0.0 cpuhp/3         [cpuhp/3]
+   35     2  0.0  0.0 migration/3     [migration/3]
+   36     2  0.0  0.0 rcuc/3          [rcuc/3]
+   37     2  0.0  0.0 ksoftirqd/3     [ksoftirqd/3]
+   39     2  0.0  0.0 kworker/3:0H-ev [kworker/3:0H-events_highpri]
+   40     2  0.3  0.0 rcuop/3         [rcuop/3]
+   41     2  0.0  0.0 cpuhp/4         [cpuhp/4]
+   42     2  0.0  0.0 migration/4     [migration/4]
+   43     2  0.0  0.0 rcuc/4          [rcuc/4]
+   44     2  0.0  0.0 ksoftirqd/4     [ksoftirqd/4]
+   46     2  0.0  0.0 kworker/4:0H-kb [kworker/4:0H-kblockd]
+   47     2  0.3  0.0 rcuog/4         [rcuog/4]
+   48     2  0.1  0.0 rcuop/4         [rcuop/4]
+   49     2  0.0  0.0 cpuhp/5         [cpuhp/5]
+   50     2  0.0  0.0 migration/5     [migration/5]
+   51     2  0.0  0.0 rcuc/5          [rcuc/5]
+   52     2  0.0  0.0 ksoftirqd/5     [ksoftirqd/5]
+   55     2  0.1  0.0 rcuop/5         [rcuop/5]
+   56     2  0.0  0.0 cpuhp/6         [cpuhp/6]
+   57     2  0.0  0.0 migration/6     [migration/6]
+   58     2  0.0  0.0 rcuc/6          [rcuc/6]
+   59     2  0.0  0.0 ksoftirqd/6     [ksoftirqd/6]
+   62     2  0.2  0.0 rcuop/6         [rcuop/6]
+   63     2  0.0  0.0 cpuhp/7         [cpuhp/7]
+   64     2  0.0  0.0 migration/7     [migration/7]
+   65     2  0.0  0.0 rcuc/7          [rcuc/7]
+   66     2  0.0  0.0 ksoftirqd/7     [ksoftirqd/7]
+   69     2  0.0  0.0 rcuop/7         [rcuop/7]
+   70     2  0.0  0.0 netns           [netns]
+   79     2  0.0  0.0 kauditd         [kauditd]
+   80     2  0.0  0.0 khungtaskd      [khungtaskd]
+   81     2  0.0  0.0 oom_reaper      [oom_reaper]
+   82     2  0.0  0.0 writeback       [writeback]
+   83     2  0.0  0.0 kcompactd0      [kcompactd0]
+  129     2  0.0  0.0 kblockd         [kblockd]
+  130     2  0.0  0.0 blkcg_punt_bio  [blkcg_punt_bio]
+  131     2  0.0  0.0 edac-poller     [edac-poller]
+  132     2  0.0  0.0 devfreq_wq      [devfreq_wq]
+  133     2  0.0  0.0 watchdogd       [watchdogd]
+  156     2  0.3  0.0 kswapd0         [kswapd0]
+  157     2  0.0  0.0 kzerod          [kzerod]
+  158     2  0.1  0.0 kzerod_huge     [kzerod_huge]
+  160     2  0.0  0.0 erofs_worker/0  [erofs_worker/0]
+  161     2  0.0  0.0 erofs_worker/1  [erofs_worker/1]
+  162     2  0.0  0.0 erofs_worker/2  [erofs_worker/2]
+  163     2  0.0  0.0 erofs_worker/3  [erofs_worker/3]
+  164     2  0.0  0.0 erofs_worker/4  [erofs_worker/4]
+  165     2  0.0  0.0 erofs_worker/5  [erofs_worker/5]
+  166     2  0.0  0.0 erofs_worker/6  [erofs_worker/6]
+  167     2  0.0  0.0 erofs_worker/7  [erofs_worker/7]
+  169     2  0.0  0.0 bioset          [bioset]
+  171     2  0.0  0.0 dmabuf-deferred [dmabuf-deferred]
+  172     2  0.0  0.0 uas             [uas]
+  173     2  0.0  0.0 dm_bufio_cache  [dm_bufio_cache]
+  174     2  0.0  0.0 ipv6_addrconf   [ipv6_addrconf]
+  175     2  0.0  0.0 krfcommd        [krfcommd]
+  176     2  0.0  0.0 five_wq         [five_wq]
+  213     2  0.0  0.0 sec_abc_wq      [sec_abc_wq]
+  215     2  0.0  0.0 irq/15-qcom-scm [irq/15-qcom-scm]
+  216     2  0.0  0.0 gh-watchdog     [gh-watchdog]
+  218     2  0.0  0.0 irq/224-c263000 [irq/224-c263000]
+  219     2  0.0  0.0 irq/225-c263000 [irq/225-c263000]
+  220     2  0.0  0.0 irq/226-c265000 [irq/226-c265000]
+  221     2  0.0  0.0 irq/227-c265000 [irq/227-c265000]
+  222     2  0.0  0.0 irq/16-dcvsh-ir [irq/16-dcvsh-ir]
+  223     2  0.0  0.0 irq/17-dcvsh-ir [irq/17-dcvsh-ir]
+  224     2  0.0  0.0 irq/18-dcvsh-ir [irq/18-dcvsh-ir]
+  227     2  0.0  0.0 core_ctl        [core_ctl]
+  230     2  0.0  0.0 kworker/2:1H-kb [kworker/2:1H-kblockd]
+  236     2  0.0  0.0 cfg80211        [cfg80211]
+  237     2  0.0  0.0 gh_rm_recv_task [gh_rm_recv_task]
+  239     2  0.0  0.0 qcom,system-poo [qcom,system-poo]
+  240     2  0.0  0.0 rbin            [rbin]
+  241     2  0.0  0.0 rbin_shrink     [rbin_shrink]
+  242     2  0.0  0.0 mem_buf_rcvr    [mem_buf_rcvr]
+  243     2  0.0  0.0 bwmon_wq        [bwmon_wq]
+  244     2  0.2  0.0 irq/38-190b6400 [irq/38-190b6400]
+  245     2  0.0  0.0 irq/39-19091000 [irq/39-19091000]
+  247     2  0.0  0.0 irq/268-thresho [irq/268-thresho]
+  248     2  0.0  0.0 qrtr_ns         [qrtr_ns]
+  251     2  0.0  0.0 irq/115-arm-smm [irq/115-arm-smm]
+  252     2  0.0  0.0 irq/116-arm-smm [irq/116-arm-smm]
+  253     2  0.0  0.0 irq/117-arm-smm [irq/117-arm-smm]
+  254     2  0.0  0.0 irq/118-arm-smm [irq/118-arm-smm]
+  255     2  0.0  0.0 irq/284-qcom,qm [irq/284-qcom,qm]
+  256     2  0.0  0.0 irq/120-arm-smm [irq/120-arm-smm]
+  257     2  0.0  0.0 scsi_eh_0       [scsi_eh_0]
+  258     2  0.0  0.0 scsi_tmf_0      [scsi_tmf_0]
+  259     2  0.0  0.0 ufs_cpufreq_wq  [ufs_cpufreq_wq]
+  260     2  0.0  0.0 qc_ufs_qos_swq  [qc_ufs_qos_swq]
+  261     2  0.0  0.0 ufs_eh_wq_0     [ufs_eh_wq_0]
+  262     2  0.0  0.0 ufs_clk_gating_ [ufs_clk_gating_]
+  263     2  0.0  0.0 ufs_clkscaling_ [ufs_clkscaling_]
+  264     2  0.0  0.0 irq/272-bcl-lvl [irq/272-bcl-lvl]
+  265     2  0.0  0.0 irq/273-bcl-lvl [irq/273-bcl-lvl]
+  266     2  0.0  0.0 irq/274-bcl-lvl [irq/274-bcl-lvl]
+  267     2  0.0  0.0 hwrng           [hwrng]
+  269     2  0.0  0.0 SEC_WB_wq       [SEC_WB_wq]
+  274     2  0.0  0.0 jbd2/sda23-8    [jbd2/sda23-8]
+  275     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  276     2  0.0  0.0 kdmflush        [kdmflush]
+  277     2  0.0  0.0 kdmflush        [kdmflush]
+  278     2  0.0  0.0 kdmflush        [kdmflush]
+  279     2  0.0  0.0 kdmflush        [kdmflush]
+  280     2  0.0  0.0 kdmflush        [kdmflush]
+  281     2  0.0  0.0 kdmflush        [kdmflush]
+  282     2  0.0  0.0 kdmflush        [kdmflush]
+  283     2  0.0  0.0 kverityd        [kverityd]
+  284     2  0.0  0.0 kworker/7:2H-kv [kworker/7:2H-kverityd]
+  285     2  0.0  0.0 f2fs_truncate_w [f2fs_truncate_w]
+  286     2  0.0  0.0 f2fs_discard-25 [f2fs_discard-25]
+  287     2  0.0  0.0 kdmflush        [kdmflush]
+  288     2  0.0  0.0 kverityd        [kverityd]
+  289     2  0.0  0.0 f2fs_truncate_w [f2fs_truncate_w]
+  290     2  0.0  0.0 f2fs_discard-25 [f2fs_discard-25]
+  291     2  0.0  0.0 kdmflush        [kdmflush]
+  292     2  0.0  0.0 kverityd        [kverityd]
+  293     2  0.0  0.0 f2fs_truncate_w [f2fs_truncate_w]
+  294     2  0.0  0.0 f2fs_discard-25 [f2fs_discard-25]
+  295     2  0.0  0.0 kdmflush        [kdmflush]
+  296     2  0.0  0.0 kverityd        [kverityd]
+  297     2  0.0  0.0 f2fs_truncate_w [f2fs_truncate_w]
+  298     2  0.0  0.0 f2fs_discard-25 [f2fs_discard-25]
+  299     2  0.0  0.0 kdmflush        [kdmflush]
+  300     2  0.0  0.0 kverityd        [kverityd]
+  301     2  0.0  0.0 f2fs_truncate_w [f2fs_truncate_w]
+  302     2  0.0  0.0 f2fs_discard-25 [f2fs_discard-25]
+  303     2  0.0  0.0 kdmflush        [kdmflush]
+  304     2  0.0  0.0 kverityd        [kverityd]
+  305     2  0.0  0.0 f2fs_truncate_w [f2fs_truncate_w]
+  306     2  0.0  0.0 f2fs_discard-25 [f2fs_discard-25]
+  307     2  0.0  0.0 kdmflush        [kdmflush]
+  308     2  0.0  0.0 kverityd        [kverityd]
+  309     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  310     2  0.0  0.0 kdmflush        [kdmflush]
+  311     2  0.0  0.0 kverityd        [kverityd]
+  312     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  319     1  0.0  0.0 init            /system/bin/init subcontext u:r:vendor_init:s0 14
+  320     1  0.3  0.0 ueventd         /system/bin/ueventd
+  334     2  0.0  0.0 kdmflush        [kdmflush]
+  337     2  0.0  0.0 kdmflush        [kdmflush]
+  338     2  0.0  0.0 kdmflush        [kdmflush]
+  339     2  0.0  0.0 kdmflush        [kdmflush]
+  340     2  0.0  0.0 kdmflush        [kdmflush]
+  341     2  0.0  0.0 kdmflush        [kdmflush]
+  342     2  0.0  0.0 kdmflush        [kdmflush]
+  343     2  0.0  0.0 kdmflush        [kdmflush]
+  344     2  0.0  0.0 kdmflush        [kdmflush]
+  345     2  0.0  0.0 kdmflush        [kdmflush]
+  346     2  0.0  0.0 kdmflush        [kdmflush]
+  347     2  0.0  0.0 kdmflush        [kdmflush]
+  348     2  0.0  0.0 kdmflush        [kdmflush]
+  350     2  0.0  0.0 kdmflush        [kdmflush]
+  352     2  0.0  0.0 kdmflush        [kdmflush]
+  353     2  0.0  0.0 kdmflush        [kdmflush]
+  357     2  0.0  0.0 kdmflush        [kdmflush]
+  359     2  0.0  0.0 kdmflush        [kdmflush]
+  360     2  0.0  0.0 kdmflush        [kdmflush]
+  362     2  0.0  0.0 kdmflush        [kdmflush]
+  365     2  0.0  0.0 kdmflush        [kdmflush]
+  366     2  0.0  0.0 kdmflush        [kdmflush]
+  376     2  0.0  0.0 loop0           [loop0]
+  377     2  0.0  0.0 loop1           [loop1]
+  378     2  0.0  0.0 loop2           [loop2]
+  379     2  0.0  0.0 loop3           [loop3]
+  380     2  0.0  0.0 loop4           [loop4]
+  381     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  382     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  383     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  384     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  385     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+  388     1  0.0  0.0 init            /system/bin/init second_stage
+  399     1  0.0  0.0 prng_seeder     /system/bin/prng_seeder
+  411     2  0.0  0.0 msm_perf:events [msm_perf:events]
+  417     2  0.0  0.0 kgsl-workqueue  [kgsl-workqueue]
+  418     2  0.0  0.0 kgsl-lockless-w [kgsl-lockless-w]
+  493     2  0.0  0.0 cdsprm-wq       [cdsprm-wq]
+  494     2  0.0  0.0 irq/286-smp2p_2 [irq/286-smp2p_2]
+  504     2  0.0  0.0 irq/287-smp2p_3 [irq/287-smp2p_3]
+  507     2  0.0  0.0 cdsprm-wq-delay [cdsprm-wq-delay]
+  513     2  0.0  0.0 irq/89-arm-smmu [irq/89-arm-smmu]
+  520     2  0.0  0.0 irq/289-smp2p_5 [irq/289-smp2p_5]
+  523     2  0.0  0.0 irq/290-smp2p_1 [irq/290-smp2p_1]
+  530     2  0.0  0.0 pmic_glink_rx   [pmic_glink_rx]
+  531     2  0.0  0.0 mpcie_wq        [mpcie_wq]
+  532     2  0.0  0.0 pdr_notifier_wq [pdr_notifier_wq]
+  533     2  0.0  0.0 pcie_l1ss_ctrl_ [pcie_l1ss_ctrl_]
+  534     2  0.0  0.0 pmic_glink_rx   [pmic_glink_rx]
+  535     2  0.0  0.0 pcie_error_wq0  [pcie_error_wq0]
+  538     2  0.0  0.0 irq/90-arm-smmu [irq/90-arm-smmu]
+  549     2  0.0  0.0 irq/215-int_glo [irq/215-int_glo]
+  550     2  0.0  0.0 irq/91-arm-smmu [irq/91-arm-smmu]
+  551     2  0.0  0.0 irq/92-arm-smmu [irq/92-arm-smmu]
+  560     2  0.0  0.0 irq/93-arm-smmu [irq/93-arm-smmu]
+  561     2  0.0  0.0 kgsl-events     [kgsl-events]
+  571     2  0.0  0.0 kgsl_devfreq_wq [kgsl_devfreq_wq]
+  573     2  0.2  0.0 kgsl_dispatcher [kgsl_dispatcher]
+  588     2  0.0  0.0 qseecom-unreg-l [qseecom-unreg-l]
+  589     2  0.0  0.0 qseecom-unload- [qseecom-unload-]
+  610     2  0.0  0.0 rimps_wq        [rimps_wq]
+  637     1  1.7  0.0 logd            /system/bin/logd
+  638     2  0.0  0.0 irq/121-arm-smm [irq/121-arm-smm]
+  640     1  0.0  0.0 lmkd            /system/bin/lmkd
+  647     1  1.7  0.0 servicemanager  /system/bin/servicemanager
+  649     2  0.0  0.0 irq/122-arm-smm [irq/122-arm-smm]
+  652     2  0.0  0.0 sdump_wq        [sdump_wq]
+  654     1  0.0  0.0 hwservicemanage /system/bin/hwservicemanager
+  656     2  0.0  0.0 smcinvoke_shmbr [smcinvoke_shmbr]
+  657     2  0.0  0.0 khvcd           [khvcd]
+  658     2  0.0  0.0 memlat_wq       [memlat_wq]
+  659     2  0.0  0.0 irq/277-flash_a [irq/277-flash_a]
+  660     2  0.0  0.0 typec_manager_e [typec_manager_e]
+  661     2  0.0  0.0 irq/228-637000. [irq/228-637000.]
+  662     2  0.0  0.0 adspsleepmon-wo [adspsleepmon-wo]
+  663     2  0.0  0.0 irq/270-qcom,te [irq/270-qcom,te]
+  664     2  0.0  0.0 hyp_core_ctl    [hyp_core_ctl]
+  665     2  0.0  0.0 pdr_notifier_wq [pdr_notifier_wq]
+  666     2  0.0  0.0 irq/295-pmic_pw [irq/295-pmic_pw]
+  667     2  0.0  0.0 irq/123-arm-smm [irq/123-arm-smm]
+  669     2  0.0  0.0 pdr_notifier_wq [pdr_notifier_wq]
+  671     2  0.0  0.0 irq/296-pmic_re [irq/296-pmic_re]
+  672     2  0.0  0.0 slpi_motor_wq   [slpi_motor_wq]
+  673     2  0.0  0.0 smcinvoke_objec [smcinvoke_objec]
+  674     2  0.0  0.0 typec_manager_m [typec_manager_m]
+  675     2  0.0  0.0 irq/271-qcom,te [irq/271-qcom,te]
+  676     2  0.0  0.0 irq/124-arm-smm [irq/124-arm-smm]
+  678     2  0.0  0.0 irq/276-flash_a [irq/276-flash_a]
+  682     2  0.0  0.0 irq/278-qcom,te [irq/278-qcom,te]
+  692     2  0.0  0.0 irq/33-8804000. [irq/33-8804000.]
+  694     1  0.0  0.0 vndservicemanag /vendor/bin/vndservicemanager /dev/vndbinder
+  695     2  0.0  0.0 irq/26-generic- [irq/26-generic-]
+  696     2  0.0  0.0 irq/280-qcom,te [irq/280-qcom,te]
+  697     2  0.0  0.0 psimon          [psimon]
+  698     2  0.0  0.0 irq/275-flash_f [irq/275-flash_f]
+  699     2  0.0  0.0 sdhci_msm_gener [sdhci_msm_gener]
+  711     2  0.0  0.0 sdhci           [sdhci]
+  713     2  0.0  0.0 irq/32-mmc1     [irq/32-mmc1]
+  716     2  0.0  0.0 accel_wq        [accel_wq]
+  717     2  0.0  0.0 irq/298-8804000 [irq/298-8804000]
+  719     2  0.0  0.0 irq/125-arm-smm [irq/125-arm-smm]
+  728     2  0.0  0.0 prox_wq         [prox_wq]
+  734     2  0.0  0.0 irq/126-arm-smm [irq/126-arm-smm]
+  740     2  0.0  0.0 irq/127-arm-smm [irq/127-arm-smm]
+  741     2  0.0  0.0 irq/128-arm-smm [irq/128-arm-smm]
+  750     2  0.0  0.0 irq/129-arm-smm [irq/129-arm-smm]
+  751     2  0.0  0.0 irq/299-q6v5 wd [irq/299-q6v5 wd]
+  752     2  0.0  0.0 irq/130-arm-smm [irq/130-arm-smm]
+  754     2  0.0  0.0 irq/131-arm-smm [irq/131-arm-smm]
+  755     2  0.0  0.0 irq/132-arm-smm [irq/132-arm-smm]
+  757     2  0.0  0.0 irq/133-arm-smm [irq/133-arm-smm]
+  766     2  0.0  0.0 irq/24-q6v5 wdo [irq/24-q6v5 wdo]
+  779     2  0.0  0.0 bootc_wq        [bootc_wq]
+  780     2  0.0  0.0 irq/134-arm-smm [irq/134-arm-smm]
+  782     2  0.0  0.0 irq/310-q6v5 wd [irq/310-q6v5 wd]
+  784     2  0.0  0.0 sec_vibrator    [sec_vibrator]
+  789     2  0.0  0.0 irq/135-arm-smm [irq/135-arm-smm]
+  807     2  0.0  0.0 irq/136-arm-smm [irq/136-arm-smm]
+  814     2  0.0  0.0 samsung_mobile_ [samsung_mobile_]
+  816     2  0.0  0.0 irq/358-hall_wa [irq/358-hall_wa]
+  817     2  0.0  0.0 irq/25-q6v5 wdo [irq/25-q6v5 wdo]
+  818     2  0.0  0.0 irq/359-cisd-ov [irq/359-cisd-ov]
+  819     2  0.0  0.0 irq/137-arm-smm [irq/137-arm-smm]
+  820     2  0.0  0.0 fw_update       [fw_update]
+  821     2  0.0  0.0 irq/357-hall    [irq/357-hall]
+  826     2  0.0  0.0 irq/365-cisd-ov [irq/365-cisd-ov]
+  827     2  0.0  0.0 mmc_complete    [mmc_complete]
+  828     2  0.0  0.0 irq/138-arm-smm [irq/138-arm-smm]
+  829     2  0.0  0.0 fingerprint_deb [fingerprint_deb]
+  837     2  0.0  0.0 pdr_notifier_wq [pdr_notifier_wq]
+  845     2  0.0  0.0 irq/139-arm-smm [irq/139-arm-smm]
+  846     2  0.0  0.0 ngd_master      [ngd_master]
+  847     2  0.0  0.0 irq/140-arm-smm [irq/140-arm-smm]
+  848     2  0.0  0.0 irq/141-arm-smm [irq/141-arm-smm]
+  849     2  0.0  0.0 irq/142-arm-smm [irq/142-arm-smm]
+  850     2  0.0  0.0 SM5440-PD-DC    [SM5440-PD-DC]
+  851     2  0.0  0.0 pass-through    [pass-through]
+  852     2  0.0  0.0 irq/143-arm-smm [irq/143-arm-smm]
+  854     2  0.1  0.0 irq/366-max7770 [irq/366-max7770]
+  856     2  0.0  0.0 irq/144-arm-smm [irq/144-arm-smm]
+  864     2  0.0  0.0 irq/145-arm-smm [irq/145-arm-smm]
+  879     2  0.0  0.0 irq/146-arm-smm [irq/146-arm-smm]
+  888     2  0.0  0.0 cirrus_pwr_wq   [cirrus_pwr_wq]
+  895     2  0.0  0.0 sec_input_irq_w [sec_input_irq_w]
+  896     2  0.0  0.0 irq/372-pwr_eve [irq/372-pwr_eve]
+  897     2  0.0  0.0 irq/373-dp_hs_p [irq/373-dp_hs_p]
+  898     2  0.0  0.0 uaudio_svc      [uaudio_svc]
+  899     2  0.0  0.0 irq/374-dm_hs_p [irq/374-dm_hs_p]
+  900     2  0.0  0.0 irq/147-arm-smm [irq/147-arm-smm]
+  901     2  0.0  0.0 irq/371-jig-irq [irq/371-jig-irq]
+  902     2  0.0  0.0 irq/375-ss_phy_ [irq/375-ss_phy_]
+  904     2  0.0  0.0 cs35l45         [cs35l45]
+  905     2  0.0  0.0 irq/148-arm-smm [irq/148-arm-smm]
+  912     2  0.0  0.0 pm_workq        [pm_workq]
+  913     2  0.0  0.0 batch_workq     [batch_workq]
+  914     2  0.0  0.0 irq/229-msm-vid [irq/229-msm-vid]
+  915     2  0.0  0.0 irq/149-arm-smm [irq/149-arm-smm]
+  916     2  0.0  0.0 k_ipa_usb       [k_ipa_usb]
+  917     2  0.0  0.0 irq/150-arm-smm [irq/150-arm-smm]
+  918     2  0.0  0.0 irq/151-arm-smm [irq/151-arm-smm]
+  919     2  0.0  0.0 irq/152-arm-smm [irq/152-arm-smm]
+  920     2  0.0  0.0 irq/153-arm-smm [irq/153-arm-smm]
+  921     2  0.0  0.0 irq/154-arm-smm [irq/154-arm-smm]
+  922     2  0.0  0.0 irq/376-cs35l45 [irq/376-cs35l45]
+  923     2  0.0  0.0 cs35l45         [cs35l45]
+  924     2  0.0  0.0 usb_bam_wq      [usb_bam_wq]
+  925     2  0.0  0.0 op_wait         [op_wait]
+  926     2  0.0  0.0 irq/155-arm-smm [irq/155-arm-smm]
+  927     2  0.0  0.0 op_send         [op_send]
+  928     2  0.0  0.0 ccic_irq_event  [ccic_irq_event]
+  929     2  0.0  0.0 byte-cntr       [byte-cntr]
+  930     2  0.0  0.0 irq/156-arm-smm [irq/156-arm-smm]
+  931     2  0.0  0.0 usb_notify      [usb_notify]
+  932     2  0.0  0.0 irq/157-arm-smm [irq/157-arm-smm]
+  933     2  0.0  0.0 irq/158-arm-smm [irq/158-arm-smm]
+  934     2  0.0  0.0 msm_cvp_workerq [msm_cvp_workerq]
+  935     2  0.0  0.0 pm_workerq_iris [pm_workerq_iris]
+  936     2  0.0  0.0 irq/159-arm-smm [irq/159-arm-smm]
+  937     2  0.0  0.0 irq/160-arm-smm [irq/160-arm-smm]
+  938     2  0.0  0.0 irq/161-arm-smm [irq/161-arm-smm]
+  939     2  0.0  0.0 irq/162-arm-smm [irq/162-arm-smm]
+  940     2  0.0  0.0 irq/163-arm-smm [irq/163-arm-smm]
+  941     2  0.0  0.0 cvp-dsp-thread  [cvp-dsp-thread]
+  942     2  0.0  0.0 irq/376-cs35l45 [irq/376-cs35l45]
+  943     2  0.0  0.0 cam-cpas        [cam-cpas]
+  944     2  0.0  0.0 cs35l45         [cs35l45]
+  945     2  0.0  0.0 ipa_power_mgmt  [ipa_power_mgmt]
+  946     2  0.0  0.0 transport_power [transport_power]
+  947     2  0.0  0.0 ipa_pm_activate [ipa_pm_activate]
+  948     2  0.0  0.0 qcom,cam_virtua [qcom,cam_virtua]
+  949     2  0.0  0.0 cpas-cdm0_0     [cpas-cdm0_0]
+  950     2  0.0  0.0 irq/164-arm-smm [irq/164-arm-smm]
+  951     2  0.0  0.0 cpas-cdm0_1     [cpas-cdm0_1]
+  952     2  0.0  0.0 cpas-cdm0_2     [cpas-cdm0_2]
+  953     2  0.0  0.0 cpas-cdm0_3     [cpas-cdm0_3]
+  954     2  0.0  0.0 irq/165-arm-smm [irq/165-arm-smm]
+  955     2  0.0  0.0 irq/166-arm-smm [irq/166-arm-smm]
+  956     2  0.0  0.0 max77705_pd     [max77705_pd]
+  957     2  0.0  0.0 irq/167-arm-smm [irq/167-arm-smm]
+  958     2  0.0  0.0 rt-cdm0_0       [rt-cdm0_0]
+  959     2  0.0  0.0 rt-cdm0_1       [rt-cdm0_1]
+  960     2  0.0  0.0 rt-cdm0_2       [rt-cdm0_2]
+  961     2  0.0  0.0 rt-cdm0_3       [rt-cdm0_3]
+  962     2  0.0  0.0 rt-cdm1_0       [rt-cdm1_0]
+  963     2  0.0  0.0 rt-cdm1_1       [rt-cdm1_1]
+  964     2  0.0  0.0 rt-cdm1_2       [rt-cdm1_2]
+  965     2  0.0  0.0 rt-cdm1_3       [rt-cdm1_3]
+  966     2  0.0  0.0 irq/376-cs35l45 [irq/376-cs35l45]
+  967     2  0.0  0.0 rt-cdm2_0       [rt-cdm2_0]
+  968     2  0.0  0.0 rt-cdm2_1       [rt-cdm2_1]
+  969     2  0.0  0.0 rt-cdm2_2       [rt-cdm2_2]
+  970     2  0.0  0.0 rt-cdm2_3       [rt-cdm2_3]
+  971     2  0.0  0.0 cam_cci_wq      [cam_cci_wq]
+  972     2  0.0  0.0 cam_cci_wq      [cam_cci_wq]
+  973     2  0.0  0.0 cs35l45         [cs35l45]
+  974     2  0.0  0.0 cam_cci_wq      [cam_cci_wq]
+  975     2  0.0  0.0 cam_cci_wq      [cam_cci_wq]
+  976     2  0.0  0.0 wq_name         [wq_name]
+  977     2  0.0  0.0 wq_name         [wq_name]
+  978     2  0.0  0.0 wq_name         [wq_name]
+  979     2  0.0  0.0 wq_name         [wq_name]
+  980     2  0.0  0.0 wq_name         [wq_name]
+  981     2  0.0  0.0 wq_name         [wq_name]
+  982     2  0.0  0.0 ipa_usb_wq      [ipa_usb_wq]
+  983     2  0.0  0.0 irq/119-arm-smm [irq/119-arm-smm]
+  984     2  0.0  0.0 irq/168-arm-smm [irq/168-arm-smm]
+  985     2  0.0  0.0 dsi_post_cmd_tx [dsi_post_cmd_tx]
+  986     2  0.0  0.0 irq/376-cs35l45 [irq/376-cs35l45]
+  987     2  0.0  0.0 max77705-charge [max77705-charge]
+  988     2  0.0  0.0 dsi_post_cmd_tx [dsi_post_cmd_tx]
+  989     2  0.0  0.0 drm_dp          [drm_dp]
+  990     2  0.0  0.0 vrr_workqueue   [vrr_workqueue]
+  991     2  0.0  0.0 irq/433-UB_CON_ [irq/433-UB_CON_]
+  992     2  0.0  0.0 panel_notify_wq [panel_notify_wq]
+  993     2  0.0  0.0 sdm_dp_audio_no [sdm_dp_audio_no]
+  994     2  0.0  0.0 hdcp_1x_1       [hdcp_1x_1]
+  995     2  0.0  0.0 hdcp_2x         [hdcp_2x]
+  996     2  0.0  0.0 dp_hdcp2p2      [dp_hdcp2p2]
+  997     2  0.6  0.0 crtc_commit:154 [crtc_commit:154]
+  998     2  0.2  0.0 crtc_event:154  [crtc_event:154]
+  999     2  0.0  0.0 crtc_commit:216 [crtc_commit:216]
+ 1000     2  0.0  0.0 crtc_event:216  [crtc_event:216]
+ 1001     2  0.0  0.0 crtc_commit:225 [crtc_commit:225]
+ 1002     2  0.0  0.0 crtc_event:225  [crtc_event:225]
+ 1003     2  0.0  0.0 crtc_commit:234 [crtc_commit:234]
+ 1004     2  0.0  0.0 crtc_event:234  [crtc_event:234]
+ 1005     2  0.0  0.0 crtc_commit:243 [crtc_commit:243]
+ 1006     2  0.0  0.0 crtc_event:243  [crtc_event:243]
+ 1007     2  0.0  0.0 pp_event        [pp_event]
+ 1008     2  0.0  0.0 card0-crtc0     [card0-crtc0]
+ 1009     2  0.0  0.0 card0-crtc1     [card0-crtc1]
+ 1010     2  0.0  0.0 card0-crtc2     [card0-crtc2]
+ 1011     2  0.0  0.0 card0-crtc3     [card0-crtc3]
+ 1012     2  0.0  0.0 card0-crtc4     [card0-crtc4]
+ 1013     2  0.0  0.0 cds_recovery_wo [cds_recovery_wo]
+ 1014     2  0.1  0.0 wlan_logging_th [wlan_logging_th]
+ 1018     2  0.0  0.0 irq/369-sec_epe [irq/369-sec_epe]
+ 1019     2  0.0  0.0 irq/370-sec_epe [irq/370-sec_epe]
+ 1021     2  0.0  0.0 goodix_ts_irq_w [goodix_ts_irq_w]
+ 1022     2  0.2  0.0 irq/436-goodix_ [irq/436-goodix_]
+ 1023     2  0.0  0.0 irq/367-stm32_p [irq/367-stm32_p]
+ 1024     2  0.0  0.0 irq/368-stm32_d [irq/368-stm32_d]
+ 1025     2  0.0  0.0 irq/437-ISG6320 [irq/437-ISG6320]
+ 1026     2  0.0  0.0 irq/438-ISG6320 [irq/438-ISG6320]
+ 1028     1  0.0  0.0 qseecomd        /vendor/bin/qseecomd
+ 1029     1  0.0  0.0 qseecom@1.0-ser /vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service
+ 1030     1  1.0  0.0 binder:1030_2   /system/bin/vold --blkid_context=u:r:blkid:s0 --blkid_untrusted_context=u:r:blkid_untrusted:s0 --fsck_context=u:r:fsck:s0 --fsck_untrusted_context=u:r:fsck_untrusted:s0
+ 1038     2  0.0  0.0 jbd2/sda31-8    [jbd2/sda31-8]
+ 1039     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1046     2  0.0  0.0 jbd2/sda5-8     [jbd2/sda5-8]
+ 1047     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1049     2  0.0  0.0 jbd2/sda6-8     [jbd2/sda6-8]
+ 1050     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1054     2  0.0  0.0 kdmflush        [kdmflush]
+ 1058     2  0.0  0.0 jbd2/sda9-8     [jbd2/sda9-8]
+ 1059     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1060     2  0.0  0.0 jbd2/sda17-8    [jbd2/sda17-8]
+ 1061     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1067     2  0.0  0.0 jbd2/sda32-8    [jbd2/sda32-8]
+ 1068     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1069     1  0.0  0.0 iod             /vendor/bin/iod
+ 1072     2  0.0  0.0 ipa_interrupt_w [ipa_interrupt_w]
+ 1073     2  0.0  0.0 ipawq36         [ipawq36]
+ 1074     2  0.0  0.0 iparepwq36      [iparepwq36]
+ 1075     2  0.0  0.0 ipawq33         [ipawq33]
+ 1076     2  0.0  0.0 iparepwq33      [iparepwq33]
+ 1077     2  0.0  0.0 ipafreepagewq33 [ipafreepagewq33]
+ 1078     2  0.0  0.0 ipawq32         [ipawq32]
+ 1079     2  0.0  0.0 iparepwq32      [iparepwq32]
+ 1080     2  0.0  0.0 ipa_uc_holb_wq  [ipa_uc_holb_wq]
+ 1081     2  0.0  0.0 clnt_req        [clnt_req]
+ 1082     2  0.0  0.0 at_usb0         [at_usb0]
+ 1083     2  0.0  0.0 at_usb1         [at_usb1]
+ 1084     2  0.0  0.0 at_usb2         [at_usb2]
+ 1085     2  0.0  0.0 qdss            [qdss]
+ 1086     2  0.0  0.0 qdss_mdm        [qdss_mdm]
+ 1087     2  0.0  0.0 qdss_sw         [qdss_sw]
+ 1109     1  0.0  0.0 spdaemon        /vendor/bin/spdaemon
+ 1110     1  0.0  0.0 sec_nvm         /vendor/bin/sec_nvm
+ 1111     1  2.0  0.0 suspend-service /system/bin/hw/android.system.suspend-service
+ 1113     1  0.0  0.0 binder:1113_2   /system/bin/keystore2 /data/misc/keystore
+ 1115     1  0.0  0.0 atrace@1.0-serv /vendor/bin/hw/android.hardware.atrace@1.0-service
+ 1116     1  0.0  0.0 keymaster@4.0-s /vendor/bin/hw/android.hardware.keymaster@4.0-strongbox-service-qti
+ 1117     1  0.0  0.0 android.hardwar /vendor/bin/hw/android.hardware.security.keymint-service
+ 1118     1  0.0  0.0 engmode@1.0-ser /vendor/bin/vendor.samsung.hardware.security.engmode@1.0-service
+ 1125     1  0.0  0.0 vendor.samsung. /vendor/bin/vendor.samsung.hardware.security.fkeymaster-service
+ 1126     1  0.0  0.0 vendor.samsung. /vendor/bin/vendor.samsung.hardware.security.hdcp.wifidisplay-service
+ 1127     1  0.0  0.0 sscrpcd         /vendor/bin/sscrpcd sensorspd
+ 1134     2  0.0  0.0 glink_spss      [glink_spss]
+ 1135     2  0.0  0.0 irq/441-glink-n [irq/441-glink-n]
+ 1153     2  0.0  0.0 f2fs_truncate_w [f2fs_truncate_w]
+ 1154     2  0.1  0.0 f2fs_ckpt-254:5 [f2fs_ckpt-254:5]
+ 1155     2  0.0  0.0 f2fs_discard-25 [f2fs_discard-25]
+ 1156     2  0.0  0.0 f2fs_gc-254:55  [f2fs_gc-254:55]
+ 1157     1  0.0  0.0 vendor.samsung. /vendor/bin/vendor.samsung.hardware.security.proca@2.0-service
+ 1158     1  0.0  0.0 vaultkeeperd    /vendor/bin/vaultkeeperd
+ 1159     1  0.0  0.0 vaultkeeper@2.0 /vendor/bin/vendor.samsung.hardware.security.vaultkeeper@2.0-service
+ 1163     1  0.0  0.0 tombstoned      /system/bin/tombstoned
+ 1183     2  0.0  0.0 loop5           [loop5]
+ 1213     2  0.0  0.0 loop6           [loop6]
+ 1214     2  0.0  0.0 loop7           [loop7]
+ 1215     2  0.0  0.0 loop8           [loop8]
+ 1216     2  0.0  0.0 loop9           [loop9]
+ 1217     2  0.0  0.0 loop10          [loop10]
+ 1218     2  0.0  0.0 loop11          [loop11]
+ 1219     2  0.0  0.0 loop12          [loop12]
+ 1220     2  0.0  0.0 loop13          [loop13]
+ 1221     2  0.0  0.0 loop14          [loop14]
+ 1222     2  0.0  0.0 loop15          [loop15]
+ 1223     2  0.0  0.0 loop16          [loop16]
+ 1224     2  0.0  0.0 loop17          [loop17]
+ 1225     2  0.0  0.0 loop18          [loop18]
+ 1226     2  0.0  0.0 loop19          [loop19]
+ 1227     2  0.0  0.0 loop20          [loop20]
+ 1228     2  0.0  0.0 loop21          [loop21]
+ 1229     2  0.0  0.0 loop22          [loop22]
+ 1230     2  0.0  0.0 loop23          [loop23]
+ 1231     2  0.0  0.0 loop24          [loop24]
+ 1232     2  0.0  0.0 loop25          [loop25]
+ 1233     2  0.0  0.0 loop26          [loop26]
+ 1234     2  0.0  0.0 loop27          [loop27]
+ 1235     2  0.0  0.0 loop28          [loop28]
+ 1236     2  0.0  0.0 loop29          [loop29]
+ 1237     2  0.0  0.0 loop30          [loop30]
+ 1238     2  0.0  0.0 loop31          [loop31]
+ 1239     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1240     2  0.0  0.0 loop32          [loop32]
+ 1241     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1242     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1243     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1244     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1245     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1246     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1247     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1248     2  0.0  0.0 loop33          [loop33]
+ 1249     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1250     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1251     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1252     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1253     2  0.0  0.0 loop34          [loop34]
+ 1254     2  0.0  0.0 loop35          [loop35]
+ 1255     2  0.0  0.0 loop36          [loop36]
+ 1256     2  0.0  0.0 kverityd        [kverityd]
+ 1257     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1258     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1259     2  0.0  0.0 loop37          [loop37]
+ 1260     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1261     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1262     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1263     2  0.0  0.0 loop38          [loop38]
+ 1264     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1265     2  0.0  0.0 loop39          [loop39]
+ 1266     2  0.0  0.0 loop40          [loop40]
+ 1267     2  0.0  0.0 loop41          [loop41]
+ 1268     2  0.0  0.0 loop42          [loop42]
+ 1269     2  0.0  0.0 kverityd        [kverityd]
+ 1270     2  0.0  0.0 kverityd        [kverityd]
+ 1271     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1272     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1273     2  0.0  0.0 kverityd        [kverityd]
+ 1274     2  0.0  0.0 loop43          [loop43]
+ 1275     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1276     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1277     2  0.0  0.0 loop44          [loop44]
+ 1278     2  0.0  0.0 kverityd        [kverityd]
+ 1279     2  0.0  0.0 loop45          [loop45]
+ 1280     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1281     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1282     2  0.0  0.0 kverityd        [kverityd]
+ 1283     2  0.0  0.0 kverityd        [kverityd]
+ 1284     2  0.0  0.0 kverityd        [kverityd]
+ 1285     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1286     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1287     2  0.0  0.0 kverityd        [kverityd]
+ 1288     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1289     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1290     2  0.0  0.0 kverityd        [kverityd]
+ 1291     2  0.0  0.0 kverityd        [kverityd]
+ 1292     2  0.0  0.0 kverityd        [kverityd]
+ 1293     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1294     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1295     2  0.0  0.0 kverityd        [kverityd]
+ 1296     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1297     2  0.0  0.0 kverityd        [kverityd]
+ 1298     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1299     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1300     2  0.0  0.0 kverityd        [kverityd]
+ 1301     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1302     2  0.0  0.0 kverityd        [kverityd]
+ 1303     2  0.0  0.0 kverityd        [kverityd]
+ 1304     2  0.0  0.0 kverityd        [kverityd]
+ 1305     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1306     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1307     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1308     2  0.0  0.0 kverityd        [kverityd]
+ 1309     2  0.0  0.0 kverityd        [kverityd]
+ 1310     2  0.0  0.0 kverityd        [kverityd]
+ 1312     2  0.0  0.0 kverityd        [kverityd]
+ 1313     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1314     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1315     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1316     2  0.0  0.0 ext4-rsv-conver [ext4-rsv-conver]
+ 1330     1  0.0  0.0 auditd          /system/bin/auditd -k
+ 1333     1  0.0  0.0 magiskd         magiskd
+ 1391     1  0.0  0.0 emservice       /vendor/bin/emservice
+ 1393     1  0.0  0.0 time_daemon     /vendor/bin/time_daemon
+ 1422     1  0.3  0.0 binder:1422_2   /apex/com.android.os.statsd/bin/statsd
+ 1423     1  0.3  0.0 binder:1423_3   /system/bin/netd
+ 1424     1  0.1  1.0 main            zygote64
+ 1428     1  0.0  0.6 main            zygote
+ 1429  1424  0.3  1.1 ndroid.goodlock com.samsung.android.goodlock
+ 1444  1423  0.0  0.0 ip6tables-resto /system/bin/ip6tables-restore --noflush -w -v
+ 1479     1  0.1  0.0 ssgtzd          /vendor/bin/ssgtzd
+ 1480     1  0.0  0.0 diag-router     /vendor/bin/diag-router
+ 1481     1  0.0  0.0 allocator@1.0-s /system/bin/hw/android.hidl.allocator@1.0-service
+ 1482     2  0.0  0.0 glink_cdsp      [glink_cdsp]
+ 1485     1  0.0  0.0 qccsyshal@1.2-s /system/system_ext/bin/qccsyshal@1.2-service
+ 1487     1  0.1  0.0 audio.service_6 /vendor/bin/hw/android.hardware.audio.service_64
+ 1490     1  0.0  0.0 bluetooth@1.0-s /vendor/bin/hw/android.hardware.bluetooth@1.0-service-qti
+ 1491     1  0.0  0.0 drm@1.4-service /vendor/bin/hw/android.hardware.drm@1.4-service.clearkey
+ 1492     1  0.0  0.0 drm@1.4-service /vendor/bin/hw/android.hardware.drm@1.4-service.widevine
+ 1493     1  0.0  0.0 gatekeeper@1.0- /vendor/bin/hw/android.hardware.gatekeeper@1.0-service
+ 1494     1  0.0  0.0 binder:1494_2   /vendor/bin/hw/android.hardware.gnss-aidl-service-qti
+ 1495     1  0.2  0.0 android.hardwar /vendor/bin/hw/android.hardware.health@2.1-service-samsung
+ 1502     1  0.4  0.0 sensors@2.1-ser /vendor/bin/hw/android.hardware.sensors@2.1-service.multihal
+ 1503     1  0.0  0.0 usb@1.3-service /vendor/bin/hw/android.hardware.usb@1.3-service.coral
+ 1504     1  1.7  0.0 wifi@1.0-servic /vendor/bin/hw/android.hardware.wifi@1.0-service
+ 1505     1  0.0  0.0 binder:1505_2   /vendor/bin/hw/vendor.samsung.hardware.biometrics.face-service
+ 1506     2  0.0  0.0 glink_adsp      [glink_adsp]
+ 1509     1  0.0  0.0 hermesd         /vendor/bin/hermesd /data/vendor/gatekeeper
+ 1510     1  0.1  0.0 vendor.samsung. /vendor/bin/hw/vendor.samsung.hardware.hyper-service
+ 1513     1  0.0  0.0 vendor.samsung. /vendor/bin/hw/vendor.samsung.hardware.light-service
+ 1514     1  0.0  0.0 vendor.qti.hard /vendor/bin/hw/vendor.qti.hardware.memtrack-service
+ 1515     1  0.0  0.0 android.hardwar /vendor/bin/hw/android.hardware.power.samsung-service
+ 1516     1  0.0  0.0 samsung.softwar /vendor/bin/hw/samsung.software.media.c2@1.0-service
+ 1517     1  0.0  0.0 color@1.0-servi /vendor/bin/hw/vendor.display.color@1.0-service
+ 1518     2  0.0  0.0 glink_slpi      [glink_slpi]
+ 1519     1  0.1  0.0 AGMIPC@1.0-serv /vendor/bin/hw/vendor.qti.hardware.AGMIPC@1.0-service
+ 1522     1  0.0  0.0 capabilityconfi /vendor/bin/hw/vendor.qti.hardware.capabilityconfigstore@1.0-service
+ 1524     1  0.0  0.0 allocator-servi /vendor/bin/hw/vendor.qti.hardware.display.allocator-service
+ 1525     1  1.1  0.1 composer-servic /vendor/bin/hw/vendor.qti.hardware.display.composer-service
+ 1529     1  0.0  0.0 demura-service  /vendor/bin/hw/vendor.qti.hardware.display.demura-service
+ 1533     1  0.0  0.0 dspservice      /vendor/bin/dspservice
+ 1534     1  0.0  0.0 eid@1.0-service /vendor/bin/hw/vendor.qti.hardware.eid@1.0-service
+ 1537     2  0.0  0.0 irq/442-glink-n [irq/442-glink-n]
+ 1543     1  0.0  0.0 servicetracker@ /vendor/bin/hw/vendor.qti.hardware.servicetracker@1.2-service
+ 1545     2  0.0  0.0 qrtr_rx         [qrtr_rx]
+ 1547     2  0.0  0.0 kworker/3:2H-kb [kworker/3:2H-kblockd]
+ 1551     1  0.0  0.0 trustedui@1.0-s /vendor/bin/hw/vendor.qti.hardware.trustedui@1.0-service-qti
+ 1552     1  0.2  0.1 vendor.qti.medi media.hwcodec /vendor.qti.media.c2@1.0-service
+ 1559     1  0.0  0.0 vendor.qti.medi media.audio.qc.codec .qti.media.c2audio@1.0-service
+ 1561     1  0.0  0.1 provider@4.0-se /vendor/bin/hw/vendor.samsung.hardware.camera.provider@4.0-service_64
+ 1564     1  0.0  0.0 binder:1564_2   /vendor/bin/hw/vendor.samsung.hardware.media.converter@1.0-service
+ 1567     1  0.0  0.0 miscpower@2.0-s /vendor/bin/hw/vendor.samsung.hardware.miscpower@2.0-service
+ 1568     1  0.0  0.0 drk@2.0-service /vendor/bin/hw/vendor.samsung.hardware.security.drk@2.0-service
+ 1571     1  0.0  0.0 sysinput@1.3-se /vendor/bin/hw/vendor.samsung.hardware.sysinput@1.3-service
+ 1574     1  0.1  0.0 thermal@1.0-ser /vendor/bin/hw/vendor.samsung.hardware.thermal@1.0-service
+ 1576     1  0.0  0.0 vendor.samsung. /vendor/bin/hw/vendor.samsung.hardware.vibrator-service
+ 1578     1  0.0  0.0 wifi@2.0-servic /vendor/bin/hw/vendor.samsung.hardware.wifi@2.0-service
+ 1588     1  0.0  0.0 qrtr-ns         /vendor/bin/qrtr-ns -f
+ 1596     1  0.0  0.0 pd-mapper       /vendor/bin/pd-mapper
+ 1601     1  0.0  0.0 pm-service      /vendor/bin/pm-service
+ 1602     2  0.0  0.0 irq/443-glink-n [irq/443-glink-n]
+ 1604     2  0.0  0.0 qrtr_rx         [qrtr_rx]
+ 1606     2  0.0  0.0 pdr_notifier_wq [pdr_notifier_wq]
+ 1608     1  0.0  0.0 factory.ssc     /vendor/bin/factory.ssc
+ 1613     1  0.2  0.1 audioserver     /system/bin/audioserver
+ 1614     1  0.0  0.0 credstore       /system/bin/credstore /data/misc/credstore
+ 1618     1  0.0  0.0 binder:1618_2   /system/bin/gpuservice
+ 1628     1  0.0  0.1 kumihodecoder   kumiho.decoder ihodecoder
+ 1629     1  0.1  0.0 perfmond        /system/bin/perfmond
+ 1640     1 10.3  0.3 surfaceflinger  /system/bin/surfaceflinger
+ 1646     1  0.0  0.0 rmt_storage     /vendor/bin/rmt_storage
+ 1647     1  0.0  0.0 tftp_server     /vendor/bin/tftp_server
+ 1656     2  0.0  0.0 irq/444-glink-n [irq/444-glink-n]
+ 1660     2  0.0  0.0 qrtr_rx         [qrtr_rx]
+ 1662     2  0.0  0.0 irq/169-arm-smm [irq/169-arm-smm]
+ 1684     1  0.0  0.0 dsms            /system/bin/dsms
+ 1774     1  0.0  0.0 pm-proxy        /vendor/bin/pm-proxy
+ 1782     1  0.0  0.0 drmserver       /system/bin/drmserver
+ 1784     1  0.0  0.0 ewlogd          /system/bin/ewlogd
+ 1791     1  0.0  0.0 traced_probes   /system/bin/traced_probes
+ 1792     1  0.0  0.0 traced          /system/bin/traced
+ 1825     1  0.0  0.0 sdp_cryptod     /system/bin/sdp_cryptod
+ 1831     1  0.0  0.0 cnss_dumpcollec /system/vendor/bin/cnss_dumpcollector
+ 1833     1  0.0  0.0 ss_conn_daemon2 /system/bin/ss_conn_daemon2
+ 1834     1  0.0  0.0 qcom-system-dae /system/vendor/bin/qcom-system-daemon
+ 1837     1 10.1  0.0 cnss_diag       /system/vendor/bin/cnss_diag -q -f -t HELIUM
+ 1840     1  0.0  0.1 binder:1840_2   /system/bin/cameraserver
+ 1841     1  0.0  0.0 fabric_crypto   /system/bin/fabric_crypto /data/misc/fabric_crypto
+ 1846     1  0.0  0.0 binder:1846_2   /system/bin/idmap2d
+ 1851     1  0.0  0.0 imsd            /system/bin/imsd
+ 1859     1  0.0  0.0 binder:1859_2   /system/bin/incidentd
+ 1865     1  0.0  0.0 ddexe           /system/bin/ddexe
+ 1869     1  0.0  0.0 connfwexe       /system/bin/connfwexe
+ 1872     1  0.1  0.0 binder:1872_2   /system/bin/installd
+ 1875     1  0.0  0.1 mediaextractor  media.extractor aextractor
+ 1876     1  0.0  0.0 mediametrics    media.metrics diametrics
+ 1879     1  0.0  0.1 mediaserver     /system/bin/mediaserver
+ 1882     1  0.0  0.0 sechcserver     /system/bin/sechcserver SecHardCoder
+ 1883     1  0.0  0.0 speg_helper     /system/bin/speg_helper
+ 1888     1  0.0  0.0 spqr_service    /system/bin/spqr_service
+ 1890     1  0.0  0.0 storaged        /system/bin/storaged
+ 1892     1  0.2  0.0 wificond        /system/bin/wificond
+ 1896     1  0.0  0.0 omx@1.0-service media.codec hw/android.hardware.media.omx@1.0-service
+ 1910     1  0.0  0.0 adsprpcd        /vendor/bin/adsprpcd
+ 1911     1  0.0  0.0 audioadsprpcd   /vendor/bin/audioadsprpcd audiopd
+ 1916     1  0.0  0.0 cdsprpcd        /vendor/bin/cdsprpcd
+ 1921     1  0.0  0.0 mediaswcodec    media.swcodec oid.media.swcodec/bin/mediaswcodec
+ 1962     1  0.0  0.0 gatekeeperd     /system/bin/gatekeeperd /data/misc/gatekeeper
+ 1977     1  0.0  0.0 qcc-vendor      /system/vendor/bin/qcc-vendor
+ 1986     1  0.0  0.0 loc_launcher    /vendor/bin/loc_launcher
+ 2002     1  0.0  0.0 fingerprint@3.0 /vendor/bin/hw/vendor.samsung.hardware.biometrics.fingerprint@3.0-service
+ 2119  1424  0.0  0.9 .sidegesturepad com.samsung.android.sidegesturepad
+ 2121     2  0.0  0.0 kworker/7:0-eve [kworker/7:0-events]
+ 2139     1  0.0  0.0 adpl            /system/vendor/bin/adpl
+ 2161     1  0.4  1.0 main            lspd
+ 2213     2  0.0  0.0 glink_modem     [glink_modem]
+ 2520  1424 18.5  4.0 system_server   system_server
+ 2529     2  0.0  0.0 irq/445-glink-n [irq/445-glink-n]
+ 2530     2  0.0  0.0 qrtr_rx         [qrtr_rx]
+ 2536     2  0.0  0.0 irq/432-esd_rec [irq/432-esd_rec]
+ 2914  1986  0.0  0.0 lowi-server     lowi-server  
+ 2915  1986  0.0  0.0 xtra-daemon     xtra-daemon  
+ 2973     2  0.0  0.0 irq/378-bhi     [irq/378-bhi]
+ 3014     2  0.0  0.0 qrtr_rx         [qrtr_rx]
+ 3072     2  0.0  0.0 scheduler_threa [scheduler_threa]
+ 3073     2  0.0  0.0 cds_ol_rx_threa [cds_ol_rx_threa]
+ 3074     2  0.3  0.0 dp_rx_thread_0  [dp_rx_thread_0]
+ 3075     2  0.2  0.0 dp_rx_thread_1  [dp_rx_thread_1]
+ 3076     2  0.2  0.0 dp_rx_thread_2  [dp_rx_thread_2]
+ 3077     2  0.0  0.0 dp_rx_thread_3  [dp_rx_thread_3]
+ 3260  1423  0.0  0.0 iptables-restor /system/bin/iptables-restore --noflush -w -v
+ 3287     1  0.0  0.0 wpa_supplicant  /vendor/bin/hw/wpa_supplicant -O/data/vendor/wifi/wpa/sockets -dd -g@android:wpa_wlan0
+ 3314     1  0.0  0.0 zygiskd64       zygiskd64
+ 3454     1  0.0  0.0 zygiskd32       zygiskd32
+ 3519  1424  0.0  0.4 webview_zygote  webview_zygote
+ 3573  1424  0.3  0.8 .sec.imsservice com.sec.imsservice
+ 3651     2  0.0  0.0 kworker/6:5H-kb [kworker/6:5H-kblockd]
+ 3666     2  0.1  0.0 kworker/1:2-eve [kworker/1:2-events]
+ 3799  1424  0.0  0.6 com.sec.sve     com.sec.sve
+ 3946  1424  0.0  0.5 com.android.se  com.android.se
+ 3962  1424  0.0  0.6 com.qti.qcc     com.qti.qcc
+ 3987  1424  0.0  0.5 id.ext.services com.google.android.ext.services
+ 4049  1424  0.0  0.5 x.containercore com.samsung.android.knox.containercore
+ 4316     2  0.6  0.0 kworker/u16:13- [kworker/u16:13-events_unbound]
+ 4324  1424  0.0  0.5 id.proxyhandler com.android.proxyhandler
+ 4350     1  0.0  0.0 adbd            /apex/com.android.adbd/bin/adbd --root_seclabel=u:r:su:s0
+ 4353     1  0.0  0.0 qvirtmgr        /product/bin/qvirtmgr
+ 4357     1  0.0  0.0 pageboostd      /system/bin/pageboostd
+ 4360     1  0.0  0.0 binder:4360_2   /system/bin/vendor.samsung.frameworks.security.dsms-service
+ 4384  1424  0.0  0.6 location.nsflp2 com.sec.location.nsflp2
+ 4469     1  0.0  0.0 perfsdkserver   /system/bin/perfsdkserver
+ 4475     1  0.6  0.0 argosd          /vendor/bin/argosd
+ 4476     2  0.0  0.0 loop46          [loop46]
+ 4479  1424  0.0  0.5 alcomm.location com.qualcomm.location
+ 4494     2  0.0  0.0 zram0_wbd       [zram0_wbd]
+ 4513     1  0.0  0.0 thermal-engine- /vendor/bin/thermal-engine-v2
+ 4547     2  0.0  0.0 irq/377-dwc3    [irq/377-dwc3]
+ 4675     1  0.3  0.0 BocchiTheWorker /data/adb/modules/asoul_affinity_opt/AsoulOpt
+ 4711  1424  1.5  0.8 rs.media.module com.google.android.providers.media.module
+ 4731  1424  0.0  0.8 martsuggestions com.samsung.android.smartsuggestions
+ 4746  1424  0.0  0.5 mhelper_service com.qualcomm.qti.services.systemhelper:systemhelper_service
+ 4824  1424  0.0  0.7 id.diagmonagent com.sec.android.diagmonagent
+ 4907  1424  1.1  0.9 c.android.sdhms com.sec.android.sdhms
+ 4935  1424  0.0  0.6 g.android.mcfds com.samsung.android.mcfds
+ 5144  1424  0.1  0.8 ng.android.scpm com.samsung.android.scpm
+ 5312  1424  0.0  0.6 .app.soundalive com.sec.android.app.soundalive
+ 5320  1424  0.1  1.0 droid.daemonapp com.sec.android.daemonapp
+ 5389  1424  0.0  0.9 .osp.app.signin com.osp.app.signin
+ 5455  1424  0.0  0.8 id.app.reminder com.samsung.android.app.reminder
+ 5585 27849  0.1  0.2 MainThread      /root/.orca-remote/runtimes/node-8f9c2a55879e9705cb285b6cdd649d95df642c6720f052cb30f300d2677da99f/bin/node --disable-wasm-trap-handler --wasm-max-mem-pages=1024 --max-semi-space-size=8 /root/.orca-remote/orcad-0.1.0+ac9a503f2a48/parcel-watcher-process-entry.js
+ 5599  5585  0.0  0.0 sh              [sh] <defunct>
+ 5603  1424  0.0  0.8 droid.rubin.app com.samsung.android.rubin.app
+ 5674  1424  0.0  0.6 operit.provider com.ai.assistance.operit.provider
+ 5696     1  0.4  0.0 guardian.sh     /system/bin/sh /data/adb/remote-bridge/bin/guardian.sh
+ 5703 27962  0.0  0.0 bash            /bin/bash --rcfile /root/.orca/shell-wrappers/82bc5883c4573d16/shell-ready/bash/rcfile
+ 5749     2  0.8  0.0 kworker/u17:1-h [kworker/u17:1-hal_register_write_wq]
+ 6017  1424  0.0  0.5 du.map.location com.baidu.map.location
+ 6283  1424  0.0  0.8 ppmanager:pnsvc com.microsoft.appmanager:pnsvc
+ 6336  1424  0.0  0.6 fm.last.android fm.last.android
+ 6396  1424  0.0  0.6 .android.statsd com.samsung.android.statsd
+ 6457     2  0.0  0.0 kworker/5:2-soc [kworker/5:2-sock_diag_events]
+ 6477  1424  0.0  0.6 alaxycontinuity com.samsung.android.galaxycontinuity
+ 6650  1424  1.4  1.1 g.kustom.widget org.kustom.widget
+ 6670  1424  0.0  0.5 deviceidservice com.samsung.android.deviceidservice
+ 6692  1424  0.0  0.6 ec.android.iaft com.sec.android.iaft
+ 6702     1  0.0  0.1 Main            /data/user/0/com.omarea.vtools/files/scene-daemon
+ 6809  1424  0.0  0.6 oe.zhs.caffeine moe.zhs.caffeine
+ 6870     1  0.0  0.0 perf-hal-servic /vendor/bin/hw/vendor.qti.hardware.perf-hal-service
+ 7107  5696  0.0  0.0 tablet-sshd     /data/adb/remote-bridge/bin/tablet-sshd -addr 127.0.0.1:2222 -hostkey /data/adb/remote-bridge/etc/host_ed25519_key -authorized-keys /data/adb/remote-bridge/etc/authorized_keys -shell /system/bin/sh -home /sdcard
+ 7341  1424  0.2  1.5 roid.honeyboard com.samsung.android.honeyboard
+ 7373     2  0.0  0.0 kworker/1:0-eve [kworker/1:0-events]
+ 7514     2  0.0  0.0 kworker/2:3-eve [kworker/2:3-events]
+ 7594  1424  0.1  0.7 ntentmanagement com.samsung.android.smartsuggestions:contentmanagement
+ 7609  1424  0.2  0.8 ung.android.scs com.samsung.android.scs
+ 7746     2  0.5  0.0 kworker/u16:0-k [kworker/u16:0-kgsl-lockless-work]
+ 7758  5696  1.3  0.0 frpc            /data/adb/remote-bridge/bin/frpc -c /data/adb/remote-bridge/etc/frpc.toml
+ 8024     1  0.0  0.5 main            n.krbeu:root:0
+ 8248  1424  0.1  0.7 com.samsung.cmh com.samsung.cmh
+ 8302  9009  0.0  0.0 sshd            sshd: root@notty
+ 8320  8302  0.0  0.0 bash            bash -c set -e; test -d /dev/binderfs; test ! -e /dev/binderfs/binder; mount -t binder binder /dev/binderfs; echo ===MOUNTED===; grep binder /proc/self/mountinfo; ls -l /dev/binderfs; ls -l /dev/binder /dev/hwbinder /dev/vndbinder; echo ===DUMPSYS_BATTERY===; /system/bin/dumpsys battery; echo ===SETTINGS_PACKAGE===; /system/bin/dumpsys package com.android.settings | grep -E "versionName=|versionCode=|firstInstallTime=|lastUpdateTime=" | head -8
+ 8327  8320  0.1  0.0 dumpsys         /system/bin/dumpsys battery
+ 8405     2  0.0  0.0 kworker/5:1-mm_ [kworker/5:1-mm_percpu_wq]
+ 8674  1424  0.6  1.4 id.app.sbrowser com.sec.android.app.sbrowser
+ 8751  1424  0.3  0.9 ileged_process0 com.sec.android.app.sbrowser:privileged_process0
+ 8904     2  0.0  0.0 kworker/6:1-fiv [kworker/6:1-five_wq]
+ 8971     2  0.1  0.0 kworker/2:0-eve [kworker/2:0-events]
+ 9005  1424  0.1  0.6 .galaxyregistry com.samsung.android.app.galaxyregistry
+ 9009     1  0.0  0.0 sshd            sshd: /usr/sbin/sshd -E /var/log/sshd-tablet.log [listener] 0 of 10-100 startups
+ 9026     1  7.4  0.6 magpie          /usr/local/bin/magpie serve --web=0.0.0.0:3430
+ 9058     2  0.0  0.0 kworker/6:0-pm  [kworker/6:0-pm]
+ 9086     2  0.0  0.0 kworker/u16:1-e [kworker/u16:1-events_unbound]
+ 9087     2  1.4  0.0 kworker/u16:3-e [kworker/u16:3-events_unbound]
+ 9088     2  0.0  0.0 kworker/u16:4-e [kworker/u16:4-events_unbound]
+ 9093     2  0.0  0.0 kworker/u16:7-e [kworker/u16:7-events_unbound]
+ 9094     2  1.0  0.0 kworker/u16:8-e [kworker/u16:8-events_unbound]
+ 9095     2  0.0  0.0 kworker/u16:9-e [kworker/u16:9-events_unbound]
+ 9096     2  0.0  0.0 kworker/u16:10- [kworker/u16:10-events_unbound]
+ 9097     2  0.1  0.0 kworker/u16:11- [kworker/u16:11-qc_ufs_qos_swq]
+ 9098     2  1.3  0.0 kworker/u16:12- [kworker/u16:12-memlat_wq]
+ 9099     2  0.6  0.0 kworker/u16:15- [kworker/u16:15-memlat_wq]
+ 9101     2  0.0  0.0 kworker/u16:16- [kworker/u16:16-events_unbound]
+ 9102     2  0.0  0.0 kworker/u16:17- [kworker/u16:17-qc_ufs_qos_swq]
+ 9103     2  0.0  0.0 kworker/u16:18  [kworker/u16:18]
+ 9104     2  0.0  0.0 kworker/0:2-eve [kworker/0:2-events]
+ 9111     2  0.0  0.0 kworker/3:2-eve [kworker/3:2-events]
+ 9112     2  0.1  0.0 kworker/3:3-eve [kworker/3:3-events]
+ 9251  9026  0.1  0.1 magpie-bun      /root/.config/magpie/runtimes/bun/1.4.5/magpie-bun run --preload /root/.cache/magpie/plugin-host/opens-7457bb2fb573.js /root/.cache/magpie/plugin-host/host-eccef1a34783.js
+ 9830  1424  0.1  1.2 ndroid.calendar com.google.android.calendar
+10274  1424  0.0  0.7 ruisui.fangsong com.ruisui.fangsong
+10847     2  0.0  0.0 kworker/2:1-eve [kworker/2:1-events]
+10897     2  0.0  0.0 kworker/1:1-soc [kworker/1:1-sock_diag_events]
+10898     2  0.0  0.0 kworker/5:0-eve [kworker/5:0-events]
+10913     2  0.0  0.0 kworker/6:2     [kworker/6:2]
+11202     2  0.0  0.0 kworker/0:0-eve [kworker/0:0-events]
+11414     2  0.0  0.0 kworker/2:2-eve [kworker/2:2-events]
+11415     2  0.0  0.0 kworker/0:3-eve [kworker/0:3-events]
+11416     2  0.0  0.0 kworker/1:3-eve [kworker/1:3-events]
+11417     2  0.0  0.0 kworker/3:0-pm  [kworker/3:0-pm]
+11418     2  0.0  0.0 kworker/1:4-eve [kworker/1:4-events]
+11419     2  0.4  0.0 kworker/3:4-eve [kworker/3:4-events]
+11420     2  0.0  0.0 kworker/2:4-eve [kworker/2:4-events]
+11421     2  0.1  0.0 kworker/2:5-soc [kworker/2:5-sock_diag_events]
+11422     2  0.0  0.0 kworker/3:5     [kworker/3:5]
+11423     2  0.0  0.0 kworker/2:6     [kworker/2:6]
+11424     2  0.0  0.0 kworker/1:5     [kworker/1:5]
+11425     2  0.0  0.0 kworker/0:4     [kworker/0:4]
+11426     2  0.0  0.0 kworker/4:0     [kworker/4:0]
+11427     2  0.0  0.0 kworker/0:5     [kworker/0:5]
+11429     2  0.0  0.0 dsi_err_workq   [dsi_err_workq]
+11449     2  0.0  0.0 kworker/u17:3-k [kworker/u17:3-kgsl-events]
+11623     2  1.5  0.0 kworker/u17:4-h [kworker/u17:4-hal_register_write_wq]
+11950  5696  0.1  0.0 sleep           sleep 20
+11973  9009  2.0  0.0 sshd            sshd: root@notty
+12003 11973 16.6  0.0 bash            bash -c D=/root/work/fangsong/evidence/2026-12-17-pre-reboot; mkdir -p "$D"; date -Is > "$D/date.txt"; cat /proc/self/mountinfo > "$D/mountinfo.txt"; ps -A -o pid,ppid,pcpu,pmem,comm,args > "$D/processes.txt"; free -h > "$D/memory.txt"; df -h > "$D/storage.txt" 2>&1; for n in battery usb max77705-charger max77705-fuelgauge sec-direct-charger; do cat /sys/class/power_supply/$n/uevent > "$D/power-$n.txt" 2>/dev/null || true; done; timeout 20 /system/bin/logcat -b crash -d -t 300 > "$D/crash.log" 2>/dev/null || true; timeout 20 /system/bin/logcat -d -t 1200 > "$D/system-tail.log" 2>/dev/null || true; ls -lZ /dev/binder /dev/hwbinder /dev/vndbinder /dev/binderfs > "$D/binder-devices.txt" 2>&1 || true; echo ===SDCARD===; df -h /sdcard 2>&1 || true; sync; echo SNAPSHOT_SAVED=$D; ls -lh "$D"
+12007 12003 1300  0.0 ps              ps -A -o pid,ppid,pcpu,pmem,comm,args
+12088  1424  3.7  1.8 dev.orca.app    dev.orca.app
+12218  3519  0.0  0.9 ocessService0:0 com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
+12349  1424  0.0  0.6 icesecurity.tcm com.samsung.android.sm.devicesecurity.tcm
+12594  1424  0.0  1.2 id.gms.unstable com.google.android.gms.unstable
+13605  1424  0.1  0.7 id.app.contacts com.samsung.android.app.contacts
+13697     2  0.0  0.0 kworker/7:0H-kb [kworker/7:0H-kblockd]
+13854     2  0.0  0.0 kworker/7:2     [kworker/7:2]
+13864     2  0.0  0.0 dio/dm-55       [dio/dm-55]
+17298     2  0.0  0.0 kworker/5:0H    [kworker/5:0H]
+17714     2  0.0  0.0 kworker/1:0H    [kworker/1:0H]
+17894  1424  0.0  0.8 pp.clockpackage com.sec.android.app.clockpackage
+18974  1424  0.0  0.8 id.app.routines com.samsung.android.app.routines
+19023  1424  0.0  0.6 viders.calendar com.android.providers.calendar
+19643  1424  0.0  0.6 temui.navillera com.samsung.systemui.navillera
+19667  1424  0.0  0.7 outineUIProcess com.samsung.android.app.routines:RoutineUIProcess
+20068     2  0.9  0.0 kworker/u16:2-k [kworker/u16:2-kgsl-lockless-work]
+20070     2  0.8  0.0 kworker/u16:6-q [kworker/u16:6-qc_ufs_qos_swq]
+20076     2  0.7  0.0 kworker/u16:14+ [kworker/u16:14+kgsl-workqueue]
+21378     2  0.0  0.0 kworker/6:1H    [kworker/6:1H]
+22096     2  0.0  0.0 kworker/1:2H-kb [kworker/1:2H-kblockd]
+22097     2  0.0  0.0 kworker/2:2H    [kworker/2:2H]
+22750     2  0.6  0.0 kworker/u17:2-k [kworker/u17:2-kgsl-events]
+22783  1424  0.0  0.6 rs.media.module com.google.android.providers.media.module
+22818  1424  1.1  1.7 gle.android.gms com.google.android.gms
+22973     2  0.0  0.0 kworker/0:2H-kb [kworker/0:2H-kblockd]
+23140  1424  0.0  0.6 com.samsung.cmh com.samsung.cmh
+23319  1424  0.0  0.6 d.process.media android.process.media
+23504  1424  0.0  1.0 ding:background com.android.vending:background
+23505  1424  0.1  1.2 android.vending com.android.vending
+24539  1424  4.4  3.1 ndroid.systemui com.android.systemui
+24670  1424  0.1  0.8 .android.forest com.samsung.android.forest
+24681  1424  0.9  2.2 id.app.launcher com.sec.android.app.launcher
+24956  1424  0.0  1.0 roid.oneconnect com.samsung.android.oneconnect
+25204  1424  0.0  0.9 ystemui.notilus com.samsung.systemui.notilus
+25516  1424  0.0  0.5 droid.multistar com.samsung.android.multistar
+25785  1424  2.1  2.0 droid.app.notes com.samsung.android.app.notes
+25808  1424  0.1  1.0 vice.aircommand com.samsung.android.service.aircommand
+25838     2  0.0  0.0 kworker/5:2H-kb [kworker/5:2H-kblockd]
+26107  1424  0.2  0.7 oid.mdecservice com.samsung.android.mdecservice
+26250  1424  0.0  0.7 .soundassistant com.samsung.android.soundassistant
+26812     2  0.0  0.0 kworker/3:1-eve [kworker/3:1-events]
+26924  1424  0.2  0.7 d.process.acore android.process.acore
+27147  1424  0.0  0.8 .email.provider com.samsung.android.email.provider
+27244  1424  0.0  0.7 d.process.acore android.process.acore
+27849     1  8.7  3.3 MainThread      /root/.orca-remote/runtimes/node-8f9c2a55879e9705cb285b6cdd649d95df642c6720f052cb30f300d2677da99f/bin/node --disable-wasm-trap-handler --wasm-max-mem-pages=1024 --max-semi-space-size=8 /root/.orca-remote/orcad-0.1.0+ac9a503f2a48/orcad.js --json --bind 0.0.0.0 --port 6768 --allow-public --web-client-root /root/.orca-web
+27962 27849  0.5  0.4 orca-agents     /root/.orca-remote/runtimes/node-8f9c2a55879e9705cb285b6cdd649d95df642c6720f052cb30f300d2677da99f/bin/node --disable-wasm-trap-handler --wasm-max-mem-pages=1024 --max-semi-space-size=8 --max-semi-space-size=4 /root/.orca-remote/orcad-0.1.0+ac9a503f2a48/daemon-entry.js --socket /root/.orca/daemon/daemon-v67.sock --token /root/.orca/daemon/daemon-v67.token --pid-record /root/.orca/daemon/daemon-v67.pid --launch-nonce 0f95927b-c277-49b5-9aac-0f396393d8f0 --entry-path /root/.orca-remote/orcad-0.1.0+ac9a503f2a48/daemon-entry.js --app-version 0.0.0-orcad --spawner-exec-path /root/.orca-remote/runtimes/node-8f9c2a55879e9705cb285b6cdd649d95df642c6720f052cb30f300d2677da99f/bin/node --spawn-admission enforce --log-file /root/.orca/logs/daemon.log
+28069  1424  0.3  1.0 m.widget:editor org.kustom.widget:editor
+28401  1424  0.0  1.0 ndroid.settings com.android.settings
+28444  1424  0.1  1.0 soft.appmanager com.microsoft.appmanager
+28537     2  0.2  0.0 kworker/0:1-eve [kworker/0:1-events]
+28568  1424  0.8  1.4 gle.android.gms com.google.android.gms
+29008  1424  0.0  0.7 ssioncontroller com.samsung.android.permissioncontroller
+29110  1424  0.2  1.5 droid.app.spage com.samsung.android.app.spage
+29144     2  0.0  0.0 kworker/0:0H-kv [kworker/0:0H-kverityd]
+29222  1424  0.0  0.6 d.process.media android.process.media
+29263     2  0.0  0.0 kworker/4:1H-kb [kworker/4:1H-kblockd]
+29283  1424  0.0  0.6 icesecurity.tcm com.samsung.android.sm.devicesecurity.tcm
+29329  1424  0.1  0.7 ng.android.scpm com.samsung.android.scpm
+29366  1424  0.2  0.8 d.mobileservice com.samsung.android.mobileservice
+29442     2  0.6  0.0 kworker/u17:0-h [kworker/u17:0-hal_register_write_wq]
+30076  1424  0.2  0.9 main            com.samsung.android.scloud
+30277  9009  0.3  0.0 sshd            sshd: root
+30799  1424  0.0  0.6 ice:translation com.samsung.android.intellivoiceservice:translation
+31073     2  0.9  0.0 kworker/u16:5-k [kworker/u16:5-kgsl_devfreq_wq]
+31256  1424  0.5  0.9 uggestions:core com.samsung.android.smartsuggestions:core
+31386  1424  0.0  0.8 ubex.clash.meta com.github.metacubex.clash.meta
+31431  1424  1.5  1.1 meta:background com.github.metacubex.clash.meta:background
+31601  1424  0.0  0.6 sdk.handwriting com.samsung.android.sdk.handwriting
+31760  1424  0.0  0.8 g.android.sm_cn com.samsung.android.sm_cn
+31844  1424  0.0  0.8 ndroid.calendar com.samsung.android.calendar
+31895     2  0.0  0.0 kworker/4:3-eve [kworker/4:3-events]
+31897     2  0.0  0.0 kworker/4:4-mm_ [kworker/4:4-mm_percpu_wq]
+32163  1424  0.0  0.6 ocess.gservices com.google.process.gservices
+32298  1424  0.5  2.1 lsposed.manager org.lsposed.manager

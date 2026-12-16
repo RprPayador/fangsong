@@ -1,0 +1,13 @@
+06b6f1844a65cb43c42224c0f3f59c04231308239980e4b0556a919bc6c0eccb  evidence/2026-12-17-pre-reboot/binder-devices.txt
+25b8dbc7d06733ea812feb7b203178852d59cf4ce51a92e2f1fefaa034c7f9c3  evidence/2026-12-17-pre-reboot/crash.log
+a23975b450b66c47163647753facdc61a8fbaf9d9108dc5e58e89fb0c25c69c5  evidence/2026-12-17-pre-reboot/date.txt
+4b68d9a335f6160f3b307c542ca74858603f44b39640e373f6423c5916a7d732  evidence/2026-12-17-pre-reboot/memory.txt
+ec1297ba8ed3f5559b84b524a8ca0dcb360dcf6a9eee41b0b17f31b671c7d7a6  evidence/2026-12-17-pre-reboot/mountinfo.txt
+9e2186bf366f6bf8f3a9321c54e0fce9ec49301eeabe538ef01e0cc3cc603293  evidence/2026-12-17-pre-reboot/power-battery.txt
+5792e6c8de0ea463fd9a7495f9fc3070826d2f6fb227b1e1915da87164f7d024  evidence/2026-12-17-pre-reboot/power-max77705-charger.txt
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  evidence/2026-12-17-pre-reboot/power-max77705-fuelgauge.txt
+ef28d38e8f78a968077cdade7b5e286287dc7ff879ab96aaa8b1e1a70e2f757a  evidence/2026-12-17-pre-reboot/power-sec-direct-charger.txt
+b7d22f79e1cfccd3ca7f569f18d7e3b45ba2938baf17402052a1a6c8d98ecd36  evidence/2026-12-17-pre-reboot/power-usb.txt
+78fad303226e5ce2f2ee7700fc4ecef9ef7ed605186bb3b4d9f547f65df436a0  evidence/2026-12-17-pre-reboot/processes.txt
+5caaaa20199bcd485e50537e4bbf2ca9372dc8443ba1c2e212a5160eb97d9c9b  evidence/2026-12-17-pre-reboot/storage.txt
+c074e9a2b0276067c4103ecd2c94f692e6c2a1bf1933c5ae5b0d73e5ddc52cec  evidence/2026-12-17-pre-reboot/system-tail.log

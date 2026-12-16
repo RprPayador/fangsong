@@ -1,0 +1,16 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=FangSong, O=Ruism
+Signer #1 certificate SHA-256 digest: e055b368fbabdc0ccf3390fcc2f670ad025ea0f43b06b88d64417b69a6d9fe70
+Signer #1 certificate SHA-1 digest: 30cc599b86aca972f15c0213b6f63ae991e99ec0
+Signer #1 certificate MD5 digest: 4d46427a4f0a5771e38065b60fb8c93b
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 2048
+Signer #1 public key SHA-256 digest: fd720cb4ebb57fe07c03e7a43a4370ba70ac061b4d88eb7b7e3d6c83e29a725c
+Signer #1 public key SHA-1 digest: 1f0acf60b2c5889de685620ec20ae1cf823b7e42
+Signer #1 public key MD5 digest: af7da3a07503469d39514cd5ab917325

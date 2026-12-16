@@ -1,0 +1,13 @@
+evidence/2026-12-17-pre-reboot/binder-devices.txt: OK
+evidence/2026-12-17-pre-reboot/crash.log: OK
+evidence/2026-12-17-pre-reboot/date.txt: OK
+evidence/2026-12-17-pre-reboot/memory.txt: OK
+evidence/2026-12-17-pre-reboot/mountinfo.txt: OK
+evidence/2026-12-17-pre-reboot/power-battery.txt: OK
+evidence/2026-12-17-pre-reboot/power-max77705-charger.txt: OK
+evidence/2026-12-17-pre-reboot/power-max77705-fuelgauge.txt: OK
+evidence/2026-12-17-pre-reboot/power-sec-direct-charger.txt: OK
+evidence/2026-12-17-pre-reboot/power-usb.txt: OK
+evidence/2026-12-17-pre-reboot/processes.txt: OK
+evidence/2026-12-17-pre-reboot/storage.txt: OK
+evidence/2026-12-17-pre-reboot/system-tail.log: OK

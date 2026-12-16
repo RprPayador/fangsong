@@ -1,0 +1,82 @@
+date: 2026-12-16T17:30:04+00:00
+=== git status --porcelain=v2 -b
+# branch.oid 96b19fdb2ed1deffe459e22b5fa327f63579ea3c
+# branch.head master
+# branch.upstream origin/master
+# branch.ab +0 -0
+? evidence/
+
+=== git status -sb
+## master...origin/master
+?? evidence/
+
+=== git log --oneline --decorate --graph --all -50
+* 96b19fd (HEAD -> master, origin/master, RprPayador/fangsong-native-preview) v57: 修复字形数据两种结构([radius,points] vs [points])混用导致的 JSONException，转换恢复
+* d0fdb46 v56: 笔画数校验改为尺度无关的重打分（字体骨架分段数≠手写笔数），修复周围等被误拒
+* 37b77eb v55: 字形换成朱雀仿宋(真仿宋)；识别加笔画数一致性校验，防止等周围→艾周围这类误认
+* 22fd554 v54: 笔画点列低通平滑+加密采样，消除宽笔下的小毛刺
+* a025009 v53: 字形数据改为手写中线(medians)，一笔=一条连贯笔迹，按字格加密采样
+* bb5ec5d v52: 字形换成 LXGW WenKai（霞鹜文楷）— 适合圆润画笔的楷体字形；OFL 许可
+* cc02f4f v51: 仿宋字形加笔势（Chaikin 流畅曲线/起收笔压力/微斜与细微摆动）
+* 18869ae v50: 使用 FandolFang 固定仿宋字形
+* 2bf8a4d v49: 修复仿宋断墨与自动误触发
+* e3020d3 v48: 支持混排中文分段转换与状态广播
+* 5513f9f chore: ignore .worktrees/
+* 8e9f0a4 v44: 扩充手写样本并加固标记、公式和开关
+* 63950e8 实现停笔自动仿宋化、标记过滤与公式识别渲染
+* dabf7ea 仿宋手写 LSPosed 模块：初版（三星笔记手写替换/识别/仿宋字形原型）
+
+=== git diff
+
+=== git diff --cached
+
+=== git show-ref
+96b19fdb2ed1deffe459e22b5fa327f63579ea3c refs/heads/RprPayador/fangsong-native-preview
+96b19fdb2ed1deffe459e22b5fa327f63579ea3c refs/heads/master
+96b19fdb2ed1deffe459e22b5fa327f63579ea3c refs/remotes/origin/master
+
+=== git stash list
+
+=== git worktree list --porcelain
+worktree /root/work/fangsong
+HEAD 96b19fdb2ed1deffe459e22b5fa327f63579ea3c
+branch refs/heads/master
+
+worktree /root/orca/workspaces/fangsong/fangsong-native-preview
+HEAD 96b19fdb2ed1deffe459e22b5fa327f63579ea3c
+branch refs/heads/RprPayador/fangsong-native-preview
+
+
+=== git reflog -50
+96b19fd HEAD@{0}: commit: v57: 修复字形数据两种结构([radius,points] vs [points])混用导致的 JSONException，转换恢复
+d0fdb46 HEAD@{1}: commit: v56: 笔画数校验改为尺度无关的重打分（字体骨架分段数≠手写笔数），修复周围等被误拒
+37b77eb HEAD@{2}: commit: v55: 字形换成朱雀仿宋(真仿宋)；识别加笔画数一致性校验，防止等周围→艾周围这类误认
+22fd554 HEAD@{3}: commit: v54: 笔画点列低通平滑+加密采样，消除宽笔下的小毛刺
+a025009 HEAD@{4}: commit: v53: 字形数据改为手写中线(medians)，一笔=一条连贯笔迹，按字格加密采样
+bb5ec5d HEAD@{5}: commit: v52: 字形换成 LXGW WenKai（霞鹜文楷）— 适合圆润画笔的楷体字形；OFL 许可
+cc02f4f HEAD@{6}: commit: v51: 仿宋字形加笔势（Chaikin 流畅曲线/起收笔压力/微斜与细微摆动）
+18869ae HEAD@{7}: merge ruisui/fangsong-pretty: Fast-forward
+2bf8a4d HEAD@{8}: merge ruisui/fangsong-fix-ink: Fast-forward
+e3020d3 HEAD@{9}: merge ruisui/fangsong-mixed-formula: Fast-forward
+5513f9f HEAD@{10}: commit: chore: ignore .worktrees/
+8e9f0a4 HEAD@{11}: merge ruisui/fangsong-samples: Fast-forward
+63950e8 HEAD@{12}: merge ruisui-bot/fangsong-dev: Fast-forward
+dabf7ea HEAD@{13}: commit (initial): 仿宋手写 LSPosed 模块：初版（三星笔记手写替换/识别/仿宋字形原型）
+
+=== git fsck
+dangling commit 5b6574f18588e450222103511a30ffbd49edd59e
+
+=== tracked file sha256
+100644 b7c1ad86150e9d2df10833bde45405d0012086a7 0	.gitignore
+100644 99004309ae95b22fc50f7e4fbee2fe51dfa2ca5d 0	AndroidManifest.xml
+100644 e28b71e399468787319c6c23e4f25e92879d938d 0	README.md
+100644 bc1310697f54ab67cd5592dd6836059b4812f2f6 0	THIRD_PARTY.md
+100644 e0ed5f90d48ef8de74e3b9149a68fd576a72225f 0	assets/glyphs.txt
+100644 043286f2848b6eb57174534eaacd53a0f7dd3ea9 0	assets/xposed_init
+100755 095c20fdd0ea301355629aa52749a5de57ed1e50 0	build.sh
+100644 bb1634cb03ee7202d5c66bf2754705493bd73e1e 0	licenses/LXGWWenKai-OFL.txt
+100644 03a8df4a61013364f96994fddf4c0570e693ceb6 0	src/com/ruisui/fangsong/ControlActivity.java
+100644 a6680d8ea921f48924085a109ebff7b1964b1019 0	src/com/ruisui/fangsong/FangSongModule.java
+100644 37dc16cd974bb7ac0d6ddb08442873ac19fab41b 0	tools/characters.txt
+100644 ec4c56f4cb4f30296dd378171f50168e8be0111f 0	tools/extract_fangsong.py
+100644 ddcbe3bc6454b3d2ef22e537f844ef8744e91e1e 0	tools/extract_glyphs.py

@@ -1,0 +1,627 @@
+package com.ruisui.fangsong.core;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+
+/** Host-JVM tests for the pure core (no Android framework required). */
+public final class CoreTests {
+    private static int passed = 0;
+    private static int failed = 0;
+
+    public static void main(String[] args) {
+        testGestureCoordinates();
+        testSpatialGroupsAndCells();
+        testGlyphRendering();
+        testReplacementLifecycle();
+        testConverterSuccess();
+        testConverterFallbacks();
+        testMarkerAndSafeCall();
+        testControlProtocol();
+        if (failed > 0) {
+            System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
+            System.exit(1);
+        }
+        System.out.println("OK: " + passed + " assertions passed");
+    }
+
+    private static void check(boolean cond, String msg) {
+        if (cond) passed++;
+        else {
+            failed++;
+            System.out.println("FAIL: " + msg);
+        }
+    }
+
+    private static void checkEq(Object actual, Object expected, String msg) {
+        boolean ok = actual == null ? expected == null : actual.equals(expected);
+        check(ok, msg + " (expected=" + expected + ", actual=" + actual + ")");
+    }
+
+    private static void expectIae(Runnable r, String msg) {
+        try {
+            r.run();
+            check(false, msg + " (no exception)");
+        } catch (IllegalArgumentException e) {
+            passed++;
+        } catch (Throwable t) {
+            check(false, msg + " (wrong exception " + t + ")");
+        }
+    }
+
+    // ---------- fake strokes/page for lifecycle and converter tests ----------
+
+    static final class Stroke {
+        final String id;
+        final List<Geom.Point> pts;
+        final int color;
+
+        Stroke(String id, List<Geom.Point> pts, int color) {
+            this.id = id;
+            this.pts = pts;
+            this.color = color;
+        }
+    }
+
+    static final class FakePage implements Replacement.PageOps<Stroke> {
+        final List<Stroke> objects = new ArrayList<Stroke>();
+        final List<String> ops = new ArrayList<String>();
+        final HashSet<Stroke> failRemove = new HashSet<Stroke>();
+        int failAppendCall = -1;
+        int appendCalls = 0;
+
+        FakePage(Stroke... initial) {
+            objects.addAll(Arrays.asList(initial));
+        }
+
+        @Override public boolean append(Stroke o) {
+            int call = appendCalls++;
+            ops.add("append:" + o.id);
+            if (call == failAppendCall) return false;
+            objects.add(o);
+            return true;
+        }
+
+        @Override public boolean remove(Stroke o) {
+            ops.add("remove:" + o.id);
+            if (failRemove.contains(o)) return false;
+            for (int i = 0; i < objects.size(); i++) {
+                if (objects.get(i) == o) {
+                    objects.remove(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        boolean sameElements(List<Stroke> expected) {
+            if (objects.size() != expected.size()) return false;
+            ArrayList<Stroke> copy = new ArrayList<Stroke>(objects);
+            for (Stroke e : expected) {
+                int idx = -1;
+                for (int i = 0; i < copy.size(); i++) if (copy.get(i) == e) { idx = i; break; }
+                if (idx < 0) return false;
+                copy.remove(idx);
+            }
+            return copy.isEmpty();
+        }
+    }
+
+    static final class ObserverLog implements Replacement.Observer<Stroke> {
+        final List<String> events = new ArrayList<String>();
+        boolean throwBefore = false;
+        boolean throwCommit = false;
+
+        @Override public void beforeRemove(List<Stroke> originals, List<Stroke> additions) throws Exception {
+            events.add("before:" + originals.size() + "->" + additions.size());
+            if (throwBefore) throw new Exception("before boom");
+        }
+        @Override public void onCommitted(List<Stroke> originals, List<Stroke> additions) {
+            events.add("committed");
+            if (throwCommit) throw new RuntimeException("commit boom");
+        }
+        @Override public void onRolledBack(List<Stroke> originals, List<Stroke> additions, boolean complete) {
+            events.add("rolledBack:" + complete);
+        }
+    }
+
+    static Stroke line(String id, float x1, float y1, float x2, float y2, int color) {
+        return new Stroke(id, Arrays.asList(new Geom.Point(x1, y1), new Geom.Point(x2, y2)), color);
+    }
+
+    // ---------- tests ----------
+
+    private static void testGestureCoordinates() {
+        List<Geom.Point> p = Geom.parseGesturePath("150,1000;230,1000;300,1000");
+        checkEq(p.size(), 3, "path point count");
+        checkEq(p.get(1).x, 230f, "path x");
+        checkEq(p.get(1).y, 1000f, "path y");
+        List<Geom.Point> neg = Geom.parseGesturePath(" -10.5 , 20.25 ; 0,0 ");
+        checkEq(neg.get(0).x, -10.5f, "negative x");
+        checkEq(neg.get(0).y, 20.25f, "decimal y");
+
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath(null); } }, "null path");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("  "); } }, "blank path");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("1,2"); } }, "single point");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("1,2;"); } }, "trailing separator");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("1,2;;3,4"); } }, "empty point");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("1,2,3;4,5,6"); } }, "three coords");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("NaN,1;2,3"); } }, "NaN");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("Infinity,1;2,3"); } }, "Infinity");
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath("1000001,0;0,0"); } }, "coord range");
+        final StringBuilder huge = new StringBuilder();
+        for (int i = 0; i <= Geom.MAX_PATH_POINTS; i++) {
+            if (i > 0) huge.append(';');
+            huge.append(i).append(",0");
+        }
+        expectIae(new Runnable() { public void run() { Geom.parseGesturePath(huge.toString()); } }, "too many path points");
+
+        check(!Geom.isValidStroke(null), "null not stroke");
+        check(!Geom.isValidStroke(Arrays.asList(new Geom.Point(1, 1))), "single point not stroke");
+        check(!Geom.isValidStroke(Arrays.asList(new Geom.Point(1, 1), new Geom.Point(Float.NaN, 2))), "NaN point rejected");
+        check(Geom.isValidStroke(p), "valid stroke accepted");
+
+        Geom.Box b = Geom.bbox(Arrays.asList(new Geom.Point(-5, 10), new Geom.Point(65, 10)));
+        checkEq(b.width(), 70f, "bbox width");
+        checkEq(b.height(), 0f, "zero-height bbox");
+        checkEq(b.centerX(), 30f, "bbox center x");
+        expectIae(new Runnable() {
+            public void run() { Geom.bbox(Arrays.asList(new Geom.Point(0, 0), new Geom.Point(Float.NaN, 1))); }
+        }, "bbox invalid points");
+    }
+
+    private static void testSpatialGroupsAndCells() {
+        List<Geom.Box> boxes = Arrays.asList(
+                new Geom.Box(100, 100, 200, 140),
+                new Geom.Box(210, 110, 280, 150),
+                new Geom.Box(100, 300, 200, 340));
+        List<List<Geom.Box>> groups = Geom.splitSpatialGroups(boxes, new Geom.BoxOf<Geom.Box>() {
+            public Geom.Box boxOf(Geom.Box item) { return item; }
+        });
+        checkEq(groups.size(), 2, "split two spatial lines");
+        checkEq(groups.get(0).size(), 2, "first line stroke count");
+        checkEq(groups.get(1).size(), 1, "second line stroke count");
+
+        List<Geom.Box> horizontalSameLine = Arrays.asList(
+                new Geom.Box(0, 100, 80, 100),
+                new Geom.Box(10, 90, 90, 130),
+                new Geom.Box(20, 110, 100, 110));
+        List<List<Geom.Box>> grouped = Geom.splitSpatialGroups(horizontalSameLine, new Geom.BoxOf<Geom.Box>() {
+            public Geom.Box boxOf(Geom.Box item) { return item; }
+        });
+        checkEq(grouped.size(), 1, "zero-height strokes stay in same line");
+        List<Geom.Box> invalidBoxes = Arrays.asList(new Geom.Box(Float.NaN, 0, 10, 10), new Geom.Box(1, 1, 50, 50));
+        List<List<Geom.Box>> filtered = Geom.splitSpatialGroups(invalidBoxes, new Geom.BoxOf<Geom.Box>() {
+            public Geom.Box boxOf(Geom.Box item) { return item; }
+        });
+        checkEq(filtered.size(), 1, "invalid box skipped in grouping");
+        checkEq(filtered.get(0).size(), 1, "valid box remains");
+
+        Geom.Box[] charBoxes = new Geom.Box[]{
+                new Geom.Box(100, 500, 200, 600),
+                new Geom.Box(300, 520, 380, 610)};
+        Geom.Box[] cells = Geom.layoutMappedCells("工工", charBoxes);
+        check(cells != null && cells.length == 2, "layout produced cells");
+        if (cells != null) {
+            checkEq(cells[0].bottom, 610f, "shared baseline cell 0");
+            checkEq(cells[1].bottom, 610f, "shared baseline cell 1");
+            checkEq(cells[0].centerX(), 150f, "cell 0 center x");
+            checkEq(cells[1].centerX(), 340f, "cell 1 center x");
+            check(cells[0].width() >= Geom.MIN_CELL, "cell min width");
+            check(Geom.validBox(cells[0]) && Geom.validBox(cells[1]), "cells valid");
+        }
+        check(Geom.layoutMappedCells("工工", new Geom.Box[]{new Geom.Box(0, 0, 10, 10)}) == null,
+                "layout length mismatch rejected");
+        check(Geom.layoutMappedCells("工", new Geom.Box[]{new Geom.Box(5, 5, 5, 5)}) == null,
+                "degenerate char box rejected");
+        check(Geom.layoutMappedCells("  ", new Geom.Box[]{null, null}) == null,
+                "whitespace-only text rejected");
+        Geom.Box[] withSpace = Geom.layoutMappedCells("工 工",
+                new Geom.Box[]{new Geom.Box(100, 500, 200, 600), null, new Geom.Box(300, 520, 380, 610)});
+        check(withSpace != null && withSpace[1] == null && withSpace[0] != null && withSpace[2] != null,
+                "whitespace cell stays null");
+    }
+
+    private static void testGlyphRendering() {
+        List<Geom.Point> glyph = Arrays.asList(
+                new Geom.Point(0, 0), new Geom.Point(500, 0), new Geom.Point(1000, 500),
+                new Geom.Point(500, 1000), new Geom.Point(0, 1000));
+        List<List<Geom.Point>> strokes = new ArrayList<List<Geom.Point>>();
+        strokes.add(glyph);
+        Geom.Box cell = new Geom.Box(100, 200, 300, 400);
+        List<StrokeSpec> specs = GlyphRenderer.render(strokes, cell, 0xFF123456);
+        checkEq(specs.size(), 1, "one glyph stroke rendered");
+        if (!specs.isEmpty()) {
+            StrokeSpec s = specs.get(0);
+            checkEq(s.penName, "com.samsung.android.sdk.pen.pen.preload.InkPen2", "fixed InkPen2 pen");
+            checkEq(s.color, 0xFF123456, "glyph color preserved");
+            checkEq(s.penSize, GlyphRenderer.glyphPenSize(cell), "glyph pen size");
+            check(s.xs.length >= 2 && s.xs.length == s.ys.length, "glyph point count");
+            boolean inCell = true, finite = true;
+            for (int i = 0; i < s.xs.length; i++) {
+                if (!Geom.finite(s.xs[i]) || !Geom.finite(s.ys[i])) finite = false;
+                if (s.xs[i] < cell.left - 0.01f || s.xs[i] > cell.right + 0.01f
+                        || s.ys[i] < cell.top - 0.01f || s.ys[i] > cell.bottom + 0.01f) inCell = false;
+                if (i > 0 && s.timestamps[i] <= s.timestamps[i - 1]) finite = false;
+                if (s.pressures[i] < 0.7f || s.pressures[i] > 1.0f) finite = false;
+            }
+            check(finite, "glyph coordinates/pressure/time finite and ordered");
+            check(inCell, "glyph coordinates inside cell");
+        }
+        checkEq(GlyphRenderer.render(strokes, new Geom.Box(0, 0, 0, 0), 0).size(), 0, "zero cell rejected");
+        List<List<Geom.Point>> bad = new ArrayList<List<Geom.Point>>();
+        bad.add(Arrays.asList(new Geom.Point(0, 0), new Geom.Point(Float.NaN, 2)));
+        checkEq(GlyphRenderer.render(bad, cell, 0).size(), 0, "NaN glyph rejected");
+        List<List<Geom.Point>> mixed = new ArrayList<List<Geom.Point>>();
+        mixed.add(Arrays.asList(new Geom.Point(0, 0), new Geom.Point(100, 100)));
+        mixed.add(Arrays.asList(new Geom.Point(0, 0), new Geom.Point(Float.POSITIVE_INFINITY, 1)));
+        checkEq(GlyphRenderer.render(mixed, cell, 0).size(), 0, "malformed stroke rejects whole glyph");
+        checkEq(GlyphRenderer.glyphPenSize(new Geom.Box(0, 0, 1000, 1000)), 7.5f, "pen size capped");
+        checkEq(GlyphRenderer.glyphPenSize(new Geom.Box(0, 0, 10, 10)), 1.1f, "pen size floor");
+        final float[] xs = new float[]{0, 10};
+        StrokeSpec spec = new StrokeSpec("pen", 1, 2f, xs, new float[]{0, 10},
+                new float[]{0.5f, 0.5f}, new int[]{0, 1});
+        xs[0] = 999f;
+        checkEq(spec.xs[0], 0f, "stroke spec defensively copies arrays");
+        expectIae(new Runnable() {
+            public void run() {
+                new StrokeSpec("pen", 1, 2f, new float[]{0, Float.NaN}, new float[]{0, 1},
+                        new float[]{0.5f, 0.5f}, new int[]{0, 1});
+            }
+        }, "StrokeSpec rejects NaN");
+    }
+
+    private static void testReplacementLifecycle() {
+        Stroke o1 = line("o1", 100, 100, 200, 100, 3);
+        Stroke o2 = line("o2", 150, 100, 150, 200, 3);
+        Stroke n1 = line("n1", 110, 110, 190, 110, 3);
+        Stroke n2 = line("n2", 150, 110, 150, 190, 3);
+        Stroke n3 = line("n3", 120, 120, 180, 120, 3);
+
+        FakePage page = new FakePage(o1, o2);
+        ObserverLog log = new ObserverLog();
+        Replacement.Result<Stroke> r = Replacement.replace(
+                Arrays.asList(o1, o2), Arrays.asList(n1, n2, n3), page, log);
+        check(r.ok, "replace success");
+        check(r.rollbackComplete, "replace success rollbackComplete");
+        checkEq(r.removed.size(), 2, "removed count");
+        checkEq(r.added.size(), 3, "added count");
+        checkEq(page.objects.size(), 3, "page final size");
+        check(page.sameElements(Arrays.asList(n1, n2, n3)), "page contains only generated strokes");
+        checkEq(page.ops.toString(), "[append:n1, append:n2, append:n3, remove:o1, remove:o2]",
+                "append-first remove-later order");
+        checkEq(log.events.toString(), "[before:2->3, committed]", "observer lifecycle events");
+        check(o1.pts.get(0).x == 100f && o2.pts.get(0).x == 150f, "originals not mutated");
+        Replacement.Result<Stroke> undo = Replacement.replace(
+                page.objects, Arrays.asList(o1, o2), page, null);
+        check(undo.ok && page.sameElements(Arrays.asList(o1, o2)), "undo-style transaction restores originals");
+
+        FakePage appendFailPage = new FakePage(o1, o2);
+        appendFailPage.failAppendCall = 1;
+        ObserverLog appendLog = new ObserverLog();
+        Replacement.Result<Stroke> af = Replacement.replace(
+                Arrays.asList(o1, o2), Arrays.asList(n1, n2, n3), appendFailPage, appendLog);
+        check(!af.ok, "append failure reported");
+        check(af.rollbackComplete, "append failure rolled back cleanly");
+        check(appendFailPage.sameElements(Arrays.asList(o1, o2)), "append failure keeps originals");
+        checkEq(appendFailPage.ops.toString(),
+                "[append:n1, append:n2, remove:n1]", "append failure cleanup removes appended only");
+        checkEq(appendLog.events.toString(), "[before:2->3, rolledBack:true]", "append rollback observer");
+
+        FakePage removeFailPage = new FakePage(o1, o2);
+        removeFailPage.failRemove.add(o2);
+        ObserverLog removeLog = new ObserverLog();
+        Replacement.Result<Stroke> rf = Replacement.replace(
+                Arrays.asList(o1, o2), Arrays.asList(n1, n2), removeFailPage, removeLog);
+        check(!rf.ok, "remove failure reported");
+        check(rf.rollbackComplete, "remove failure rolled back cleanly");
+        check(removeFailPage.sameElements(Arrays.asList(o1, o2)), "remove failure restores original ink");
+        checkEq(removeLog.events.toString(), "[before:2->2, rolledBack:true]", "remove rollback observer");
+
+        FakePage cleanupFailPage = new FakePage(o1, o2);
+        cleanupFailPage.failRemove.add(o1);
+        cleanupFailPage.failRemove.add(n2);
+        Replacement.Result<Stroke> cf = Replacement.replace(
+                Arrays.asList(o1, o2), Arrays.asList(n1, n2), cleanupFailPage, null);
+        check(!cf.ok, "cleanup failure reported");
+        check(!cf.rollbackComplete, "incomplete rollback flagged");
+        checkEq(cleanupFailPage.ops.toString(),
+                "[append:n1, append:n2, remove:o1, remove:n2, remove:n1]",
+                "incomplete rollback ops recorded");
+
+        FakePage observerPage = new FakePage(o1, o2);
+        ObserverLog beforeThrows = new ObserverLog();
+        beforeThrows.throwBefore = true;
+        Replacement.Result<Stroke> br = Replacement.replace(
+                Arrays.asList(o1, o2), Arrays.asList(n1), observerPage, beforeThrows);
+        check(!br.ok && observerPage.sameElements(Arrays.asList(o1, o2)), "beforeRemove exception aborts safely");
+        checkEq(observerPage.ops.size(), 0, "no page ops when beforeRemove throws");
+
+        FakePage commitPage = new FakePage(o1, o2);
+        ObserverLog commitThrows = new ObserverLog();
+        commitThrows.throwCommit = true;
+        Replacement.Result<Stroke> cr = Replacement.replace(
+                Arrays.asList(o1, o2), Arrays.asList(n1), commitPage, commitThrows);
+        check(cr.ok && commitPage.sameElements(Arrays.asList(n1)), "committed observer exception does not re-mutate page");
+
+        Replacement.Result<Stroke> invalid = Replacement.replace(
+                new ArrayList<Stroke>(), Arrays.asList(n1), page, null);
+        check(!invalid.ok, "empty originals rejected");
+    }
+
+    // ---------- Converter fixture ----------
+
+    static final class Fixture {
+        final List<Stroke> strokes;
+        final FakePage page;
+        final List<String> calls = new ArrayList<String>();
+        final List<Integer> colorsSeen = new ArrayList<Integer>();
+        String recText = "工";
+        int[] recStart = new int[]{0};
+        int[] recEnd = new int[]{2};
+        boolean recThrow = false;
+        boolean renderThrowOnSecond = false;
+        boolean createNull = false;
+        boolean hasGlyph = true;
+        int renderCount = 0;
+        Converter.Outcome outcome;
+
+        Fixture(List<Stroke> strokes, int... startsEnds) {
+            this.strokes = new ArrayList<Stroke>(strokes);
+            this.page = new FakePage(strokes.toArray(new Stroke[0]));
+            if (startsEnds != null && startsEnds.length > 0) {
+                int n = startsEnds.length / 2;
+                this.recStart = new int[n];
+                this.recEnd = new int[n];
+                for (int i = 0; i < n; i++) {
+                    this.recStart[i] = startsEnds[i * 2];
+                    this.recEnd[i] = startsEnds[i * 2 + 1];
+                }
+            }
+        }
+
+        Converter.Outcome run() {
+            Converter.StrokeAdapter<Stroke> adapter = new Converter.StrokeAdapter<Stroke>() {
+                @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                @Override public int color(Stroke s) { return s.color; }
+            };
+            Converter.Recognizer<Stroke> rec = new Converter.Recognizer<Stroke>() {
+                @Override public Converter.Recognition recognize(List<Stroke> candidates) throws Exception {
+                    calls.add("recognize:" + candidates.size());
+                    if (recThrow) throw new IllegalStateException("recognizer failed");
+                    // Verify marker/valid filtering before recognition.
+                    Converter.Recognition r = new Converter.Recognition();
+                    r.text = recText;
+                    r.candidates = new String[]{recText};
+                    r.start = recStart.clone();
+                    r.end = recEnd.clone();
+                    return r;
+                }
+            };
+            Converter.GlyphFactory<Stroke> glyph = new Converter.GlyphFactory<Stroke>() {
+                @Override public boolean hasGlyph(char ch) {
+                    calls.add("hasGlyph:" + ch);
+                    return hasGlyph;
+                }
+                @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) throws Exception {
+                    renderCount++;
+                    calls.add("render:" + ch + ":" + color + ":" + Math.round(cell.width()));
+                    if (renderThrowOnSecond && renderCount == 2) throw new IllegalStateException("render failed");
+                    colorsSeen.add(color);
+                    ArrayList<StrokeSpec> list = new ArrayList<StrokeSpec>();
+                    list.add(new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, 2f,
+                            new float[]{cell.centerX() - 5f, cell.centerX() + 5f},
+                            new float[]{cell.centerY(), cell.centerY()},
+                            new float[]{0.9f, 0.9f}, new int[]{0, 8}));
+                    list.add(new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, 2f,
+                            new float[]{cell.centerX(), cell.centerX()},
+                            new float[]{cell.top + 2f, cell.bottom - 2f},
+                            new float[]{0.9f, 0.9f}, new int[]{0, 8}));
+                    return list;
+                }
+                @Override public Stroke create(StrokeSpec spec) {
+                    calls.add("create");
+                    if (createNull) return null;
+                    List<Geom.Point> pts = new ArrayList<Geom.Point>();
+                    for (int i = 0; i < spec.xs.length; i++) pts.add(new Geom.Point(spec.xs[i], spec.ys[i]));
+                    return new Stroke("g" + calls.size(), pts, spec.color);
+                }
+            };
+            List<String> observerEvents = new ArrayList<String>();
+            Replacement.Observer<Stroke> obs = new Replacement.Observer<Stroke>() {
+                @Override public void beforeRemove(List<Stroke> originals, List<Stroke> additions) {
+                    observerEvents.add("before:" + originals.size() + "->" + additions.size());
+                }
+                @Override public void onCommitted(List<Stroke> originals, List<Stroke> additions) {
+                    observerEvents.add("committed");
+                }
+                @Override public void onRolledBack(List<Stroke> originals, List<Stroke> additions, boolean complete) {
+                    observerEvents.add("rolledBack:" + complete);
+                }
+            };
+            Converter<Stroke> converter = new Converter<Stroke>(rec, glyph, page, adapter, obs);
+            outcome = converter.convertLine(strokes);
+            calls.add("pageOps:" + page.ops.size());
+            return outcome;
+        }
+    }
+
+    private static List<Stroke> gongStrokes() {
+        return Arrays.asList(
+                line("s1", 100, 100, 200, 100, 0xFF112233),
+                line("s2", 150, 100, 150, 200, 0xFF112233),
+                line("s3", 100, 200, 200, 200, 0xFF112233));
+    }
+
+    private static void testConverterSuccess() {
+        List<Stroke> orig = gongStrokes();
+        Fixture f = new Fixture(orig, 0, 2);
+        f.recText = "工";
+        Converter.Outcome out = f.run();
+        check(out.converted, "converter success");
+        checkEq(out.text, "工", "converter text");
+        checkEq(out.removed, 3, "converter removed");
+        checkEq(out.added, 2, "converter added");
+        checkEq(f.page.objects.size(), 2, "converter page final size");
+        checkEq(f.calls.get(0), "recognize:3", "recognizer receives 3 candidate strokes");
+        checkEq(f.colorsSeen.size(), 1, "glyph rendered once per char");
+        checkEq(f.colorsSeen.get(0), 0xFF112233, "glyph uses original color");
+        checkEq(f.page.ops.toString(), "[append:g4, append:g5, remove:s1, remove:s2, remove:s3]",
+                "converter append-first order");
+
+        List<Stroke> two = Arrays.asList(
+                line("a1", 50, 50, 120, 50, 0xFF00FF00),
+                line("a2", 80, 50, 80, 120, 0xFF00FF00),
+                line("b1", 300, 60, 370, 60, 0xFF00FF00),
+                line("b2", 330, 60, 330, 130, 0xFF00FF00));
+        Fixture f2 = new Fixture(two, 0, 1, 2, 3);
+        f2.recText = "工工";
+        Converter.Outcome out2 = f2.run();
+        check(out2.converted, "two-character conversion success");
+        checkEq(out2.added, 4, "two-character added strokes");
+        checkEq(f2.colorsSeen.size(), 2, "two characters rendered");
+    }
+
+    private static void testConverterFallbacks() {
+        List<Stroke> orig = gongStrokes();
+
+        Fixture recThrow = new Fixture(orig, 0, 2);
+        recThrow.recThrow = true;
+        Converter.Outcome o1 = recThrow.run();
+        check(!o1.converted && o1.failed, "recognizer exception reported");
+        check(!o1.rollbackIncomplete, "recognizer exception no page mutation");
+        check(recThrow.page.sameElements(orig) && recThrow.page.ops.isEmpty(), "recognizer exception keeps page");
+
+        Fixture nonCjk = new Fixture(orig, 0, 2);
+        nonCjk.recText = "ab";
+        Converter.Outcome o2 = nonCjk.run();
+        check(!o2.converted && !o2.failed, "non-CJK skipped");
+        check(nonCjk.page.sameElements(orig) && nonCjk.page.ops.isEmpty(), "non-CJK keeps page");
+
+        Fixture mixed = new Fixture(orig, 0, 1, 2, 2);
+        mixed.recText = "工a";
+        Converter.Outcome o3 = mixed.run();
+        check(!o3.converted, "mixed CJK skipped in minimal version");
+        check(mixed.page.sameElements(orig) && mixed.page.ops.isEmpty(), "mixed line keeps page");
+
+        Fixture missingGlyph = new Fixture(orig, 0, 2);
+        missingGlyph.recText = "工";
+        missingGlyph.hasGlyph = false;
+        Converter.Outcome o4 = missingGlyph.run();
+        check(!o4.converted, "missing glyph skipped");
+        check(missingGlyph.page.sameElements(orig) && missingGlyph.page.ops.isEmpty(), "missing glyph keeps page");
+
+        Fixture noMap = new Fixture(orig, 0, 2);
+        noMap.recStart = null;
+        noMap.recEnd = null;
+        Converter.Outcome o5 = noMap.run();
+        check(!o5.converted, "missing stroke map skipped");
+        check(noMap.page.sameElements(orig) && noMap.page.ops.isEmpty(), "missing map keeps page");
+
+        Fixture badRange = new Fixture(orig, 0, 9);
+        Converter.Outcome o6 = badRange.run();
+        check(!o6.converted, "out-of-range map skipped");
+        check(badRange.page.sameElements(orig) && badRange.page.ops.isEmpty(), "bad range keeps page");
+
+        Fixture overlap = new Fixture(orig, 0, 1, 1, 2);
+        overlap.recText = "工工";
+        Converter.Outcome o7 = overlap.run();
+        check(!o7.converted, "overlapping char ranges skipped");
+        check(overlap.page.sameElements(orig) && overlap.page.ops.isEmpty(), "overlap keeps page");
+
+        Fixture renderThrow = new Fixture(orig, 0, 1, 2, 2);
+        renderThrow.recText = "工工";
+        renderThrow.renderThrowOnSecond = true;
+        Converter.Outcome o8 = renderThrow.run();
+        check(!o8.converted && o8.failed, "glyph render exception reported");
+        check(!o8.rollbackIncomplete, "render exception no page mutation");
+        check(renderThrow.page.sameElements(orig) && renderThrow.page.ops.isEmpty(), "render exception keeps page");
+
+        Fixture createNull = new Fixture(orig, 0, 2);
+        createNull.createNull = true;
+        Converter.Outcome o9 = createNull.run();
+        check(!o9.converted && o9.failed, "null created stroke reported");
+        check(createNull.page.sameElements(orig) && createNull.page.ops.isEmpty(), "null stroke keeps page");
+
+        Fixture appendFail = new Fixture(orig, 0, 2);
+        appendFail.page.failAppendCall = 1;
+        Converter.Outcome o10 = appendFail.run();
+        check(!o10.converted && o10.failed, "append failure reported by converter");
+        check(!o10.rollbackIncomplete, "append failure rollback complete");
+        check(appendFail.page.sameElements(orig), "append failure keeps original ink");
+
+        Fixture removeFail = new Fixture(orig, 0, 2);
+        removeFail.page.failRemove.add(orig.get(1));
+        Converter.Outcome o11 = removeFail.run();
+        check(!o11.converted && o11.failed, "remove failure reported by converter");
+        check(!o11.rollbackIncomplete, "remove failure rollback complete");
+        check(removeFail.page.sameElements(orig), "remove failure keeps original ink");
+
+        Fixture nullRec = new Fixture(orig, 0, 2);
+        nullRec.recText = "";
+        Converter.Outcome o12 = nullRec.run();
+        check(!o12.converted && !o12.failed, "empty recognition skipped");
+        check(nullRec.page.sameElements(orig), "empty recognition keeps page");
+    }
+
+    private static void testMarkerAndSafeCall() {
+        // A lone tiny dot is an annotation; inside a multi-stroke group it is ink.
+        List<Geom.Point> dot = Arrays.asList(new Geom.Point(10, 10), new Geom.Point(10, 10));
+        List<List<Geom.Point>> group1 = new ArrayList<List<Geom.Point>>();
+        group1.add(dot);
+        check(MarkerFilter.isAnnotation(dot, group1), "lone tiny dot filtered");
+
+        List<Geom.Point> longLine = Arrays.asList(new Geom.Point(0, 100), new Geom.Point(600, 100));
+        List<List<Geom.Point>> group2 = new ArrayList<List<Geom.Point>>();
+        group2.add(longLine);
+        check(MarkerFilter.isAnnotation(longLine, group2), "lone long straight line filtered");
+
+        List<List<Geom.Point>> group3 = new ArrayList<List<Geom.Point>>();
+        group3.add(dot);
+        group3.add(Arrays.asList(new Geom.Point(0, 0), new Geom.Point(100, 0)));
+        group3.add(Arrays.asList(new Geom.Point(50, 0), new Geom.Point(50, 100)));
+        check(!MarkerFilter.isAnnotation(dot, group3), "dot inside multi-stroke group kept");
+
+        // Converter skips marker-only lines without calling the recognizer.
+        List<Stroke> markers = Arrays.asList(
+                line("dot", 10, 10, 10, 10, 0xFF000000));
+        Fixture f = new Fixture(markers, 0, 0);
+        Converter.Outcome out = f.run();
+        check(!out.converted && !out.failed, "marker-only line skipped");
+        boolean calledRecognizer = false;
+        for (String c : f.calls) if (c.startsWith("recognize:")) calledRecognizer = true;
+        check(!calledRecognizer, "recognizer not called for marker-only line");
+        check(f.page.sameElements(markers), "marker-only page unchanged");
+
+        // SafeCall catches all Throwable subclasses.
+        check(SafeCall.run(new SafeCall.Body() {
+            public void run() { }
+        }), "SafeCall success");
+        check(!SafeCall.run(new SafeCall.Body() {
+            public void run() { throw new IllegalStateException("boom"); }
+        }), "SafeCall catches RuntimeException");
+        check(!SafeCall.run(new SafeCall.Body() {
+            public void run() { throw new AssertionError("boom"); }
+        }), "SafeCall catches Error");
+        check(!SafeCall.run(null), "SafeCall null body");
+    }
+
+    private static void testControlProtocol() {
+        checkEq(ControlProtocol.ACTION, "com.ruisui.fangsong.OP", "control action");
+        checkEq(ControlProtocol.PERMISSION, "com.ruisui.fangsong.permission.CONTROL",
+                "signature control permission name");
+        check(ControlProtocol.isControlPermission(ControlProtocol.PERMISSION),
+                "control permission accepted");
+        check(!ControlProtocol.isControlPermission("android.permission.INTERNET"),
+                "foreign permission rejected");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_STATUS), "status op allowed");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_ON), "on op allowed");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_OFF), "off op allowed");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_UNDO), "undo op allowed");
+        check(!ControlProtocol.isAllowedOp(null), "null op rejected");
+        check(!ControlProtocol.isAllowedOp("addstroke"), "legacy injection op rejected");
+        check(!ControlProtocol.isAllowedOp("formula"), "legacy formula op rejected");
+        check(!ControlProtocol.isAllowedOp("redall"), "legacy page mutation op rejected");
+    }
+}

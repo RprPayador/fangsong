@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -15,10 +16,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.ruisui.fangsong.core.ControlProtocol;
 
 /** A real launcher entry for users who should never need adb to stay safe. */
 public class ControlActivity extends Activity {
-    private static final String OP = "com.ruisui.fangsong.OP";
     private TextView stateView;
     private final Handler handler = new Handler();
 
@@ -52,7 +53,7 @@ public class ControlActivity extends Activity {
         int pad = Math.round(28 * getResources().getDisplayMetrics().density);
         content.setPadding(pad, pad, pad, pad);
         content.addView(text("仿宋手写开关", 30, Color.rgb(25, 25, 25)));
-        content.addView(text("自动转换默认关闭。开启后，只处理新增笔画，并等待连续 2.5 秒没有新笔画才转换。", 18,
+        content.addView(text("安全重建最小版：仅作用于三星笔记，自动转换默认关闭。开启后只处理新增中文笔画，连续 2.5 秒无新笔画才转换；不确定时保留原笔迹。", 18,
                 Color.rgb(70, 70, 70)));
         stateView = text("正在读取三星笔记中的开关状态…", 22, Color.rgb(25, 25, 25));
         content.addView(stateView);
@@ -65,7 +66,7 @@ public class ControlActivity extends Activity {
         content.addView(button("打开三星笔记", new View.OnClickListener() {
             @Override public void onClick(View v) { openNotes(); }
         }));
-        content.addView(text("也可以在电脑或 adb 中广播 com.ruisui.fangsong.OP，op=on / off。开关会持久保存。", 16,
+        content.addView(text("控制广播受同签名权限保护：只有本模块 App 可控制，第三方 App 和普通 adb shell 无法 on/off/undo。仅支持 status / on / off / undo，开关会持久保存。", 16,
                 Color.rgb(100, 100, 100)));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
@@ -84,8 +85,19 @@ public class ControlActivity extends Activity {
         catch (ActivityNotFoundException e) { Toast.makeText(this, "无法打开三星笔记", Toast.LENGTH_LONG).show(); }
     }
 
+    private boolean hasControlPermission() {
+        return checkSelfPermission(ControlProtocol.PERMISSION) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void setAuto(boolean enabled) {
-        Intent intent = new Intent(OP).putExtra("op", enabled ? "on" : "off");
+        if (!hasControlPermission()) {
+            stateView.setText("缺少同签名控制权限，无法发送开关指令。");
+            return;
+        }
+        Intent intent = new Intent(ControlProtocol.ACTION)
+                .putExtra("op", enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
+        // Sender-side permission is granted by uses-permission in our own
+        // manifest; the receiver checks it via broadcastPermission.
         sendBroadcast(intent);
         stateView.setText(enabled ? "正在开启…" : "正在关闭…");
         handler.postDelayed(new Runnable() {
@@ -94,7 +106,13 @@ public class ControlActivity extends Activity {
     }
 
     private void queryStatus() {
-        Intent intent = new Intent(OP).putExtra("op", "status");
+        if (!hasControlPermission()) {
+            stateView.setText("缺少同签名控制权限，无法查询状态。");
+            return;
+        }
+        Intent intent = new Intent(ControlProtocol.ACTION).putExtra("op", ControlProtocol.OP_STATUS);
+        // Receiver permission is deliberately null: Notes does not hold and
+        // must not be asked to declare this module permission.
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 Bundle extras = getResultExtras(false);

@@ -1,0 +1,64 @@
+=== pre-commit record ===
+2026-12-16T17:53:18+00:00
+
+=== git status --short ===
+M  AndroidManifest.xml
+M  README.md
+M  build.sh
+A  docs/SAFETY_ARCHITECTURE.md
+A  docs/VERIFICATION.md
+A  evidence/2026-12-17-pre-reboot/binder-devices.txt
+A  evidence/2026-12-17-pre-reboot/crash.log
+A  evidence/2026-12-17-pre-reboot/date.txt
+A  evidence/2026-12-17-pre-reboot/memory.txt
+A  evidence/2026-12-17-pre-reboot/mountinfo.txt
+A  evidence/2026-12-17-pre-reboot/power-battery.txt
+A  evidence/2026-12-17-pre-reboot/power-max77705-charger.txt
+A  evidence/2026-12-17-pre-reboot/power-max77705-fuelgauge.txt
+A  evidence/2026-12-17-pre-reboot/power-sec-direct-charger.txt
+A  evidence/2026-12-17-pre-reboot/power-usb.txt
+A  evidence/2026-12-17-pre-reboot/processes.txt
+A  evidence/2026-12-17-pre-reboot/storage.txt
+A  evidence/2026-12-17-pre-reboot/system-tail.log
+A  evidence/pre-rebuild/evidence-sha256.txt
+A  evidence/pre-rebuild/git-snapshot.txt
+A  evidence/pre-rebuild/tracked-sha256.txt
+A  evidence/rebuild-verification/apk-signature.log
+A  evidence/rebuild-verification/apk.sha256
+A  evidence/rebuild-verification/asset-check.log
+A  evidence/rebuild-verification/build.log
+A  evidence/rebuild-verification/evidence-integrity.log
+A  evidence/rebuild-verification/static-check.log
+A  evidence/rebuild-verification/test.log
+A  legacy/v57/AndroidManifest.xml
+A  legacy/v57/README.md
+A  legacy/v57/THIRD_PARTY.md
+A  legacy/v57/build.sh
+A  legacy/v57/src/com/ruisui/fangsong/ControlActivity.java
+A  legacy/v57/src/com/ruisui/fangsong/FangSongModule.java
+A  legacy/v57/xposed_init
+M  src/com/ruisui/fangsong/ControlActivity.java
+M  src/com/ruisui/fangsong/FangSongModule.java
+A  src/com/ruisui/fangsong/GlyphRepository.java
+A  src/com/ruisui/fangsong/SamsungBridge.java
+A  src/com/ruisui/fangsong/core/ControlProtocol.java
+A  src/com/ruisui/fangsong/core/Converter.java
+A  src/com/ruisui/fangsong/core/Geom.java
+A  src/com/ruisui/fangsong/core/GlyphRenderer.java
+A  src/com/ruisui/fangsong/core/MarkerFilter.java
+A  src/com/ruisui/fangsong/core/Replacement.java
+A  src/com/ruisui/fangsong/core/SafeCall.java
+A  src/com/ruisui/fangsong/core/StrokeSpec.java
+A  test.sh
+A  tests/com/ruisui/fangsong/core/CoreTests.java
+A  tools/check_control_security.sh
+
+=== git diff --check (tracked working tree) ===
+
+=== git diff --cached --check: files with warnings ===
+(only verbatim imported pre-reboot evidence retains original trailing whitespace)
+evidence/2026-12-17-pre-reboot/processes.txt
+evidence/2026-12-17-pre-reboot/system-tail.log
+
+=== staged file count ===
+51

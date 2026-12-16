@@ -1,0 +1,1247 @@
+--------- beginning of main
+12-17 01:01:51.173 24539 24539 D KeyguardSecIndicationController: addBatteryAndOwnerInfoIndication() battery status = BatteryStatus{status=2,level=27,plugged=1,chargingStatus=0,maxChargingWattage=-1,remaining=5422000ultraFastCharger=3}
+12-17 01:01:51.184 24681 25260 I HoneySpace.NotificationListener: onNotificationPosted com.android.systemui: -1|com.android.systemui|2131363698|charging_state|10055: 0
+12-17 01:01:51.184 24681 25260 I HoneySpace.NotificationListener: invalid notification: com.android.systemui UserHandle{-1}: canShowBadge is false
+12-17 01:01:51.204 24681 23622 I HoneySpace.BadgeDataSourceImpl: Get notification count. PK(p='org.kustom.widget', u=UserHandle{0}) - forceBadgeCount: false, notification listener: 1, badge provider: 0
+12-17 01:01:51.208  6650 10750 W ContentResolver: Failed to get type for: content://media/internal/audio/media/1 (No item at content://media/internal/audio/media/1)
+--------- beginning of system
+12-17 01:01:51.213  1069  1069 D io_stats: !@   8,0 r 379992 10669385 w 235215 7789300 d 72655 9940956 f 0 34571 iot 424920 0 th 0 0 0 pt 0 inp 0 0 11669.047
+12-17 01:01:51.214  1069  1069 D io_stats: !@ Write_top(KB): kworker/u16:14(20076) 2640 soft.appmanager(28444) 16 system_server(2520) 12
+12-17 01:01:51.235 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:01:51.254  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:51.255  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:51.255  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: [                 contacts = {contacts=13, raw_contacts=13, data=70, account={secphone(1)=0, sim(3)=0, agg(4)=0, com.soundcloud.android.account(5)=0, com.microsoft.appmanager(10)=0, com.microsoft.appmanager(11)=0, com.microsoft.msa.ltw(12)=0, com.microsoft.msa.ltw(13)=0, samsung(22)=13, com.samsung.android.email(57)=0, com.samsung.android.email(81)=0, com.tencent.androidqqmail.account(127)=0, mobileservice(157)=0, coreapp(158)=0, google(179)=0}, trash=0, trash_acc={}, trash_sync=0, database=contacts2.db} ]
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: [               aggregated = {[22]=13} ]
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: [                  request = {} ]
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: [                    calls = {types={[300]=500, [500]=6, [1000]=707}, database=calllog.db} ]
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: [                  profile = {contacts=0, raw_contacts=0, data=0, account={secphone(1)=0, sim(3)=0, agg(4)=0, com.soundcloud.android.account(5)=0, com.microsoft.appmanager(10)=0, com.microsoft.appmanager(11)=0, com.microsoft.msa.ltw(12)=0, com.microsoft.msa.ltw(13)=0, samsung(21)=0, com.samsung.android.email(55)=0, com.samsung.android.email(78)=0, com.tencent.androidqqmail.account(124)=0, mobileservice(154)=0, coreapp(155)=0, google(176)=0}, trash=0, trash_acc={}, trash_sync=0, database=profile.db} ]
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: [               sa_profile = {contacts=1, raw_contacts=1, data=4, account={secphone(1)=1, sim(3)=0, agg(4)=0, com.soundcloud.android.account(5)=0, com.microsoft.appmanager(10)=0, com.microsoft.appmanager(11)=0, com.microsoft.msa.ltw(12)=0, com.microsoft.msa.ltw(13)=0, samsung(21)=0, com.samsung.android.email(55)=0, com.samsung.android.email(78)=0, com.tencent.androidqqmail.account(124)=0, mobileservice(154)=0, coreapp(155)=0, google(176)=0}, trash=0, trash_acc={}, trash_sync=0, database=profile_sa.db} ]
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: [                      etc = {binders=0, country_iso=CN, version=15.2.26, db_version=1802, csc=CHC/CHNOPEN} ]
+12-17 01:01:51.294 26924 27012 V CpEventLog(u0): cp_state: ------------------------------------------------------------------------------
+12-17 01:01:51.352  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:51.352  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:51.353  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:51.399  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:01:51.400  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:01:51.403  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:01:51.409 24539 24539 D BubblesManager: onEntryUpdated : shouldBubbleUp=false ,key=-1|com.android.systemui|2131363698|charging_state|10055
+12-17 01:01:51.411 24539 24539 D InterruptionStateProvider:  no Heads up : edgelighting enabled app. -1|com.android.systemui|2131363698|charging_state|10055
+12-17 01:01:51.456 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:01:51.478  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:01:51.496  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:51.496  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:51.497  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:51.542  2520  4400 D FreecessController: com.ai.assistance.operit.provider(state: Initial -> Frozen, Reason: Binder(1)-android.accessibilityservice.IAccessibili)
+12-17 01:01:51.546  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(5674)
+12-17 01:01:51.556  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(0), reason: Bg
+12-17 01:01:51.563  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= true
+12-17 01:01:51.563  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:01:51.564  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=true
+12-17 01:01:51.629 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:01:51.674  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:51.674  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:51.675  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:51.700  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [159]
+12-17 01:01:51.705  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 159
+12-17 01:01:51.715 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 159, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{7ffa630 VFE....L. R....... 1028,675-1955,1487}
+12-17 01:01:51.716 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 159, remoteViews : android.widget.RemoteViews@d768591
+12-17 01:01:51.722 24681 29105 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:51.722 24681 29105 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:51.723 24681 29105 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:51.724 24681 29105 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:51.724 24681 29105 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:51.831  2520  4400 D ActivityManager: unpendingScheduleServiceRestart: u=10486, drop=false
+12-17 01:01:51.833  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(5674)
+12-17 01:01:51.838  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=false
+12-17 01:01:51.850  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(0), reason: Binder(1)-android.accessibilityservice.IAccessibili
+12-17 01:01:51.851  2520  4400 D MARsPolicyManager: restrictJobsByUid: u=10486, restrict=false
+12-17 01:01:51.853  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= false
+12-17 01:01:51.854  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:01:51.948  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:51.948  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:51.961  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:51.962  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:51.963  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:52.004  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:52.066  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:52.067  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:52.068  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:52.167  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:52.167  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:52.168  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:52.244 11868 11868 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+--------- beginning of crash
+12-17 01:01:52.247 11868 11868 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11868 (dumpsys), pid 11868 (dumpsys)
+12-17 01:01:52.267  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:52.267  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:52.268  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:52.372 11872 11872 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:01:52.379  1163  1163 I tombstoned: received crash request for pid 11868
+12-17 01:01:52.381 11872 11872 I crash_dump64: performing dump of process 11868 (target tid = 11868)
+12-17 01:01:52.392 11872 11872 E DEBUG   : failed to read process info: failed to open /proc/11868: No such file or directory
+12-17 01:01:52.419  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2322, isSameBssidAndFreq true
+12-17 01:01:52.420  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 2628 / 79 / 1.47 (97) / 413 / -54.0 || 100.0 : 413.00 / 0.5 : 0.68 / 0.55 : 0.03 / G (G) || 0.09 ms / 85.47 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:01:52.441  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:19,c:0,w:0,l:384,m:0,br:2,c1:0,c2:0,i:3
+12-17 01:01:52.511  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:52.512  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:52.512  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:52.538 11872 11872 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:01:52.539 11872 11872 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:01:52.540 11872 11872 F DEBUG   : Revision: '5'
+12-17 01:01:52.540 11872 11872 F DEBUG   : ABI: 'arm64'
+12-17 01:01:52.541 11872 11872 F DEBUG   : Processor: '1'
+12-17 01:01:52.541 11872 11872 F DEBUG   : Timestamp: 2026-12-17 01:01:52.390512000+0800
+12-17 01:01:52.542 11872 11872 F DEBUG   : Process uptime: 0s
+12-17 01:01:52.543 11872 11872 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:01:52.543 11872 11872 F DEBUG   : pid: 11868, tid: 11868, name: dumpsys  >>> dumpsys <<<
+12-17 01:01:52.544 11872 11872 F DEBUG   : uid: 0
+12-17 01:01:52.544 11872 11872 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:01:52.545 11872 11872 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:01:52.545 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:01:52.545 11872 11872 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:01:52.546 11872 11872 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:01:52.546 11872 11872 F DEBUG   :     x0  0000000000000000  x1  0000000000002e5c  x2  0000000000000006  x3  0000007fd5d3d170
+12-17 01:01:52.547 11872 11872 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:01:52.547 11872 11872 F DEBUG   :     x8  00000000000000f0  x9  000000741cce7278  x10 0000000000000001  x11 000000741cd2fba0
+12-17 01:01:52.548 11872 11872 F DEBUG   :     x12 0000007fd5d3d130  x13 0000000000000000  x14 0000007fd5d3d300  x15 00000035c29156ec
+12-17 01:01:52.548 11872 11872 F DEBUG   :     x16 000000741cd98d18  x17 000000741cd736c0  x18 00000074222b8000  x19 0000000000002e5c
+12-17 01:01:52.549 11872 11872 F DEBUG   :     x20 0000000000002e5c  x21 00000000ffffffff  x22 0000007421f46000  x23 0000000000000028
+12-17 01:01:52.550 11872 11872 F DEBUG   :     x24 0000000079646165  x25 0000007fd5d3daa1  x26 0000007421f46000  x27 0000007fd5d3d898
+12-17 01:01:52.550 11872 11872 F DEBUG   :     x28 0000000000000000  x29 0000007fd5d3d1f0
+12-17 01:01:52.551 11872 11872 F DEBUG   :     lr  000000741cd20744  sp  0000007fd5d3d150  pc  000000741cd20770  pst 0000000000001000
+12-17 01:01:52.552 11872 11872 F DEBUG   : 12 total frames
+12-17 01:01:52.552 11872 11872 F DEBUG   : backtrace:
+12-17 01:01:52.553 11872 11872 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:01:52.553 11872 11872 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:01:52.554 11872 11872 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:01:52.555 11872 11872 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:52.555 11872 11872 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:52.556 11872 11872 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:01:52.558 11872 11872 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:52.558 11872 11872 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:52.559 11872 11872 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:01:52.560 11872 11872 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:52.561 11872 11872 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:01:52.562 11872 11872 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:01:52.598  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11868
+12-17 01:01:52.599 11872 11872 E crash_dump64: AM data write failed: Broken pipe
+12-17 01:01:52.602  1163  1163 E tombstoned: Tombstone written to: tombstone_18
+12-17 01:01:52.609  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:01:52.612  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:01:52.800  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:01:52.949  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:52.950  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:53.082  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:53.082  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:53.083  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:53.087  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:53.217  1069  1069 D io_stats: !@   8,0 r 380001 10669757 w 235222 7790792 d 72655 9940956 f 0 34572 iot 425028 0 th 0 0 0 pt 0 inp 0 5 11671.052
+12-17 01:01:53.951  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:53.951  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:54.014  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:54.059  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:54.059  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:54.060  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:54.796  6650  7543 I NotificationManager: org.kustom.widget: notify(1, null, Notification(channel=org.ku... shortcut=null contentView=org.kustom.widget/0x7f0d00b3 vibrate=null sound=null defaults=0x0 flags=0x0 color=0x00000000 category=service actions=3 vis=SECRET semFlags=0x0 semPriority=0 semMissedCount=0)) as user
+12-17 01:01:54.838  2520  4400 D ActivityManager: unpendingScheduleServiceRestart: u=10311, drop=false
+12-17 01:01:54.839  2520  4380 D FreecessController: UFZ : fm.last.android(6336)
+12-17 01:01:54.848  6336  6336 D MediaSessionNotificationService: Controllers size: 0
+12-17 01:01:54.851  6336  6336 D MediaSessionNotificationService: Controllers to remove size: 0
+12-17 01:01:54.863  2520  4380 D FreecessController: UFZ : fm.last.android(0), reason: Binder(1)-free_buffer_full
+12-17 01:01:54.865  6336  6336 D MediaSessionNotificationService: Controllers to add size: 0
+12-17 01:01:54.868  6336  6336 D MediaSessionNotificationService: Controllers set: 0
+12-17 01:01:54.868  6336  6336 D MediaSessionNotificationService: Controllers size: 0
+12-17 01:01:54.869 24681 25260 I HoneySpace.NotificationListener: onNotificationPosted org.kustom.widget: 0|org.kustom.widget|1|null|10453: 0
+12-17 01:01:54.871 24681 25260 I HoneySpace.BadgeDataSourceImpl: Get notification count. PK(p='org.kustom.widget', u=UserHandle{0}) - forceBadgeCount: false, notification listener: 1, badge provider: 0
+12-17 01:01:54.875 24681 23622 I HoneySpace.PackageEventOperator: [AbsFolderViewModel|3162] badge count is updated. org.kustom.widget/.picker.WidgetPicker#UserHandle{0}|186 : 1
+12-17 01:01:54.876 24681 31705 I HoneySpace.PackageEventOperator: [WorkspaceViewModel] badge count is updated. org.kustom.widget/.picker.WidgetPicker#UserHandle{0}|186 : 1
+12-17 01:01:54.881  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10311]=false
+12-17 01:01:54.884  2520  4400 D MARsPolicyManager: restrictJobsByUid: u=10311, restrict=false
+12-17 01:01:54.888  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10311 , disable= false
+12-17 01:01:54.888  6650 10752 W ContentResolver: Failed to get type for: content://media/internal/audio/media/1 (No item at content://media/internal/audio/media/1)
+12-17 01:01:54.888  2520  4400 I PowerManagerService: [PWL] can not change uid =  10311
+12-17 01:01:54.891  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:54.869  6336  6336 D MediaSessionNotificationService: Controllers to remove size: 0
+12-17 01:01:54.917  6336  6336 D MediaSessionNotificationService: Controllers to add size: 0
+12-17 01:01:54.917  6336  6336 D MediaSessionNotificationService: Controllers set: 0
+12-17 01:01:54.922  2520  4380 D FreecessController: UFZ : com.samsung.android.galaxycontinuity(6477)
+12-17 01:01:54.925  2520  4400 D ActivityManager: unpendingScheduleServiceRestart: u=10298, drop=false
+12-17 01:01:54.928 24539 24539 D BubblesManager: onEntryUpdated : shouldBubbleUp=false ,key=0|org.kustom.widget|1|null|10453
+12-17 01:01:54.934 24539 24539 D InterruptionStateProvider:  no Heads up : edgelighting enabled app. 0|org.kustom.widget|1|null|10453
+12-17 01:01:54.942 24539 24539 D InterruptionStateProvider:  no Heads up : edgelighting enabled app. 0|org.kustom.widget|1|null|10453
+12-17 01:01:54.948  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10298]=false
+12-17 01:01:54.952  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:54.952  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:54.954  2520  4380 D FreecessController: UFZ : com.samsung.android.galaxycontinuity(0), reason: Binder(1)-free_buffer_full
+12-17 01:01:54.958  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:01:54.958  2520  4400 D MARsPolicyManager: restrictJobsByUid: u=10298, restrict=false
+12-17 01:01:54.964  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10298 , disable= false
+12-17 01:01:54.964  2520  4400 I PowerManagerService: [PWL] can not change uid =  10298
+12-17 01:01:55.076  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:55.076  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:55.077  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:55.078  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:01:55.083  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:01:55.092  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:01:55.153 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:01:55.165  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:55.166  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:55.166  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:55.219  1069  1069 D io_stats: !@   8,0 r 380001 10669757 w 235241 7797748 d 72655 9940956 f 0 34574 iot 425136 0 th 0 0 0 pt 0 inp 0 0 11673.053
+12-17 01:01:55.219  1069  1069 D io_stats: !@ Read_top(KB): gh(11843) 224 gh(11856) 144 MainThread(27849) 4
+12-17 01:01:55.220  1069  1069 D io_stats: !@ Write_top(KB): magpie(9026) 6756 kworker/u16:15(9099) 1660 MainThread(27849) 32
+12-17 01:01:55.397  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [159]
+12-17 01:01:55.404  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 159
+12-17 01:01:55.414 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 159, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{7ffa630 VFE....L. R....... 1028,675-1955,1487}
+12-17 01:01:55.414 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 159, remoteViews : android.widget.RemoteViews@23d19e2
+12-17 01:01:55.418 24681 29102 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:55.419 24681 29102 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:55.420 24681 29102 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:55.420 24681 29102 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:55.421 24681 29102 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:01:55.571  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:55.571  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:55.572  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:55.626  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2323, isSameBssidAndFreq true
+12-17 01:01:55.635  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 2019 / 133 / 1.34 (285) / 344 / -53.0 || 100.0 : 344.00 / 0.5 : 0.75 / 0.55 : 0.07 / G (G) || 0.10 ms / 79.73 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:01:55.685  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:55.704  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:55.705  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:55.706  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:55.712 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:01:55.720  2520  3153 D UsbStatsMonitor: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 52 0 0 0 0 0 0 0 0 79572859093018
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: [                 contacts = {contacts=0, raw_contacts=0, data=0, account={secphone(1)=0}, trash=0, trash_acc={}, trash_sync=0, database=contacts2.db} ]
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: [               aggregated = {} ]
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: [                  request = {} ]
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: [                    calls = {types={}, database=calllog.db} ]
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: [                  profile = {contacts=0, raw_contacts=0, data=0, account={secphone(1)=0}, trash=0, trash_acc={}, trash_sync=0, database=profile.db} ]
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: [               sa_profile = {contacts=0, raw_contacts=0, data=0, account={secphone(1)=0}, trash=0, trash_acc={}, trash_sync=0, database=profile_sa.db} ]
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: [                      etc = {binders=0, country_iso=CN, version=15.2.26, db_version=1802, csc=CHC/CHNOPEN} ]
+12-17 01:01:55.726 27244 27280 V CpEventLog(u150): cp_state: ------------------------------------------------------------------------------
+12-17 01:01:55.945 11891 11891 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:01:55.947 11891 11891 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11891 (dumpsys), pid 11891 (dumpsys)
+12-17 01:01:55.954  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:55.954  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:55.975  6336  6367 I fm.last.android: NativeAlloc concurrent mark compact GC freed 19147(880KB) AllocSpace objects, 0(0B) LOS objects, 72% free, 2332KB/8476KB, paused 2.386ms,12.952ms total 706.368ms
+12-17 01:01:56.047  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:56.047  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:56.048  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:56.240 11894 11894 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:01:56.242  1163  1163 I tombstoned: received crash request for pid 11891
+12-17 01:01:56.244 11894 11894 I crash_dump64: performing dump of process 11891 (target tid = 11891)
+12-17 01:01:56.255  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:56.256  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:56.256  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:56.256  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:56.262 11894 11894 E DEBUG   : failed to read process info: failed to open /proc/11891: No such file or directory
+12-17 01:01:56.263  6477  6573 I alaxycontinuity: NativeAlloc concurrent mark compact GC freed 34144(1476KB) AllocSpace objects, 0(0B) LOS objects, 62% free, 3737KB/9881KB, paused 27.054ms,122.528ms total 1.275s
+12-17 01:01:56.356 24539 24539 D SecPowerUI.Notification: showChargingNotice oldChargingType : 11 / currentChargingType : 11, oldChargingTime : 5422000 / mChargingTime : 5422000
+12-17 01:01:56.369 24539 24539 D SecPowerUI.Notification: showChargingNotice There is no change about charging status, so return!
+12-17 01:01:56.536 11894 11894 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:01:56.538 11894 11894 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:01:56.543 11894 11894 F DEBUG   : Revision: '5'
+12-17 01:01:56.544 11894 11894 F DEBUG   : ABI: 'arm64'
+12-17 01:01:56.545 11894 11894 F DEBUG   : Processor: '3'
+12-17 01:01:56.547 11894 11894 F DEBUG   : Timestamp: 2026-12-17 01:01:56.259445175+0800
+12-17 01:01:56.548 11894 11894 F DEBUG   : Process uptime: 0s
+12-17 01:01:56.550 11894 11894 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:01:56.551 11894 11894 F DEBUG   : pid: 11891, tid: 11891, name: dumpsys  >>> dumpsys <<<
+12-17 01:01:56.551 11894 11894 F DEBUG   : uid: 0
+12-17 01:01:56.551 11894 11894 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:01:56.551 11894 11894 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:01:56.551 11894 11894 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:01:56.551 11894 11894 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x0  0000000000000000  x1  0000000000002e73  x2  0000000000000006  x3  0000007ff272cac0
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x8  00000000000000f0  x9  0000007b8f0a7278  x10 0000000000000001  x11 0000007b8f0efba0
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x12 0000007ff272ca80  x13 0000000000000000  x14 0000007ff272cc50  x15 00000035c6cd295e
+12-17 01:01:56.552 11894 11894 F DEBUG   :     x16 0000007b8f158d18  x17 0000007b8f1336c0  x18 0000007b93800000  x19 0000000000002e73
+12-17 01:01:56.556 11894 11894 F DEBUG   :     x20 0000000000002e73  x21 00000000ffffffff  x22 0000007b92f26000  x23 0000000000000028
+12-17 01:01:56.564 11894 11894 F DEBUG   :     x24 0000000079646165  x25 0000007ff272d3f1  x26 0000007b92f26000  x27 0000007ff272d1e8
+12-17 01:01:56.564 11894 11894 F DEBUG   :     x28 0000000000000000  x29 0000007ff272cb40
+12-17 01:01:56.566 11894 11894 F DEBUG   :     lr  0000007b8f0e0744  sp  0000007ff272caa0  pc  0000007b8f0e0770  pst 0000000000001000
+12-17 01:01:56.566 11894 11894 F DEBUG   : 12 total frames
+12-17 01:01:56.567 11894 11894 F DEBUG   : backtrace:
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:01:56.567 11894 11894 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.568 11894 11894 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:01:56.569 11894 11894 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:01:56.569 11894 11894 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:01:56.576 11894 11894 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:01:56.693  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11891
+12-17 01:01:56.696  1163  1163 E tombstoned: Tombstone written to: tombstone_19
+12-17 01:01:56.702  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:01:56.723  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:01:56.726 26107 26148 I oid.mdecservice: NativeAlloc concurrent mark compact GC freed 45670(1928KB) AllocSpace objects, 0(0B) LOS objects, 56% free, 4732KB/10MB, paused 35.397ms,115.508ms total 1.805s
+12-17 01:01:56.862  2520  4400 D FreecessController: com.ai.assistance.operit.provider(state: Initial -> Frozen, Reason: Binder(1)-android.accessibilityservice.IAccessibili)
+12-17 01:01:56.880  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(5674)
+12-17 01:01:56.886  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(0), reason: Bg
+12-17 01:01:56.891  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= true
+12-17 01:01:56.892  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:01:56.893  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=true
+12-17 01:01:56.939 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:01:56.955  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:56.955  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:57.013  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:57.013  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:57.014  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:57.075  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:57.113  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:57.114  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:57.115  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:57.116  1502 11447 I sensors-hal: handle_sns_client_event:188, auto_rotation_debug_2 mode,255, type,1,0 acc,8.995,0.136,3.953, ar,1, ver,12, pedo,1,e,0,i,2
+12-17 01:01:57.127  4907  5691 I SDHMS:C : SIOP:: AP:205 BAT:249 USB:0 CHG:337 WIFI:241 BLK:245 SUBBAT:0 SKIN:266 SKINF:259 SKINB:266 LRP:266 LRF:259 LRB:266 AVGCUR:2110
+12-17 01:01:57.226  1069  1069 D io_stats: !@   8,0 r 380017 10669821 w 235244 7797764 d 72655 9940956 f 0 34575 iot 425224 0 th 0 0 0 pt 0 inp 0 0 11675.060
+12-17 01:01:57.699  2520  3126 W DeviceStorageMonitorService: updateBroadcasts(/data) oldLevel:0, newLevel:0, seq:1
+12-17 01:01:57.703  2520  3126 D DeviceStorageMonitorService: Available File Node Number is [10829586]
+12-17 01:01:57.704  2520  3126 W DeviceStorageMonitorService: updateBroadcasts_filenode(/data) fn_oldLevel:0, fn_newLevel:0, seq:1
+12-17 01:01:57.798  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:01:57.920  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:01:57.956  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:57.956  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:58.010  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:58.039  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:01:58.128  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:58.128  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:58.129  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:58.162  6650  7910 I KWGTSe  : CacheWrite: [music]
+12-17 01:01:58.281  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:01:58.559  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:01:58.583 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:01:58.583  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:58.583  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:58.584  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:58.609  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(5674)
+12-17 01:01:58.622  2520  4400 D ActivityManager: unpendingScheduleServiceRestart: u=10486, drop=false
+12-17 01:01:58.631  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=false
+12-17 01:01:58.655  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(0), reason: Binder(1)-android.accessibilityservice.IAccessibili
+12-17 01:01:58.658  2520  4400 D MARsPolicyManager: restrictJobsByUid: u=10486, restrict=false
+12-17 01:01:58.669  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= false
+12-17 01:01:58.669  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:01:58.688  1330  1330 E audit   : type=1400 audit(1797440518.682:16582): avc:  denied  { ioctl } for  pid=11912 comm="ps" path="/root/work/fangsong/evidence/2026-12-17-pre-reboot/processes.txt" dev="dm-55" ino=1152580 ioctlcmd=0x5413 scontext=u:r:magisk:s0 tcontext=u:object_r:system_data_file:s0 tclass=file permissive=1 SEPF_SM-X900_12_0001 audit_filtered
+12-17 01:01:58.700  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2324, isSameBssidAndFreq true
+12-17 01:01:58.704  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 2694 / 96 / 1.49 (119) / 344 / -54.0 || 100.0 : 344.00 / 0.5 : 0.67 / 0.55 : 0.04 / G (G) || 0.10 ms / 81.70 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:01:58.835  1111 22394 I android.system.suspend-service: !@SystemSuspend: wakeup_count+
+12-17 01:01:58.835  1111 22394 I android.system.suspend-service: !@SystemSuspend: wakeup_count-
+12-17 01:01:58.835  1111 22394 I android.system.suspend-service: !@SystemSuspend: mSuspendCounter+
+12-17 01:01:58.957  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:58.958  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:59.077  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:01:59.077  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:01:59.078  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:01:59.079  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:01:59.228  1069  1069 D io_stats: !@   8,0 r 380094 10670129 w 235261 7800120 d 72655 9940956 f 0 34575 iot 425348 0 th 0 0 0 pt 0 inp 0 0 11677.062
+12-17 01:01:59.228  1069  1069 D io_stats: !@ Read_top(KB): MainThread(27849) 356 loop46(4476) 16
+12-17 01:01:59.229  1069  1069 D io_stats: !@ Write_top(KB): kworker/u16:15(9099) 2356 MainThread(27849) 16
+12-17 01:01:59.845 11915 11915 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:01:59.847 11915 11915 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11915 (dumpsys), pid 11915 (dumpsys)
+12-17 01:01:59.926  2520  4400 D FreecessController: fm.last.android(state: Initial -> Frozen, Reason: Binder(1)-free_buffer_full)
+12-17 01:01:59.931  2520  4400 D FreecessController: FZ : fm.last.android(6336)
+12-17 01:01:59.937  2520  4400 D FreecessController: FZ : fm.last.android(0), reason: Bg
+12-17 01:01:59.944  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10311 , disable= true
+12-17 01:01:59.944  2520  4400 I PowerManagerService: [PWL] can not change uid =  10311
+12-17 01:01:59.945  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10311]=true
+12-17 01:01:59.958  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:01:59.959  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:01:59.975  2520  4400 D FreecessController: com.samsung.android.galaxycontinuity(state: Initial -> Frozen, Reason: Binder(1)-free_buffer_full)
+12-17 01:01:59.979  2520  4400 D FreecessController: FZ : com.samsung.android.galaxycontinuity(6477)
+12-17 01:01:59.984 11918 11918 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:01:59.986  1163  1163 I tombstoned: received crash request for pid 11915
+12-17 01:01:59.989 11918 11918 I crash_dump64: performing dump of process 11915 (target tid = 11915)
+12-17 01:01:59.998  2520  4400 D FreecessController: FZ : com.samsung.android.galaxycontinuity(0), reason: Bg
+12-17 01:02:00.001 11918 11918 E DEBUG   : failed to read process info: failed to open /proc/11915: No such file or directory
+12-17 01:02:00.002  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10298 , disable= true
+12-17 01:02:00.002  2520  4400 I PowerManagerService: [PWL] can not change uid =  10298
+12-17 01:02:00.013  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10298]=true
+12-17 01:02:00.018  2520  2520 I EyeComfortSolutionService: action  :  android.intent.action.TIME_TICK
+12-17 01:02:00.024  2520  3130 I EyeComfortSolutionService: Week : Thu , Hour : 01 , Minute : 02 , TimeValue : 62 , sleep state, defaultWakeupTime : 360 , start wakeup : 180
+12-17 01:02:00.026  2520  3130 I EyeComfortSolutionService: currentSleepStep : 36
+12-17 01:02:00.029  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:00.032 24539 24539 D FaceWidgetPagesController: onTimeChanged()
+12-17 01:02:00.042 24539 24764 I DateTimeView: updateAll - getTimeFormat
+12-17 01:02:00.092 24539 24764 D QSClockBellTower: onReceive(android.intent.action.TIME_TICK) mTimeZoneString:Asia/Shanghai
+12-17 01:02:00.104 24539 24539 D QSClockBellTower: He is ready to ring the bell. (((QSClockBellSound - TimeText:01:02, TimeContentDescription:01:02, DateText:12月17日, 周四, ShortDateText:12月17日周四, Demo:false, QuickStar-Second(false|12:34:56), QuickStar-DateText:12月17日周四)))
+12-17 01:02:00.109  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:00.110  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:00.111  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:00.119 24539 24539 D QSClock : StatusBar clock=01:02   12月17日周四 notifyTimeChanged(QSClockBellSound - TimeText:01:02, TimeContentDescription:01:02, DateText:12月17日, 周四, ShortDateText:12月17日周四, Demo:false, QuickStar-Second(false|12:34:56), QuickStar-DateText:12月17日周四) clockVisibleByPolicy=true, clockVisibleByUser=true, visible=true, parent=android.widget.LinearLayout{c36b7f4 V.E...... ......ID 0,0-310,48 #7f0a05a9 app:id/left_clock_container}
+12-17 01:02:00.127 24539 24539 D QSClockBellTower: Everyone heard the bell. run(currentTime:1797440520102, getTime():Thu Dec 17 01:02:00 GMT+08:00 2026, getTimeZone():libcore.util.ZoneInfo[mDstSavings=0,mUseDst=false,mDelegate=[id="Asia/Shanghai",mRawOffset=28800000,mEarliestRawOffset=29143000,transitions=29]])
+12-17 01:02:00.143 24539 24539 D QsExpandAnimator: mIsDateButtonOverlapped = false >> false, (264.0 + 309) = 573.0 : 864
+12-17 01:02:00.218  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:00.218  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:00.219  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:00.295 11918 11918 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:00.296 11918 11918 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:00.297 11918 11918 F DEBUG   : Revision: '5'
+12-17 01:02:00.298 11918 11918 F DEBUG   : ABI: 'arm64'
+12-17 01:02:00.299 11918 11918 F DEBUG   : Processor: '1'
+12-17 01:02:00.299 11918 11918 F DEBUG   : Timestamp: 2026-12-17 01:01:59.998465278+0800
+12-17 01:02:00.300 11918 11918 F DEBUG   : Process uptime: 0s
+12-17 01:02:00.303 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:00.309 11918 11918 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:00.311 11918 11918 F DEBUG   : pid: 11915, tid: 11915, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:00.311 11918 11918 F DEBUG   : uid: 0
+12-17 01:02:00.312 11918 11918 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:00.312 11918 11918 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:00.313 11918 11918 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:00.314 11918 11918 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:00.315 11918 11918 F DEBUG   :     x0  0000000000000000  x1  0000000000002e8b  x2  0000000000000006  x3  0000007fda1876f0
+12-17 01:02:00.316 11918 11918 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:00.319 11918 11918 F DEBUG   :     x8  00000000000000f0  x9  00000072714e3278  x10 0000000000000001  x11 000000727152bba0
+12-17 01:02:00.320 11918 11918 F DEBUG   :     x12 0000007fda1876b0  x13 0000000000000000  x14 0000007fda187880  x15 00000035cb43de88
+12-17 01:02:00.321 11918 11918 F DEBUG   :     x16 0000007271594d18  x17 000000727156f6c0  x18 0000007275b5c000  x19 0000000000002e8b
+12-17 01:02:00.322 11918 11918 F DEBUG   :     x20 0000000000002e8b  x21 00000000ffffffff  x22 00000072757fc000  x23 0000000000000028
+12-17 01:02:00.322 11918 11918 F DEBUG   :     x24 0000000079646165  x25 0000007fda188021  x26 00000072757fc000  x27 0000007fda187e18
+12-17 01:02:00.323 11918 11918 F DEBUG   :     x28 0000000000000000  x29 0000007fda187770
+12-17 01:02:00.324 11918 11918 F DEBUG   :     lr  000000727151c744  sp  0000007fda1876d0  pc  000000727151c770  pst 0000000000001000
+12-17 01:02:00.324 11918 11918 F DEBUG   : 12 total frames
+12-17 01:02:00.325 11918 11918 F DEBUG   : backtrace:
+12-17 01:02:00.325 11918 11918 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:00.326 11918 11918 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:00.327 11918 11918 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:00.328 11918 11918 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.329 11918 11918 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.330 11918 11918 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:00.330 11918 11918 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.331 11918 11918 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.332 11918 11918 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:00.333 11918 11918 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:00.334 11918 11918 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:00.335 11918 11918 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:00.367  2520  2849 D BatteryExternalStatsWorker: update stats : update-network-download (6)
+12-17 01:02:00.367  2520  2849 D BatteryExternalStatsWorker: Fetch WiFi data
+12-17 01:02:00.368  2520  2849 D BatteryExternalStatsWorker: Update Rail Energy data
+12-17 01:02:00.369  2520  2849 W BatteryExternalStatsWorker: error reading modem stats:ERROR_PHONE_NOT_AVAILABLE
+12-17 01:02:00.369  2520  2849 D BatteryExternalStatsWorker: Fetch modem data
+12-17 01:02:00.387  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11915
+12-17 01:02:00.390  1163  1163 E tombstoned: Tombstone written to: tombstone_20
+12-17 01:02:00.412  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:00.419  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:00.437  2520  2849 D BatteryExternalStatsWorker: mStats lock released
+12-17 01:02:00.471  2520  2849 D BatteryExternalStatsWorker: Update wifi state
+12-17 01:02:00.471  2520  2849 D BatteryExternalStatsWorker: done updateExternalStatsLocked
+12-17 01:02:00.800  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:00.959  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:00.959  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:00.960  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:01.014  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:01.077  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:01.078  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:01.078  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:01.118  2520  6502 W ProcessStats: Tracking association SourceState{c2578c org.kustom.widget/10453 Fgs #13741} whose proc state 3 is better than process ProcessState{db1f02b org.kustom.widget:editor/10453 pkg=org.kustom.widget} proc state 14 (4 skipped)
+12-17 01:02:01.170  3287  3287 I wpa_supplicant: Heartbeat 1137
+12-17 01:02:01.200  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:01.231  1069  1069 D io_stats: !@   8,0 r 380094 10670129 w 235397 7800752 d 72752 9950500 f 0 34579 iot 425420 0 th 0 0 0 pt 0 inp 0 0 11679.066
+12-17 01:02:01.284  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:01.284  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:01.285  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:01.316  1495  1523 D BatteryDump: wait_for_battery_event : occurred : change@/devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery 
+12-17 01:02:01.326  1495  1523 E BatteryDump: !@new_battery_dump : 3961,2114,1666,3150,27,250,249,337,0,245,265,900,0,Charging,NO_CHARGING,Normal,Good,PDIC_APDO,0,Normal,0,0,11225,0x40400000,0x10000,0x0,0,0,0000,0000,ffff00e0,0,0,0,0,740,3768,2721,990,0,
+12-17 01:02:01.345  1495  1495 I android.hardware.health@2.1-service-samsung: updateLrpSysfs: write: 266
+12-17 01:02:01.350  2520  3667 D BatteryService: Sending ACTION_BATTERY_CHANGED: level:27, status:2, health:2, remain:5415, ac:true, usb:false, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:3, voltage:3961, temperature:250, online:38, charging_status:0, cycle_count:0, current_avg:2115625, ps:false, hvc:true, capacity:280000, current_event:0x40400000, current_now:2188281, mcc:0, mcv:0, cc:2663661, present:true, scale:100, technology:Li-ion
+12-17 01:02:01.360  2520  3235 I DeviceBatteryInfoService: action: android.intent.action.BATTERY_CHANGED
+12-17 01:02:01.360  2520  3235 I DeviceBatteryInfoService: phone battery level: 27
+12-17 01:02:01.360  2520  3235 I DeviceBatteryInfoService: phone battery status: 2
+12-17 01:02:01.371  2520  3098 D MotionRecognitionService: [SAR]  onReceive : ACTION_BATTERY_CHANGED, Plugged: 1
+12-17 01:02:01.374  2520  2520 D AdaptiveBrightnessLongtermModelBuilder: Received android.intent.action.BATTERY_CHANGED
+12-17 01:02:01.377  5144  5144 I [SCPMV2][SystemMonitorReceiver]: onReceive: android.intent.action.BATTERY_CHANGED
+12-17 01:02:01.379 24539 24539 I AODBatteryManager: updateBatteryData: ACTION_BATTERY_CHANGED
+12-17 01:02:01.390 24539 24539 I AODBatteryManager: saveBatteryData : AOD BatteryData [mBatteryLevel=27, mBatteryStatus=CHARGING, mBatteryPlugType=AC, mBatteryPlugged=true, mRemainingChargeTime=5415000, mBatteryChargingType=3, mBatteryChargerType=FAST_25W, mBatteryOnline=NOT_DEFINED, mBatterySwellingMode=NONE, mBatteryProtectMode=false, mBatteryProtectModeType=3, mSleepChargingEvent=null, mSleepChargingEventFinishTime=null]
+12-17 01:02:01.391 24539 24539 I ChargingInfoManager: updateChargingInfo: newState = AOD ChargingInfo [mState=BATTERY_AND_REMAIN_TIME, mIsCharging=true, mIsFullyCharged=false, mIsBatteryProtectMode=false, mBetteryLevel=27, mBetteryProtectModeType3], oldState = AOD ChargingInfo [mState=BATTERY_AND_REMAIN_TIME, mIsCharging=true, mIsFullyCharged=false, mIsBatteryProtectMode=false, mBetteryLevel=27, mBetteryProtectModeType3]
+12-17 01:02:01.392 24539 24539 D SamsungBatteryMeterDrawable: onBatteryLevelChanged isSomethingChanged: false
+12-17 01:02:01.394 24539 24539 D SamsungBatteryMeterDrawable: onBatteryLevelChanged isSomethingChanged: false
+12-17 01:02:01.395 24539 24539 D SamsungBatteryMeterDrawable: onBatteryLevelChanged isSomethingChanged: false
+12-17 01:02:01.398 24539 24539 I PowerUI : mBootCompleted = true |  mFullyConnected = true
+12-17 01:02:01.399 24539 24539 I PowerUI : BATTERY_HEALTH_CHECK extraHealth=2 mBatteryMiscEvent=65536
+12-17 01:02:01.399 24539 25570 D SecPowerUI.Notification: dismissing low battery warning: level=27
+12-17 01:02:01.400 24539 25570 D SecPowerUI.Notification: updateNotification mWarning=false mPlaySound=false
+12-17 01:02:01.401 24539 25570 D SecPowerUI.Notification: SecBatteryStatsSnapshot{batteryLevel=27, currentBatteryMode=0, chargingTime=5422000, chargingType=11, batteryHealth=2, automaticTestMode=false, isHiccupState=false, optChargingFinishTime=}
+12-17 01:02:01.409 24539 25570 D SecPowerUI.Notification: 1. restoreScreenTimeOut - saved_value : :
+12-17 01:02:01.410 24539 25570 E SecPowerUI.Notification: no saved value, so we do nothing !!
+12-17 01:02:01.411 24539 24539 W PowerUI : Plug reason
+12-17 01:02:01.412 24539 24539 W PowerUI : Skip charging animation - by plug status
+12-17 01:02:01.414 24539 24539 D PowerUI : priorPlugType = 1 mPlugType = 1 priorBatteryStatus = 2 mBatteryStatus = 2
+12-17 01:02:01.415 24539 24539 W PowerUI : Plug reason
+12-17 01:02:01.416 24539 24539 W PowerUI : Skip charging sound - by plug status
+12-17 01:02:01.418 24539 24539 I PowerUI : oldMisalign : false, curMisalign : false
+12-17 01:02:01.422 24539 24539 D SecPowerUI.Notification: showChargingNotice oldChargingType : 11 / currentChargingType : 11, oldChargingTime : 5422000 / mChargingTime : 5415000
+12-17 01:02:01.423 24539 24539 D SecPowerUI.Notification: showChargingNotification()
+12-17 01:02:01.423 24539 24539 D SecPowerUI.Notification: SecBatteryStatsSnapshot{batteryLevel=27, currentBatteryMode=0, chargingTime=5415000, chargingType=11, batteryHealth=2, automaticTestMode=false, isHiccupState=false, optChargingFinishTime=}
+12-17 01:02:01.425 29329 29329 I [SCPMV2][SystemMonitorReceiver]: onReceive: android.intent.action.BATTERY_CHANGED
+12-17 01:02:01.434 24539 24539 I NotificationManager: com.android.systemui: notify(2131363698, charging_state, Notification(channel=CHR shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0xa color=0x00000000 category=sys groupKey=CHARGING vis=PUBLIC semFlags=0x0 semPriority=0 semMissedCount=0)) as user
+12-17 01:02:01.440  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:01.465 24539 24539 D PowerUI : Battery swelling mode - priorBatterySwellingMode = 0 mBatterySwellingMode = 0 mBatteryStatus = 2
+12-17 01:02:01.465 24539 24539 I PowerUI : mBatteryMiscEvent = 65536
+12-17 01:02:01.466 24539 24539 I PowerUI : checkRestoreProtectBattery pb value : 3, Scheduling start ? : false
+12-17 01:02:01.466 24539 24539 I PowerUI : Clear time
+12-17 01:02:01.469  2520  6502 D KNOX_MDM_SettingsProvider: isChangeAllowed() : name = ltc_highsoc_exceed_time
+12-17 01:02:01.469  2520  6502 D KNOX_MDM_SettingsProvider: edmUri: content://com.sec.knox.provider/RestrictionPolicy3
+12-17 01:02:01.473  2520  6502 D KNOX_MDM_SettingsProvider: projectionArgs: isSettingsChangesAllowed
+12-17 01:02:01.473  2520  6502 D KNOX_MDM_SettingsProvider: selectionArgs: false
+12-17 01:02:01.474  2520  6502 D KNOX_MDM_SettingsProvider: selectionArgs: 10055
+12-17 01:02:01.476  2520  6502 D SecContentProvider: query(), uri = 17 selection = isSettingsChangesAllowed
+12-17 01:02:01.478  2520  6502 D SecContentProvider: called from android.uid.systemui:10055
+12-17 01:02:01.478  2520  6502 D RestrictionPolicy: isSettingsChangesAllowedAsUser, userId 0 : true
+12-17 01:02:01.482  2520  6502 D KNOX_MDM_SettingsProvider: ret = 1
+12-17 01:02:01.491 24539 24539 I PowerUI : checkBatteryProtectionNotification : 2, pb value : 3, plugType : 1, level : 27
+12-17 01:02:01.491 24539 24539 D SecPowerUI.Notification: SecBatteryStatsSnapshot{batteryLevel=27, currentBatteryMode=0, chargingTime=5415000, chargingType=11, batteryHealth=2, automaticTestMode=false, isHiccupState=false, optChargingFinishTime=}
+12-17 01:02:01.499 24539 24539 D PowerUI : checkBatteryProtectionTipsNotification, first : false
+12-17 01:02:01.503 24539 24539 D KeyguardUpdateMonitor: handleBatteryUpdate
+12-17 01:02:01.517 24539 24539 D KeyguardSecIndicationController: addIndicationTimeout() returned - unlocking
+12-17 01:02:01.519 24681 25260 I HoneySpace.NotificationListener: onNotificationPosted com.android.systemui: -1|com.android.systemui|2131363698|charging_state|10055: 0
+12-17 01:02:01.519 24681 25260 I HoneySpace.NotificationListener: invalid notification: com.android.systemui UserHandle{-1}: canShowBadge is false
+12-17 01:02:01.528 24539 24539 D KeyguardSecIndicationController: addIndication() returned - unlocking
+12-17 01:02:01.536  6650 11433 W ContentResolver: Failed to get type for: content://media/internal/audio/media/1 (No item at content://media/internal/audio/media/1)
+12-17 01:02:01.538 24539 24539 D KeyguardSecIndicationPolicy:  remove Item pos = DEFAULT, type =     TRUST_AGENT_HELP
+12-17 01:02:01.538 24681 23622 I HoneySpace.BadgeDataSourceImpl: Get notification count. PK(p='org.kustom.widget', u=UserHandle{0}) - forceBadgeCount: false, notification listener: 1, badge provider: 0
+12-17 01:02:01.538 24539 24539 D KeyguardSecIndicationController: addIndication() returned - unlocking
+12-17 01:02:01.539 24539 24539 D KeyguardSecIndicationController: addUsbRestriction false/isSecure=false
+12-17 01:02:01.540 24539 24539 D KeyguardSecIndicationPolicy:  remove Item pos = DEFAULT, type =      USB_RESTRICTION
+12-17 01:02:01.545 24539 24539 D KeyguardSecIndicationController: addBatteryAndOwnerInfoIndication() battery status = BatteryStatus{status=2,level=27,plugged=1,chargingStatus=0,maxChargingWattage=-1,remaining=5415000ultraFastCharger=3}
+12-17 01:02:01.560  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:01.620  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:01.621  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:01.622  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:01.626  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:01.627  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [164]
+12-17 01:02:01.631  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 164
+12-17 01:02:01.632 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:01.635  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [157]
+12-17 01:02:01.640 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 164, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{12463dc VFE....L. R....... 1285,225-2212,766}
+12-17 01:02:01.640 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 164, remoteViews : android.widget.RemoteViews@addc424
+12-17 01:02:01.644  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 157
+12-17 01:02:01.645 24681 29128 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:01.646 24681 29128 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:01.655  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [159]
+12-17 01:02:01.660  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 159
+12-17 01:02:01.673 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 157, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{dc6a955 VFE....L. R....... 0,450-617,720}
+12-17 01:02:01.674 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 157, remoteViews : android.widget.RemoteViews@a373bc
+12-17 01:02:01.718 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:02:01.739  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:01.739  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:01.740  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:01.746  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:02:01.760  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:02:01.771 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 159, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{7ffa630 VFE....L. R....... 1028,675-1955,1487}
+12-17 01:02:01.771 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 159, remoteViews : android.widget.RemoteViews@f7da69a
+12-17 01:02:01.776 24681 29100 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:01.776 24681 29100 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:01.777 24681 29100 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:01.777 24681 29100 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:01.778 24681 29100 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:01.836  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 2299 / 80 / 1.32 (99) / 299 / -53.0 || 100.0 : 299.00 / 0.5 : 0.76 / 0.55 : 0.03 / G (G) || 0.10 ms / 78.93 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:02:01.840  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:01.840  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2325, isSameBssidAndFreq true
+12-17 01:02:01.840  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:01.841  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:01.848 24539 24539 D BubblesManager: onEntryUpdated : shouldBubbleUp=false ,key=-1|com.android.systemui|2131363698|charging_state|10055
+12-17 01:02:01.852 24539 24539 D InterruptionStateProvider:  no Heads up : edgelighting enabled app. -1|com.android.systemui|2131363698|charging_state|10055
+12-17 01:02:01.941 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:02:01.943  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:01.944  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:01.945  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:01.961  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:01.961  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:02.054  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:02.055  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:02.056  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:02.118  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:02.145 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:02:02.155  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:02.156  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:02.157  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:02.257  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:02.258  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:02.259  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:02.962  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:02.963  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:03.025  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:03.111  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:03.111  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:03.112  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:03.146 11932 11932 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:02:03.146 11932 11932 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11932 (cmd), pid 11932 (cmd)
+12-17 01:02:03.175 11935 11935 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:02:03.177  1163  1163 I tombstoned: received crash request for pid 11932
+12-17 01:02:03.179 11935 11935 I crash_dump64: performing dump of process 11932 (target tid = 11932)
+12-17 01:02:03.182 11935 11935 E DEBUG   : failed to read process info: failed to open /proc/11932: No such file or directory
+12-17 01:02:03.202 11935 11935 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:03.202 11935 11935 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:03.202 11935 11935 F DEBUG   : Revision: '5'
+12-17 01:02:03.202 11935 11935 F DEBUG   : ABI: 'arm64'
+12-17 01:02:03.202 11935 11935 F DEBUG   : Processor: '4'
+12-17 01:02:03.202 11935 11935 F DEBUG   : Timestamp: 2026-12-17 01:02:03.181315485+0800
+12-17 01:02:03.202 11935 11935 F DEBUG   : Process uptime: 0s
+12-17 01:02:03.202 11935 11935 F DEBUG   : Cmdline: cmd package path moe.shizuku.privileged.api
+12-17 01:02:03.202 11935 11935 F DEBUG   : pid: 11932, tid: 11932, name: cmd  >>> cmd <<<
+12-17 01:02:03.202 11935 11935 F DEBUG   : uid: 0
+12-17 01:02:03.202 11935 11935 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:03.202 11935 11935 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:03.202 11935 11935 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:03.202 11935 11935 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x0  0000000000000000  x1  0000000000002e9c  x2  0000000000000006  x3  0000007fc3b90810
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x8  00000000000000f0  x9  000000796a8c7278  x10 0000000000000001  x11 000000796a90fba0
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x12 0000007fc3b907d0  x13 0000000000000000  x14 0000007fc3b909a0  x15 00000035cf0ad86c
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x16 000000796a978d18  x17 000000796a9536c0  x18 000000796ceca000  x19 0000000000002e9c
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x20 0000000000002e9c  x21 00000000ffffffff  x22 0000000000000001  x23 0000000000000000
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x24 000000796bd74000  x25 0000000000000000  x26 000000796bd74000  x27 0000007fc3b90f38
+12-17 01:02:03.202 11935 11935 F DEBUG   :     x28 0000000000000000  x29 0000007fc3b90890
+12-17 01:02:03.202 11935 11935 F DEBUG   :     lr  000000796a900744  sp  0000007fc3b907f0  pc  000000796a900770  pst 0000000000001000
+12-17 01:02:03.203 11935 11935 F DEBUG   : 10 total frames
+12-17 01:02:03.203 11935 11935 F DEBUG   : backtrace:
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #07 pc 00000000000052f0  /system/bin/cmd (cmdMain(std::__1::vector<std::__1::basic_string_view<char, std::__1::char_traits<char> >, std::__1::allocator<std::__1::basic_string_view<char, std::__1::char_traits<char> > > > const&, android::TextOutput&, android::TextOutput&, int, int, int, RunMode)+84) (BuildId: 54f30380f031d5ccebb8b2602e9f9e89)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #08 pc 0000000000005144  /system/bin/cmd (main+236) (BuildId: 54f30380f031d5ccebb8b2602e9f9e89)
+12-17 01:02:03.203 11935 11935 F DEBUG   :       #09 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.208  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11932
+12-17 01:02:03.208 11935 11935 E crash_dump64: AM data write failed: Broken pipe
+12-17 01:02:03.214  1163  1163 E tombstoned: Tombstone written to: tombstone_21
+12-17 01:02:03.219  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:03.221  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:03.235  1069  1069 D io_stats: !@   8,0 r 380099 10670177 w 235399 7800760 d 72752 9950500 f 0 34579 iot 425452 0 th 0 0 0 pt 0 inp 0 0 11681.069
+12-17 01:02:03.236  1069  1069 D io_stats: !@ Read_top(KB): magpie(9026) 48
+12-17 01:02:03.236  1069  1069 D io_stats: !@ Write_top(KB): f2fs_ckpt-254:5(1154) 264 soft.appmanager(28444) 16 android.hardwar(1495) 8
+12-17 01:02:03.360  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:03.574 11946 11946 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:02:03.576 11946 11946 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11946 (dumpsys), pid 11946 (dumpsys)
+12-17 01:02:03.686  2520  4400 D FreecessController: com.ai.assistance.operit.provider(state: Initial -> Frozen, Reason: Binder(1)-android.accessibilityservice.IAccessibili)
+12-17 01:02:03.691  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(5674)
+12-17 01:02:03.704 11953 11953 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:02:03.703  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(0), reason: Bg
+12-17 01:02:03.711  1163  1163 I tombstoned: received crash request for pid 11946
+12-17 01:02:03.714 11953 11953 I crash_dump64: performing dump of process 11946 (target tid = 11946)
+12-17 01:02:03.724  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= true
+12-17 01:02:03.725  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:02:03.726  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=true
+12-17 01:02:03.727 11953 11953 E DEBUG   : failed to read process info: failed to open /proc/11946: No such file or directory
+12-17 01:02:03.864 11953 11953 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:03.866 11953 11953 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:03.867 11953 11953 F DEBUG   : Revision: '5'
+12-17 01:02:03.869 11953 11953 F DEBUG   : ABI: 'arm64'
+12-17 01:02:03.871 11953 11953 F DEBUG   : Processor: '2'
+12-17 01:02:03.872 11953 11953 F DEBUG   : Timestamp: 2026-12-17 01:02:03.725252047+0800
+12-17 01:02:03.874 11953 11953 F DEBUG   : Process uptime: 0s
+12-17 01:02:03.875 11953 11953 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:03.876 11953 11953 F DEBUG   : pid: 11946, tid: 11946, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:03.877 11953 11953 F DEBUG   : uid: 0
+12-17 01:02:03.878 11953 11953 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:03.879 11953 11953 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:03.880 11953 11953 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:03.881 11953 11953 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:03.884 11953 11953 F DEBUG   :     x0  0000000000000000  x1  0000000000002eaa  x2  0000000000000006  x3  0000007fc1c480f0
+12-17 01:02:03.886 11953 11953 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:03.887 11953 11953 F DEBUG   :     x8  00000000000000f0  x9  000000796fc62278  x10 0000000000000001  x11 000000796fcaaba0
+12-17 01:02:03.888 11953 11953 F DEBUG   :     x12 0000007fc1c480b0  x13 0000000000000000  x14 0000007fc1c48280  x15 00000035cf883abc
+12-17 01:02:03.889 11953 11953 F DEBUG   :     x16 000000796fd13d18  x17 000000796fcee6c0  x18 000000797274c000  x19 0000000000002eaa
+12-17 01:02:03.889 11953 11953 F DEBUG   :     x20 0000000000002eaa  x21 00000000ffffffff  x22 000000797164d000  x23 0000000000000028
+12-17 01:02:03.894 11953 11953 F DEBUG   :     x24 0000000079646165  x25 0000007fc1c48a21  x26 000000797164d000  x27 0000007fc1c48818
+12-17 01:02:03.895 11953 11953 F DEBUG   :     x28 0000000000000000  x29 0000007fc1c48170
+12-17 01:02:03.897 11953 11953 F DEBUG   :     lr  000000796fc9b744  sp  0000007fc1c480d0  pc  000000796fc9b770  pst 0000000000001000
+12-17 01:02:03.897 11953 11953 F DEBUG   : 12 total frames
+12-17 01:02:03.898 11953 11953 F DEBUG   : backtrace:
+12-17 01:02:03.900 11953 11953 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.900 11953 11953 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.901 11953 11953 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:03.903 11953 11953 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.905 11953 11953 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.906 11953 11953 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:03.907 11953 11953 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.908 11953 11953 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.909 11953 11953 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:03.910 11953 11953 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:03.912 11953 11953 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:03.913 11953 11953 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:03.950  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [159]
+12-17 01:02:03.961  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:03.966  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:03.966  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:03.979  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 159
+12-17 01:02:04.018  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:04.048 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 159, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{7ffa630 VFE....L. R....... 1028,675-1955,1487}
+12-17 01:02:04.050 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 159, remoteViews : android.widget.RemoteViews@585169f
+12-17 01:02:04.051  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11946
+12-17 01:02:04.052 11953 11953 E crash_dump64: AM data write failed: Broken pipe
+12-17 01:02:04.055  1163  1163 E tombstoned: Tombstone written to: tombstone_22
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: failed to open /data/tombstones/tombstone_22.pb
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: java.io.FileNotFoundException: open failed: ENOENT (No such file or directory)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at android.os.ParcelFileDescriptor.openInternal(ParcelFileDescriptor.java:351)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at android.os.ParcelFileDescriptor.open(ParcelFileDescriptor.java:230)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager.handleProtoTombstone(NativeTombstoneManager.java:166)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager.handleTombstone(NativeTombstoneManager.java:135)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager.-$$Nest$mhandleTombstone(NativeTombstoneManager.java:0)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher.lambda$onEvent$0(NativeTombstoneManager.java:587)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher.$r8$lambda$tfJ_q07NaI9c6UYttszi4EdMJ7Y(NativeTombstoneManager.java:0)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher$$ExternalSyntheticLambda0.run(R8$$SyntheticClass:0)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at android.os.Handler.handleCallback(Handler.java:958)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at android.os.Handler.dispatchMessage(Handler.java:99)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at android.os.Looper.loopOnce(Looper.java:230)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at android.os.Looper.loop(Looper.java:319)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at android.os.HandlerThread.run(HandlerThread.java:67)
+12-17 01:02:04.058  2520  2986 W NativeTombstoneManager: 	at com.android.server.ServiceThread.run(ServiceThread.java:46)
+12-17 01:02:04.066 24681 29099 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:04.067 24681 29099 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:04.067 24681 29099 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:04.068 24681 29099 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:04.068 24681 29099 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:04.099  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:04.125  1640  1640 I SurfaceFlinger: SFWD update time=11681959512209
+12-17 01:02:04.160  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:04.160  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:04.161  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:04.198  2520  4400 D ActivityManager: unpendingScheduleServiceRestart: u=10486, drop=false
+12-17 01:02:04.201  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(5674)
+12-17 01:02:04.206  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=false
+12-17 01:02:04.215  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(0), reason: Binder(1)-android.accessibilityservice.IAccessibili
+12-17 01:02:04.221  2520  4400 D MARsPolicyManager: restrictJobsByUid: u=10486, restrict=false
+12-17 01:02:04.228  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= false
+12-17 01:02:04.229  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:02:04.340  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:04.340  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:04.341  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:04.441  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:04.442  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:04.442  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:04.676  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:04.676  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:04.677  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:04.712 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:04.906  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 1958 / 130 / 1.17 (398) / 413 / -57.0 || 100.0 : 413.00 / 0.5 : 0.86 / 0.55 : 0.07 / G (G) || 0.10 ms / 82.91 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:02:04.930  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2326, isSameBssidAndFreq true
+12-17 01:02:04.967  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:04.968  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:05.079  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:05.080  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:05.080  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:05.085  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:05.119  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:05.238  1069  1069 D io_stats: !@   8,0 r 380099 10670177 w 235437 7809924 d 72752 9950500 f 0 34583 iot 425632 0 th 0 0 0 pt 0 inp 0 0 11683.072
+12-17 01:02:05.333 23504 24737 D TrafficStats: tagSocket(6) with statsTag=0x6900, statsUid=-1
+12-17 01:02:05.360  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:05.879  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:05.969  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:05.969  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:06.011  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:06.130  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:06.130  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:06.131  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:06.295  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:06.296  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:06.297  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:06.359  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:06.471 24539 24539 D SecPowerUI.Notification: showChargingNotice oldChargingType : 11 / currentChargingType : 11, oldChargingTime : 5415000 / mChargingTime : 5415000
+12-17 01:02:06.471 24539 24539 D SecPowerUI.Notification: showChargingNotice There is no change about charging status, so return!
+12-17 01:02:06.581  1502 11447 I sensors-hal: handle_sns_client_event:188, auto_rotation_debug_2 mode,255, type,1,0 acc,8.975,0.122,3.963, ar,1, ver,12, pedo,1,e,0,i,2
+12-17 01:02:06.970  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:06.970  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:06.999  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:07.013  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:07.089  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:07.090  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:07.090  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:07.239  1069  1069 D io_stats: !@ Write_top(KB): magpie(9026) 6756 kworker/u16:15(9099) 2332 system_server(2520) 60
+12-17 01:02:07.280  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:07.400 11956 11956 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:02:07.407 11956 11956 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11956 (dumpsys), pid 11956 (dumpsys)
+12-17 01:02:07.593 11959 11959 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:02:07.595  1163  1163 I tombstoned: received crash request for pid 11956
+12-17 01:02:07.598 11959 11959 I crash_dump64: performing dump of process 11956 (target tid = 11956)
+12-17 01:02:07.608 11959 11959 E DEBUG   : failed to read process info: failed to open /proc/11956: No such file or directory
+12-17 01:02:07.740  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:07.741  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:07.742  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:07.776 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:07.798  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:2,c1:0,c2:0,i:3
+12-17 01:02:07.861 11959 11959 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:07.862 11959 11959 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:07.863 11959 11959 F DEBUG   : Revision: '5'
+12-17 01:02:07.863 11959 11959 F DEBUG   : ABI: 'arm64'
+12-17 01:02:07.864 11959 11959 F DEBUG   : Processor: '1'
+12-17 01:02:07.864 11959 11959 F DEBUG   : Timestamp: 2026-12-17 01:02:07.605288035+0800
+12-17 01:02:07.865 11959 11959 F DEBUG   : Process uptime: 0s
+12-17 01:02:07.866 11959 11959 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:07.866 11959 11959 F DEBUG   : pid: 11956, tid: 11956, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:07.867 11959 11959 F DEBUG   : uid: 0
+12-17 01:02:07.868 11959 11959 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:07.868 11959 11959 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:07.869 11959 11959 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:07.870 11959 11959 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:07.870 11959 11959 F DEBUG   :     x0  0000000000000000  x1  0000000000002eb4  x2  0000000000000006  x3  0000007fd4057d90
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x8  00000000000000f0  x9  00000075e00e3278  x10 0000000000000001  x11 00000075e012bba0
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x12 0000007fd4057d50  x13 0000000000000000  x14 0000007fd4057f20  x15 00000035d3e95cde
+12-17 01:02:07.875 11959 11959 F DEBUG   :     x16 00000075e0194d18  x17 00000075e016f6c0  x18 00000075e4630000  x19 0000000000002eb4
+12-17 01:02:07.876 11959 11959 F DEBUG   :     x20 0000000000002eb4  x21 00000000ffffffff  x22 00000075e3df5000  x23 0000000000000028
+12-17 01:02:07.876 11959 11959 F DEBUG   :     x24 0000000079646165  x25 0000007fd40586c1  x26 00000075e3df5000  x27 0000007fd40584b8
+12-17 01:02:07.877 11959 11959 F DEBUG   :     x28 0000000000000000  x29 0000007fd4057e10
+12-17 01:02:07.877 11959 11959 F DEBUG   :     lr  00000075e011c744  sp  0000007fd4057d70  pc  00000075e011c770  pst 0000000000001000
+12-17 01:02:07.878 11959 11959 F DEBUG   : 12 total frames
+12-17 01:02:07.878 11959 11959 F DEBUG   : backtrace:
+12-17 01:02:07.878 11959 11959 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:07.878 11959 11959 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:07.879 11959 11959 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:07.879 11959 11959 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.880 11959 11959 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.880 11959 11959 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:07.881 11959 11959 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.882 11959 11959 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.883 11959 11959 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:07.883 11959 11959 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:07.884 11959 11959 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:07.884 11959 11959 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:07.919  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:07.921  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11956
+12-17 01:02:07.924  1163  1163 E tombstoned: Tombstone written to: tombstone_23
+12-17 01:02:07.930  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:07.934  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:07.971  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:07.971  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2327, isSameBssidAndFreq true
+12-17 01:02:07.972  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:07.972  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 904 / 27 / 1.24 (52) / 413 / -56.0 || 100.0 : 413.00 / 0.5 : 0.81 / 0.55 : 0.03 / G (G) || 0.09 ms / 85.48 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:02:08.037  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:2,c1:0,c2:0,i:3
+12-17 01:02:08.070  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:08.070  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:08.071  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:08.072  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:08.282  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:08.973  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:08.973  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:09.001  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:09.015  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:09.096  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:09.096  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:09.097  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:09.118  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:09.237  2520  4400 D FreecessController: com.ai.assistance.operit.provider(state: Initial -> Frozen, Reason: Binder(1)-android.accessibilityservice.IAccessibili)
+12-17 01:02:09.241  1069  1069 D io_stats: !@   8,0 r 380099 10670177 w 235448 7811556 d 72752 9950500 f 0 34583 iot 425656 0 th 0 0 0 pt 0 inp 0 0 11687.075
+12-17 01:02:09.243  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(5674)
+12-17 01:02:09.247  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(0), reason: Bg
+12-17 01:02:09.250  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= true
+12-17 01:02:09.251  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:02:09.252  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=true
+12-17 01:02:09.480  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:09.600  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:09.720  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:96,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:09.827  6650  7543 I NotificationManager: org.kustom.widget: notify(1, null, Notification(channel=org.ku... shortcut=null contentView=org.kustom.widget/0x7f0d00b3 vibrate=null sound=null defaults=0x0 flags=0x0 color=0x00000000 category=service actions=3 vis=SECRET semFlags=0x0 semPriority=0 semMissedCount=0)) as user
+12-17 01:02:09.892 24681 25260 I HoneySpace.NotificationListener: onNotificationPosted org.kustom.widget: 0|org.kustom.widget|1|null|10453: 0
+12-17 01:02:09.892 24681 25260 I HoneySpace.BadgeDataSourceImpl: Get notification count. PK(p='org.kustom.widget', u=UserHandle{0}) - forceBadgeCount: false, notification listener: 1, badge provider: 0
+12-17 01:02:09.909 24681  3410 I HoneySpace.PackageEventOperator: [AbsFolderViewModel|3162] badge count is updated. org.kustom.widget/.picker.WidgetPicker#UserHandle{0}|186 : 1
+12-17 01:02:09.934  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:09.961  6650 11430 W ContentResolver: Failed to get type for: content://media/internal/audio/media/1 (No item at content://media/internal/audio/media/1)
+12-17 01:02:09.965 24681  3410 I HoneySpace.PackageEventOperator: [WorkspaceViewModel] badge count is updated. org.kustom.widget/.picker.WidgetPicker#UserHandle{0}|186 : 1
+12-17 01:02:09.969 24539 24539 D BubblesManager: onEntryUpdated : shouldBubbleUp=false ,key=0|org.kustom.widget|1|null|10453
+12-17 01:02:09.972 24539 24539 D InterruptionStateProvider:  no Heads up : edgelighting enabled app. 0|org.kustom.widget|1|null|10453
+12-17 01:02:09.974  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:09.975  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:09.996 24539 24539 D InterruptionStateProvider:  no Heads up : edgelighting enabled app. 0|org.kustom.widget|1|null|10453
+12-17 01:02:10.061  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:10.062  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:10.062  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:10.163  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(5674)
+12-17 01:02:10.172  2520  4400 D ActivityManager: unpendingScheduleServiceRestart: u=10486, drop=false
+12-17 01:02:10.193  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:10.194  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:10.194  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:10.185 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:02:10.208  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=false
+12-17 01:02:10.213  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(0), reason: Binder(1)-android.accessibilityservice.IAccessibili
+12-17 01:02:10.218  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:02:10.218  2520  4400 D MARsPolicyManager: restrictJobsByUid: u=10486, restrict=false
+12-17 01:02:10.221  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= false
+12-17 01:02:10.222  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:02:10.225  6650  6650 I KWGTSWidgetService: Refresh: NOTIFICATIONS
+12-17 01:02:10.229  6396  6481 I .android.statsd: NativeAlloc concurrent mark compact GC freed 14335(624KB) AllocSpace objects, 0(0B) LOS objects, 73% free, 2252KB/8396KB, paused 1.084ms,13.624ms total 293.805ms
+12-17 01:02:10.321  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:10.513  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [159]
+12-17 01:02:10.519  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 159
+12-17 01:02:10.525 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 159, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{7ffa630 VFE....L. R....... 1028,675-1955,1487}
+12-17 01:02:10.526 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 159, remoteViews : android.widget.RemoteViews@70a7d38
+12-17 01:02:10.534 24681 29127 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:10.535 24681 29127 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:10.535 24681 29127 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:10.536 24681 29127 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:10.536 24681 29127 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:10.622 24539 24539 I AODNotificationManager: updateNotification() 
+12-17 01:02:10.651  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:10.652  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:10.652  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:10.757  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:10.758  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:10.759  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:10.759  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:10.762  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:10.825 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:10.858  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:10.859  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:10.860  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:10.879  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:10.976  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:10.976  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:11.020  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 2764 / 133 / 1.20 (384) / 516 / -55.0 || 100.0 : 516.00 / 0.5 : 0.84 / 0.55 : 0.05 / G (G) || 0.09 ms / 87.77 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:02:11.024  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2328, isSameBssidAndFreq true
+12-17 01:02:11.095  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:11.095  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:11.096  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:11.158 11964 11964 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:02:11.160 11964 11964 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11964 (dumpsys), pid 11964 (dumpsys)
+12-17 01:02:11.178  3287  3287 I wpa_supplicant: Heartbeat 1138
+12-17 01:02:11.243  1069  1069 D io_stats: !@   8,0 r 380107 10670209 w 235459 7811596 d 72752 9950500 f 0 34586 iot 425704 0 th 0 0 0 pt 0 inp 0 0 11689.077
+12-17 01:02:11.244  1069  1069 D io_stats: !@ Read_top(KB): magpie(9026) 32
+12-17 01:02:11.244  1069  1069 D io_stats: !@ Write_top(KB): kworker/u16:15(9099) 1632 magpie(9026) 16 soft.appmanager(28444) 16
+12-17 01:02:11.291  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:11.292  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:11.292  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:11.293  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:11.342 11967 11967 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:02:11.344  1163  1163 I tombstoned: received crash request for pid 11964
+12-17 01:02:11.349 11967 11967 I crash_dump64: performing dump of process 11964 (target tid = 11964)
+12-17 01:02:11.376 11967 11967 E DEBUG   : failed to read process info: failed to open /proc/11964: No such file or directory
+12-17 01:02:11.475  6650  6735 I g.kustom.widget: NativeAlloc concurrent mark compact GC freed 52844(2516KB) AllocSpace objects, 1(156KB) LOS objects, 50% free, 6143KB/11MB, paused 9.044ms,44.852ms total 929.080ms
+12-17 01:02:11.521  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:11.544 11967 11967 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:11.544 11967 11967 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:11.545 11967 11967 F DEBUG   : Revision: '5'
+12-17 01:02:11.546 11967 11967 F DEBUG   : ABI: 'arm64'
+12-17 01:02:11.547 11967 11967 F DEBUG   : Processor: '2'
+12-17 01:02:11.547 11967 11967 F DEBUG   : Timestamp: 2026-12-17 01:02:11.373001159+0800
+12-17 01:02:11.548 11967 11967 F DEBUG   : Process uptime: 0s
+12-17 01:02:11.549 11967 11967 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:11.549 11967 11967 F DEBUG   : pid: 11964, tid: 11964, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:11.550 11967 11967 F DEBUG   : uid: 0
+12-17 01:02:11.550 11967 11967 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:11.550 11967 11967 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:11.551 11967 11967 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:11.551 11967 11967 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:11.551 11967 11967 F DEBUG   :     x0  0000000000000000  x1  0000000000002ebc  x2  0000000000000006  x3  0000007ffe460480
+12-17 01:02:11.551 11967 11967 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x8  00000000000000f0  x9  0000007b0dc8f278  x10 0000000000000001  x11 0000007b0dcd7ba0
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x12 0000007ffe460440  x13 0000000000000000  x14 0000007ffe460610  x15 00000035d83618b6
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x16 0000007b0dd40d18  x17 0000007b0dd1b6c0  x18 0000007b113a2000  x19 0000000000002ebc
+12-17 01:02:11.552 11967 11967 F DEBUG   :     x20 0000000000002ebc  x21 00000000ffffffff  x22 0000007b104bf000  x23 0000000000000028
+12-17 01:02:11.553 11967 11967 F DEBUG   :     x24 0000000079646165  x25 0000007ffe460db1  x26 0000007b104bf000  x27 0000007ffe460ba8
+12-17 01:02:11.553 11967 11967 F DEBUG   :     x28 0000000000000000  x29 0000007ffe460500
+12-17 01:02:11.553 11967 11967 F DEBUG   :     lr  0000007b0dcc8744  sp  0000007ffe460460  pc  0000007b0dcc8770  pst 0000000000001000
+12-17 01:02:11.554 11967 11967 F DEBUG   : 12 total frames
+12-17 01:02:11.554 11967 11967 F DEBUG   : backtrace:
+12-17 01:02:11.554 11967 11967 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:11.554 11967 11967 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:11.554 11967 11967 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:11.555 11967 11967 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:11.556 11967 11967 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:11.557 11967 11967 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:11.592  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11964
+12-17 01:02:11.598  1163  1163 E tombstoned: Tombstone written to: tombstone_24
+12-17 01:02:11.602  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:11.605  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:11.609  1495  1523 D BatteryDump: wait_for_battery_event : occurred : change@/devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery 
+12-17 01:02:11.618  1495  1523 E BatteryDump: !@new_battery_dump : 3961,2057,1666,3150,27,250,250,337,0,245,266,900,0,Charging,NO_CHARGING,Normal,Good,PDIC_APDO,0,Normal,0,0,11225,0x40400000,0x10000,0x0,0,0,0000,0000,ffff00e0,0,0,0,0,740,3768,2728,990,0,
+12-17 01:02:11.632  2520  2849 D BatteryExternalStatsWorker: update stats : procstate-change (10)
+12-17 01:02:11.637  1495  1495 I android.hardware.health@2.1-service-samsung: updateLrpSysfs: write: 264
+12-17 01:02:11.643  2520  2849 D BatteryExternalStatsWorker: Fetch WiFi data
+12-17 01:02:11.643  2520  2849 D BatteryExternalStatsWorker: Update Rail Energy data
+12-17 01:02:11.644  2520  2849 W BatteryExternalStatsWorker: error reading Bluetooth stats: 9
+12-17 01:02:11.645  2520  3157 D BatteryService: Sending ACTION_BATTERY_CHANGED: level:27, status:2, health:2, remain:5415, ac:true, usb:false, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:3, voltage:3961, temperature:250, online:38, charging_status:0, cycle_count:0, current_avg:2097656, ps:false, hvc:true, capacity:280000, current_event:0x40400000, current_now:2137500, mcc:0, mcv:0, cc:2673418, present:true, scale:100, technology:Li-ion
+12-17 01:02:11.646  2520  2849 D BatteryExternalStatsWorker: Fetch Bluetooth data
+12-17 01:02:11.657  2520  2849 D BatteryExternalStatsWorker: mStats lock released
+12-17 01:02:11.661  2520  3235 I DeviceBatteryInfoService: action: android.intent.action.BATTERY_CHANGED
+12-17 01:02:11.662  2520  3235 I DeviceBatteryInfoService: phone battery level: 27
+12-17 01:02:11.662  2520  3235 I DeviceBatteryInfoService: phone battery status: 2
+12-17 01:02:11.665  2520  3098 D MotionRecognitionService: [SAR]  onReceive : ACTION_BATTERY_CHANGED, Plugged: 1
+12-17 01:02:11.676  2520  2520 D AdaptiveBrightnessLongtermModelBuilder: Received android.intent.action.BATTERY_CHANGED
+12-17 01:02:11.682  5144  5144 I [SCPMV2][SystemMonitorReceiver]: onReceive: android.intent.action.BATTERY_CHANGED
+12-17 01:02:11.681 24539 24539 I AODBatteryManager: updateBatteryData: ACTION_BATTERY_CHANGED
+12-17 01:02:11.698  2520  2849 D BatteryExternalStatsWorker: Update wifi state
+12-17 01:02:11.699  2520  2849 D BatteryExternalStatsWorker: done updateExternalStatsLocked
+12-17 01:02:11.704 24539 24539 I AODBatteryManager: saveBatteryData : AOD BatteryData [mBatteryLevel=27, mBatteryStatus=CHARGING, mBatteryPlugType=AC, mBatteryPlugged=true, mRemainingChargeTime=5415000, mBatteryChargingType=3, mBatteryChargerType=FAST_25W, mBatteryOnline=NOT_DEFINED, mBatterySwellingMode=NONE, mBatteryProtectMode=false, mBatteryProtectModeType=3, mSleepChargingEvent=null, mSleepChargingEventFinishTime=null]
+12-17 01:02:11.704 24539 24539 D SamsungBatteryMeterDrawable: onBatteryLevelChanged isSomethingChanged: false
+12-17 01:02:11.707 24539 24539 D SamsungBatteryMeterDrawable: onBatteryLevelChanged isSomethingChanged: false
+12-17 01:02:11.707 24539 24539 D SamsungBatteryMeterDrawable: onBatteryLevelChanged isSomethingChanged: false
+12-17 01:02:11.708 24539 24539 I PowerUI : mBootCompleted = true |  mFullyConnected = true
+12-17 01:02:11.708 24539 24539 I PowerUI : BATTERY_HEALTH_CHECK extraHealth=2 mBatteryMiscEvent=65536
+12-17 01:02:11.709 24539 26584 D SecPowerUI.Notification: dismissing low battery warning: level=27
+12-17 01:02:11.709 24539 26584 D SecPowerUI.Notification: updateNotification mWarning=false mPlaySound=false
+12-17 01:02:11.710 24539 26584 D SecPowerUI.Notification: SecBatteryStatsSnapshot{batteryLevel=27, currentBatteryMode=0, chargingTime=5415000, chargingType=11, batteryHealth=2, automaticTestMode=false, isHiccupState=false, optChargingFinishTime=}
+12-17 01:02:11.712 24539 26584 D SecPowerUI.Notification: 1. restoreScreenTimeOut - saved_value : :
+12-17 01:02:11.712 24539 26584 E SecPowerUI.Notification: no saved value, so we do nothing !!
+12-17 01:02:11.714 24539 24539 W PowerUI : Plug reason
+12-17 01:02:11.714 24539 24539 W PowerUI : Skip charging animation - by plug status
+12-17 01:02:11.714 24539 24539 D PowerUI : priorPlugType = 1 mPlugType = 1 priorBatteryStatus = 2 mBatteryStatus = 2
+12-17 01:02:11.714 24539 24539 W PowerUI : Plug reason
+12-17 01:02:11.714 24539 24539 W PowerUI : Skip charging sound - by plug status
+12-17 01:02:11.714 24539 24539 I PowerUI : oldMisalign : false, curMisalign : false
+12-17 01:02:11.720 24539 24539 D SecPowerUI.Notification: showChargingNotice oldChargingType : 11 / currentChargingType : 11, oldChargingTime : 5415000 / mChargingTime : 5415000
+12-17 01:02:11.720 24539 24539 D SecPowerUI.Notification: showChargingNotice There is no change about charging status, so return!
+12-17 01:02:11.720 24539 24539 D PowerUI : Battery swelling mode - priorBatterySwellingMode = 0 mBatterySwellingMode = 0 mBatteryStatus = 2
+12-17 01:02:11.720 24539 24539 I PowerUI : mBatteryMiscEvent = 65536
+12-17 01:02:11.723 24539 24539 I PowerUI : checkRestoreProtectBattery pb value : 3, Scheduling start ? : false
+12-17 01:02:11.723 24539 24539 I PowerUI : Clear time
+12-17 01:02:11.724  2520  7097 D KNOX_MDM_SettingsProvider: isChangeAllowed() : name = ltc_highsoc_exceed_time
+12-17 01:02:11.724  2520  7097 D KNOX_MDM_SettingsProvider: edmUri: content://com.sec.knox.provider/RestrictionPolicy3
+12-17 01:02:11.724  2520  7097 D KNOX_MDM_SettingsProvider: projectionArgs: isSettingsChangesAllowed
+12-17 01:02:11.724  2520  7097 D KNOX_MDM_SettingsProvider: selectionArgs: false
+12-17 01:02:11.724  2520  7097 D KNOX_MDM_SettingsProvider: selectionArgs: 10055
+12-17 01:02:11.725  2520  7097 D SecContentProvider: query(), uri = 17 selection = isSettingsChangesAllowed
+12-17 01:02:11.725  2520  7097 D SecContentProvider: called from android.uid.systemui:10055
+12-17 01:02:11.726  2520  7097 D RestrictionPolicy: isSettingsChangesAllowedAsUser, userId 0 : true
+12-17 01:02:11.726  2520  7097 D KNOX_MDM_SettingsProvider: ret = 1
+12-17 01:02:11.725 29329 29329 I [SCPMV2][SystemMonitorReceiver]: onReceive: android.intent.action.BATTERY_CHANGED
+12-17 01:02:11.726  2520  5971 W ProcessStats: Tracking association SourceState{c2578c org.kustom.widget/10453 Fgs #13751} whose proc state 3 is better than process ProcessState{db1f02b org.kustom.widget:editor/10453 pkg=org.kustom.widget} proc state 14 (11 skipped)
+12-17 01:02:11.728 24539 24539 I PowerUI : checkBatteryProtectionNotification : 2, pb value : 3, plugType : 1, level : 27
+12-17 01:02:11.729 24539 24539 D SecPowerUI.Notification: SecBatteryStatsSnapshot{batteryLevel=27, currentBatteryMode=0, chargingTime=5415000, chargingType=11, batteryHealth=2, automaticTestMode=false, isHiccupState=false, optChargingFinishTime=}
+12-17 01:02:11.732 24539 24539 D PowerUI : checkBatteryProtectionTipsNotification, first : false
+12-17 01:02:11.732 24539 24539 D KeyguardUpdateMonitor: handleBatteryUpdate
+12-17 01:02:11.977  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:11.977  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:12.010  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:12.071  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:12.072  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:12.072  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:12.160  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:12.882  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:12.978  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:12.978  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:12.999  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:13.011  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:13.065  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:13.066  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:13.067  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:13.242  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:13.245  1069  1069 D io_stats: !@   8,0 r 380107 10670209 w 235461 7811604 d 72752 9950500 f 0 34586 iot 425712 0 th 0 0 0 pt 0 inp 0 0 11691.080
+12-17 01:02:13.763 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:13.768  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:13.768  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:13.769  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:13.840  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:13.960  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:2,c1:0,c2:0,i:3
+12-17 01:02:13.981  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:13.981  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:14.076  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:14.076  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2329, isSameBssidAndFreq true
+12-17 01:02:14.076  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:14.077  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:14.080  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:14.083  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 1887 / 54 / 1.62 (89) / 413 / -57.0 || 100.0 : 413.00 / 0.5 : 0.62 / 0.55 : 0.03 / G (G) || 0.26 ms / 30.64 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:02:14.200  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:14.740 11982 11982 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:02:14.742 11982 11982 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11982 (dumpsys), pid 11982 (dumpsys)
+12-17 01:02:14.856 11985 11985 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:02:14.859  1163  1163 I tombstoned: received crash request for pid 11982
+12-17 01:02:14.862 11985 11985 I crash_dump64: performing dump of process 11982 (target tid = 11982)
+12-17 01:02:14.870 11985 11985 E DEBUG   : failed to read process info: failed to open /proc/11982: No such file or directory
+12-17 01:02:14.968 11985 11985 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:14.969 11985 11985 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:14.970 11985 11985 F DEBUG   : Revision: '5'
+12-17 01:02:14.971 11985 11985 F DEBUG   : ABI: 'arm64'
+12-17 01:02:14.971 11985 11985 F DEBUG   : Processor: '3'
+12-17 01:02:14.972 11985 11985 F DEBUG   : Timestamp: 2026-12-17 01:02:14.868343606+0800
+12-17 01:02:14.972 11985 11985 F DEBUG   : Process uptime: 0s
+12-17 01:02:14.973 11985 11985 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:14.974 11985 11985 F DEBUG   : pid: 11982, tid: 11982, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:14.975 11985 11985 F DEBUG   : uid: 0
+12-17 01:02:14.976 11985 11985 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:14.977 11985 11985 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:14.977 11985 11985 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:14.978 11985 11985 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x0  0000000000000000  x1  0000000000002ece  x2  0000000000000006  x3  0000007fe5fdae10
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x8  00000000000000f0  x9  0000007f50a45278  x10 0000000000000001  x11 0000007f50a8dba0
+12-17 01:02:14.979 11985 11985 F DEBUG   :     x12 0000007fe5fdadd0  x13 0000000000000000  x14 0000007fe5fdafa0  x15 00000035dc4f8ec0
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x16 0000007f50af6d18  x17 0000007f50ad16c0  x18 0000007f54dfa000  x19 0000000000002ece
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x20 0000000000002ece  x21 00000000ffffffff  x22 0000007f544a3000  x23 0000000000000028
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x24 0000000079646165  x25 0000007fe5fdb741  x26 0000007f544a3000  x27 0000007fe5fdb538
+12-17 01:02:14.980 11985 11985 F DEBUG   :     x28 0000000000000000  x29 0000007fe5fdae90
+12-17 01:02:14.980 11985 11985 F DEBUG   :     lr  0000007f50a7e744  sp  0000007fe5fdadf0  pc  0000007f50a7e770  pst 0000000000001000
+12-17 01:02:14.981 11985 11985 F DEBUG   : 12 total frames
+12-17 01:02:14.982 11985 11985 F DEBUG   : backtrace:
+12-17 01:02:14.982  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:14.982  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:14.983 11985 11985 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:14.983 11985 11985 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:14.983 11985 11985 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:14.984 11985 11985 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.985 11985 11985 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.985 11985 11985 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:14.985 11985 11985 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:14.986 11985 11985 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:14.986 11985 11985 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:15.014  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:15.020  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11982
+12-17 01:02:15.030  1163  1163 E tombstoned: Tombstone written to: tombstone_25
+12-17 01:02:15.032  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:15.035  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:15.049  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:15.049  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:15.050  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:15.241  2520  4400 D FreecessController: com.ai.assistance.operit.provider(state: Initial -> Frozen, Reason: Binder(1)-android.accessibilityservice.IAccessibili)
+12-17 01:02:15.247  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(5674)
+12-17 01:02:15.247  1069  1069 D io_stats: !@   8,0 r 380107 10670209 w 235474 7815020 d 72752 9950500 f 0 34586 iot 425756 0 th 0 0 0 pt 0 inp 0 0 11693.081
+12-17 01:02:15.247  1069  1069 D io_stats: !@ Write_top(KB): kworker/u16:14(20076) 3416 android.hardwar(1495) 8
+12-17 01:02:15.252  2520  4400 D FreecessController: FZ : com.ai.assistance.operit.provider(0), reason: Bg
+12-17 01:02:15.255  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= true
+12-17 01:02:15.256  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:02:15.256  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=true
+12-17 01:02:15.983  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:15.984  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:16.016  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:16.044  1502 11447 I sensors-hal: handle_sns_client_event:188, auto_rotation_debug_2 mode,255, type,1,0 acc,8.999,0.122,3.948, ar,1, ver,12, pedo,1,e,0,i,2
+12-17 01:02:16.050  6650  7918 I AppWidgetManager: updateAppWidget() appWidgetIds = [159]
+12-17 01:02:16.056  2520  3160 D AppWidgetServiceImpl: handleNotifyUpdateAppWidget, appWidgetId = 159
+12-17 01:02:16.060  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:16.061  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:16.061  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:16.062 24681 24681 I AppWidgetHost: updateAppWidgetView, appWidgetId = 159, v = com.honeyspace.ui.common.widget.HoneyAppWidgetHostView{7ffa630 VFE....L. R....... 1028,675-1955,1487}
+12-17 01:02:16.062 24681 24681 I HoneySpace.HoneyAppWidgetHostView: updateAppWidget  appWidgetId : 159, remoteViews : android.widget.RemoteViews@2ecb905
+12-17 01:02:16.067 24681 29103 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:16.068 24681 29103 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:16.068 24681 29103 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:16.069 24681 29103 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:16.070 24681 29103 W RippleDrawable: Thread doesn't have a looper. Skipping animation.
+12-17 01:02:16.174  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:16.175  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:16.175  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:16.180  2520  4400 D ActivityManager: unpendingScheduleServiceRestart: u=10486, drop=false
+12-17 01:02:16.181  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(5674)
+12-17 01:02:16.186  2520  4400 W LocationManagerService: onFreezeStateChanged, uid[10486]=false
+12-17 01:02:16.188  2520  4380 D FreecessController: UFZ : com.ai.assistance.operit.provider(0), reason: Binder(1)-android.accessibilityservice.IAccessibili
+12-17 01:02:16.190  2520  4400 D MARsPolicyManager: restrictJobsByUid: u=10486, restrict=false
+12-17 01:02:16.192  2520  4400 I PowerManagerService: [PWL] SetWakeLockEnableDisable uid = 10486 , disable= false
+12-17 01:02:16.192  2520  4400 I PowerManagerService: [PWL] can not change uid =  10486
+12-17 01:02:16.275  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:16.275  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:16.276  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:16.578  2520  2806 E Watchdog: !@Sync: 390 heap: 145 / 153 FD: 1232 [2026-12-17 01:02:16.578] softdog disabled
+12-17 01:02:16.725 24539 24539 D SecPowerUI.Notification: showChargingNotice oldChargingType : 11 / currentChargingType : 11, oldChargingTime : 5415000 / mChargingTime : 5415000
+12-17 01:02:16.726 24539 24539 D SecPowerUI.Notification: showChargingNotice There is no change about charging status, so return!
+12-17 01:02:16.778  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:16.779  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:16.779  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:16.783 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:16.798  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:16.985  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:16.985  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:17.069  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:17.069  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:17.070  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:17.074  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:17.104  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2330, isSameBssidAndFreq true
+12-17 01:02:17.106  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 2064 / 61 / 1.45 (123) / 516 / -57.0 || 100.0 : 516.00 / 0.5 : 0.69 / 0.55 : 0.03 / G (G) || 0.09 ms / 89.19 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:02:17.483  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:2,c1:0,c2:0,i:3
+12-17 01:02:17.600  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:17.720  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 68(68),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:2,c1:0,c2:0,i:3
+12-17 01:02:17.986  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:17.986  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:18.018  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:18.063  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:18.064  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:18.065  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:18.182 11997 11997 F ProcessState: Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address
+12-17 01:02:18.184 11997 11997 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11997 (dumpsys), pid 11997 (dumpsys)
+12-17 01:02:18.298 12000 12000 I crash_dump64: obtaining output fd from tombstoned, type: kDebuggerdTombstoneProto
+12-17 01:02:18.300  1163  1163 I tombstoned: received crash request for pid 11997
+12-17 01:02:18.303 12000 12000 I crash_dump64: performing dump of process 11997 (target tid = 11997)
+12-17 01:02:18.311 12000 12000 E DEBUG   : failed to read process info: failed to open /proc/11997: No such file or directory
+12-17 01:02:18.411 12000 12000 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-17 01:02:18.412 12000 12000 F DEBUG   : Build fingerprint: 'samsung/gts8uwifizc/gts8uwifi:14/UP1A.231005.007/X900ZCU9CXK7:user/release-keys'
+12-17 01:02:18.413 12000 12000 F DEBUG   : Revision: '5'
+12-17 01:02:18.413 12000 12000 F DEBUG   : ABI: 'arm64'
+12-17 01:02:18.414 12000 12000 F DEBUG   : Processor: '0'
+12-17 01:02:18.414 12000 12000 F DEBUG   : Timestamp: 2026-12-17 01:02:18.309889698+0800
+12-17 01:02:18.415 12000 12000 F DEBUG   : Process uptime: 0s
+12-17 01:02:18.415 12000 12000 F DEBUG   : Cmdline: dumpsys window visible-apps
+12-17 01:02:18.415 12000 12000 F DEBUG   : pid: 11997, tid: 11997, name: dumpsys  >>> dumpsys <<<
+12-17 01:02:18.416 12000 12000 F DEBUG   : uid: 0
+12-17 01:02:18.416 12000 12000 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+12-17 01:02:18.416 12000 12000 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+12-17 01:02:18.416 12000 12000 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-17 01:02:18.417 12000 12000 F DEBUG   : Abort message: 'Binder driver '/dev/binder' could not be opened. Terminating: Opening '/dev/binder' failed: No such device or address'
+12-17 01:02:18.417 12000 12000 F DEBUG   :     x0  0000000000000000  x1  0000000000002edd  x2  0000000000000006  x3  0000007ffba0f770
+12-17 01:02:18.417 12000 12000 F DEBUG   :     x4  6b2d737268727164  x5  6b2d737268727164  x6  6b2d737268727164  x7  7f7f7f7f7f7f7f7f
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x8  00000000000000f0  x9  0000007ef9a68278  x10 0000000000000001  x11 0000007ef9ab0ba0
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x12 0000007ffba0f730  x13 0000000000000000  x14 0000007ffba0f900  x15 00000035e0400515
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x16 0000007ef9b19d18  x17 0000007ef9af46c0  x18 0000007efdb00000  x19 0000000000002edd
+12-17 01:02:18.418 12000 12000 F DEBUG   :     x20 0000000000002edd  x21 00000000ffffffff  x22 0000007efcfa0000  x23 0000000000000028
+12-17 01:02:18.419 12000 12000 F DEBUG   :     x24 0000000079646165  x25 0000007ffba100a1  x26 0000007efcfa0000  x27 0000007ffba0fe98
+12-17 01:02:18.419 12000 12000 F DEBUG   :     x28 0000000000000000  x29 0000007ffba0f7f0
+12-17 01:02:18.419 12000 12000 F DEBUG   :     lr  0000007ef9aa1744  sp  0000007ffba0f750  pc  0000007ef9aa1770  pst 0000000000001000
+12-17 01:02:18.419 12000 12000 F DEBUG   : 12 total frames
+12-17 01:02:18.419 12000 12000 F DEBUG   : backtrace:
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #00 pc 000000000005b770  /apex/com.android.runtime/lib64/bionic/libc.so (abort+168) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #01 pc 0000000000006424  /system/lib64/liblog.so (__android_log_default_aborter+16) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #02 pc 000000000000701c  /system/lib64/liblog.so (__android_log_assert+312) (BuildId: 71c7620fe4bcb61284e1958dcf6401c6)
+12-17 01:02:18.420 12000 12000 F DEBUG   :       #03 pc 000000000006a7b0  /system/lib64/libbinder.so (android::ProcessState::ProcessState(char const*)+1384) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #04 pc 000000000006af34  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::ProcessState::init(char const*, bool)::$_0&&> >(void*) (.__uniq.144643450728012447972936468428915795058)+232) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #05 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #06 pc 0000000000068664  /system/lib64/libbinder.so (android::ProcessState::init(char const*, bool)+116) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.421 12000 12000 F DEBUG   :       #07 pc 00000000000667f0  /system/lib64/libbinder.so (void std::__1::__call_once_proxy<std::__1::tuple<android::defaultServiceManager()::$_0&&> >(void*) (.__uniq.176122368553602568078976410495896091473)+284) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.422 12000 12000 F DEBUG   :       #08 pc 00000000000a0a48  /system/lib64/libc++.so (std::__1::__call_once(unsigned long volatile&, void*, void (*)(void*))+164) (BuildId: 3e4354695cf2fa8a0e4865a8855383a4)
+12-17 01:02:18.422 12000 12000 F DEBUG   :       #09 pc 0000000000063640  /system/lib64/libbinder.so (android::defaultServiceManager()+88) (BuildId: 899bf9118a6e017b389061659aa0d1e5)
+12-17 01:02:18.422 12000 12000 F DEBUG   :       #10 pc 0000000000008ce0  /system/bin/dumpsys (main+72) (BuildId: 515963e64a35529330f784201b1612c2)
+12-17 01:02:18.423 12000 12000 F DEBUG   :       #11 pc 0000000000053e8c  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+108) (BuildId: f64aa6b15b86cd3c3cc3dbb56a127865)
+12-17 01:02:18.456  2520  3445 W NativeCrashListener: Couldn't find ProcessRecord for pid 11997
+12-17 01:02:18.456 12000 12000 E crash_dump64: AM data write failed: Broken pipe
+12-17 01:02:18.459  1163  1163 E tombstoned: Tombstone written to: tombstone_26
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: failed to open /data/tombstones/tombstone_26.pb
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: java.io.FileNotFoundException: open failed: ENOENT (No such file or directory)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at android.os.ParcelFileDescriptor.openInternal(ParcelFileDescriptor.java:351)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at android.os.ParcelFileDescriptor.open(ParcelFileDescriptor.java:230)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager.handleProtoTombstone(NativeTombstoneManager.java:166)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager.handleTombstone(NativeTombstoneManager.java:135)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager.-$$Nest$mhandleTombstone(NativeTombstoneManager.java:0)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher.lambda$onEvent$0(NativeTombstoneManager.java:587)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher.$r8$lambda$tfJ_q07NaI9c6UYttszi4EdMJ7Y(NativeTombstoneManager.java:0)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at com.android.server.os.NativeTombstoneManager$TombstoneWatcher$$ExternalSyntheticLambda0.run(R8$$SyntheticClass:0)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at android.os.Handler.handleCallback(Handler.java:958)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at android.os.Handler.dispatchMessage(Handler.java:99)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at android.os.Looper.loopOnce(Looper.java:230)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at android.os.Looper.loop(Looper.java:319)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at android.os.HandlerThread.run(HandlerThread.java:67)
+12-17 01:02:18.462  2520  2986 W NativeTombstoneManager: 	at com.android.server.ServiceThread.run(ServiceThread.java:46)
+12-17 01:02:18.463  2520  2986 E NativeTombstoneManager: Tombstone's UID (0) not an app, ignoring
+12-17 01:02:18.523  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:18,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:18.991  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:18.992  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:19.019  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:19.071  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:19.072  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:19.073  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:19.163  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:19.252  1069  1069 D io_stats: !@   8,0 r 380107 10670209 w 235482 7817660 d 72752 9950500 f 0 34586 iot 425804 0 th 0 0 0 pt 0 inp 0 0 11697.086
+12-17 01:02:19.252  1069  1069 D io_stats: !@ Write_top(KB): kworker/u16:15(9099) 2640
+12-17 01:02:19.319  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
+12-17 01:02:19.681  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 66(66),ch0:95,ch1:20,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:1
+12-17 01:02:19.797 24539 24539 W View    : requestLayout() improperly called by android.widget.FrameLayout{561736a V.E...... ......ID 988,0-1972,1848 #7f0a0866 app:id/qs_frame} during layout: running second layout pass
+12-17 01:02:19.799  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:19.800  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:19.800  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:19.992  1330  1330 E audit   : type=1400 audit(1797440539.986:16583): avc:  denied  { ioctl } for  pid=12007 comm="ps" path="/root/work/fangsong/evidence/2026-12-17-pre-reboot/processes.txt" dev="dm-55" ino=1152580 ioctlcmd=0x5413 scontext=u:r:magisk:s0 tcontext=u:object_r:system_data_file:s0 tclass=file permissive=1 SEPF_SM-X900_12_0001 audit_filtered
+12-17 01:02:19.993  8327  8327 W ProcessState: Not able to get context object on /dev/binder.
+12-17 01:02:19.993  8327  8327 E ServiceManagerCppClient: Waiting 1s on context object on /dev/binder.
+12-17 01:02:20.048  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer  at index 0
+12-17 01:02:20.049  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer Wallpaper BBQ wrapper 5_system#407 at index 1
+12-17 01:02:20.049  1640  1762 D RenderEngine: [SEC_GC_CMN_SF_EFFECTS] drawLayersInternal,1279, Rendering layer com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity$_24681#1969 at index 2
+12-17 01:02:20.053  1640  1870 I VSyncReactor: Current= 120, Period= 120, hwcPeriod= 120
+12-17 01:02:20.131  2520  5134 D SemWifiUsabilityStatsMonitor: onWifiUsabilityStats - seqNum 2331, isSameBssidAndFreq true
+12-17 01:02:20.137  2520  3196 I SemWifiLinkQualityMonitor: Link stat: 1818 / 78 / 1.52 (125) / 413 / -58.0 || 100.0 : 413.00 / 0.5 : 0.66 / 0.55 : 0.04 / G (G) || 0.26 ms / 30.25 Mbps / N || 0 / N / 0 Y / 0 Y
+12-17 01:02:20.279  1502 11413 I sensors-hal: handle_sns_std_sensor_event:335, [SSC_LIGHT] P: 67(67),ch0:95,ch1:19,c:0,w:0,l:384,m:0,br:3,c1:0,c2:0,i:0
