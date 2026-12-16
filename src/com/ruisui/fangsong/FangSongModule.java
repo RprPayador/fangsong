@@ -30,7 +30,7 @@ import org.json.JSONObject;
 
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 50;
+    static final int VERSION = 51;
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final Object lock = new Object();
     static Object page;
@@ -425,7 +425,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     // Render one centre line extracted from FandolFang. The extracted radius
     // controls a fixed pen size, preserving the font's own weight contrast.
-    // No user pen-size multiplier, Chaikin rounding or Kai median is involved.
+    // v51 adds Chaikin sub-division (handwriting flow), a tapered brush
+    // pressure envelope (light entry, firm middle, flicked exit) and a very
+    // slight organic wobble + slant so the skeleton does not look like a
+    // mechanical hairline font.
     static Object buildGlyphStroke(JSONArray stroke, RectF cell, int color, Class<?> sc) throws Exception {
         float radius = (float) stroke.getDouble(0);
         JSONArray points = stroke.getJSONArray(1);
@@ -435,32 +438,63 @@ public class FangSongModule implements IXposedHookLoadPackage {
         float scale = size / 1000f;
         float ox = cell.left + (cell.width() - size) / 2f;
         float oy = cell.top + (cell.height() - size) / 2f;
-        ArrayList<PointF> pts = new ArrayList<PointF>();
+        ArrayList<float[]> raw = new ArrayList<float[]>();
         for (int k = 0; k + 1 < points.length(); k++) {
             JSONArray a = points.getJSONArray(k), b = points.getJSONArray(k + 1);
             float dx = b.getInt(0) - a.getInt(0), dy = b.getInt(1) - a.getInt(1);
-            int sub = Math.max(1, (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 3f));
+            int sub = Math.max(1, (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 6f));
             for (int s = 0; s < sub; s++) {
                 float t = s / (float) sub;
-                pts.add(new PointF(ox + (a.getInt(0) + dx * t) * scale,
-                        oy + (1000f - a.getInt(1) - dy * t) * scale));
+                raw.add(new float[]{ ox + (a.getInt(0) + dx * t) * scale,
+                        oy + (1000f - a.getInt(1) - dy * t) * scale });
             }
         }
         JSONArray last = points.getJSONArray(points.length() - 1);
-        pts.add(new PointF(ox + last.getInt(0) * scale, oy + (1000f - last.getInt(1)) * scale));
-        if (pts.size() < 2) return null;
-        int n = pts.size();
+        raw.add(new float[]{ ox + last.getInt(0) * scale, oy + (1000f - last.getInt(1)) * scale });
+        if (raw.size() < 2) return null;
+        // Chaikin sub-division makes the stroke flow instead of looking like
+        // a polygonal font outline (two rounds keep corners soft but not blobby).
+        for (int it = 0; it < 2 && raw.size() >= 3; it++) {
+            ArrayList<float[]> nx = new ArrayList<float[]>(raw.size() * 2);
+            nx.add(raw.get(0));
+            for (int k = 0; k + 1 < raw.size(); k++) {
+                float[] a = raw.get(k), c = raw.get(k + 1);
+                nx.add(new float[]{ a[0] * 0.75f + c[0] * 0.25f, a[1] * 0.75f + c[1] * 0.25f });
+                nx.add(new float[]{ a[0] * 0.25f + c[0] * 0.75f, a[1] * 0.25f + c[1] * 0.75f });
+            }
+            nx.add(raw.get(raw.size() - 1));
+            raw = nx;
+        }
+        int n = raw.size();
+        float[] xs = new float[n], ys = new float[n];
+        float cx = cell.left + cell.width() / 2f, cy = cell.top + cell.height() / 2f;
+        for (int k = 0; k < n; k++) {
+            float x = raw.get(k)[0], y = raw.get(k)[1];
+            // slight rightward lean (like natural pen posture), tiny wobble
+            x += (y - cy) * 0.045f;
+            float wob = (float) Math.sin(k * 1.7f + radius) * 0.0035f * size;
+            float nx2 = (k + 1 < n) ? raw.get(k + 1)[1] - y : 0f;
+            float ny2 = (k + 1 < n) ? -(raw.get(k + 1)[0] - x) : 0f;
+            float nl = (float) Math.hypot(nx2, ny2);
+            if (nl > 0.001f) { x += nx2 / nl * wob; y += ny2 / nl * wob; }
+            xs[k] = x; ys[k] = y;
+        }
+        PointF[] pts = new PointF[n];
         float[] pres = new float[n];
         int[] ts = new int[n];
         for (int k = 0; k < n; k++) {
+            pts[k] = new PointF(xs[k], ys[k]);
             float t = k / (float) (n - 1);
-            float entry = t < 0.045f ? 0.88f + 0.08f * (t / 0.045f) : 0.96f;
-            float exit = t > 0.94f ? Math.max(0.68f, (1f - t) / 0.06f) : 1f;
-            pres[k] = Math.max(0.68f, entry * exit);
+            // brush envelope: light touchdown, firm middle, flicked exit
+            float env;
+            if (t < 0.08f) env = 0.56f + 0.40f * (t / 0.08f);
+            else if (t > 0.86f) env = 0.96f * (1f - 0.62f * ((t - 0.86f) / 0.14f));
+            else env = 0.94f + 0.05f * (float) Math.sin(Math.PI * (t - 0.08f) / 0.78f);
+            pres[k] = Math.max(0.30f, Math.min(1.0f, env));
             ts[k] = k * 6;
         }
         Object ns = sc.getConstructor(String.class, PointF[].class, float[].class, int[].class)
-                .newInstance(FANGSONG_PEN, pts.toArray(new PointF[0]), pres, ts);
+                .newInstance(FANGSONG_PEN, pts, pres, ts);
         sc.getMethod("setColor", int.class).invoke(ns, color);
         float fixedSize = Math.max(0.55f, Math.min(8f, 2f * radius * scale * 0.95f));
         sc.getMethod("setPenSize", float.class).invoke(ns, fixedSize);
