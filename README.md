@@ -17,6 +17,8 @@
 - 写回使用 `SpenWPage` 公开 `appendObject` / `removeObject`；先完整构造并追加全部新笔画，再删除原笔画；任何一步失败都回滚（删除已追加对象、恢复已删除原对象），不调用隐藏 native 方法。
 - 内存撤销最多 20 次，保存原始笔画快照；进程退出清空；页面切换清空。`ControlActivity` 提供「撤销最近一次仿宋转换」按钮，通过同一签名权限控制链发送 `op=undo` 有序广播；接收器返回明确结果 `ok`/`none`/`failed` 并在界面显示。撤销仅作用于当前 Samsung Notes 页面、当前 Notes 进程内最近一次转换，切换页面或退出 Notes 后历史清空。
 - 跨应用控制：模块声明 `com.ruisui.fangsong.permission.CONTROL`（`protectionLevel="signature"`）并在自身清单请求该权限；Notes 进程内动态接收器在 API 33+ 用 `registerReceiver(..., broadcastPermission, Handler, RECEIVER_EXPORTED)` 创建，只接受同签名发送者；Notes 无需声明该权限。第三方 App 和普通 `adb shell` 无该签名权限，不能 on/off/undo/status。
+- 控制通道早期初始化：仅在 `com.samsung.android.app.notes` 的 `handleLoadPackage` 中记录 scope、尝试 `ActivityThread`/`AndroidAppHelper` 取 context、提前注册接收器并加载设置；若 context 尚未就绪，在主 Looper 上有限重试（不 hook 系统框架）。`getObjectList` 回调在空列表/空白页返回前也会确保注册和设置加载，因此空白页也能 `status` 返回 `auto=false`、`on/off` 持久保存、`undo` 返回 `none`。控制 App 等非 Notes 包只记录忽略日志，绝不安装 Samsung hook。
+- `ControlActivity` 在 `onResume` 重新查询状态；`on/off/status/undo` 全部使用带结果确认的有序广播（`receiverPermission=null`），`on/off` 仅在收到 Notes 确认后显示最终状态，未送达时显示未确认。
 
 ## 构建与测试（仅主机 chroot，不安装）
 
@@ -25,11 +27,11 @@ bash test.sh    # 纯 Java 核心测试 + 控制面静态检查
 bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，不安装
 ```
 
-`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 102，versionName `6.0-safety-r3`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
+`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 103，versionName `6.0-safety-r4`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
 
 ## 控制（不用 adb）
 
-桌面入口 **「仿宋手写开关」**（独立模块 App `com.ruisui.fangsong` 的 `ControlActivity`）可查看 Notes 返回的 `auto` 状态、关闭、开启、**撤销最近一次仿宋转换**、打开三星笔记。撤销按钮通过同一签名权限控制链发送 `op=undo` 有序广播，界面显示 `ok`（撤销成功）/`none`（无可撤销）/`failed`（撤销失败）或未收到 Notes 回应；说明文字明确撤销仅作用于当前页面、当前 Notes 进程内最近一次转换。它使用自身签名权限发送 `com.ruisui.fangsong.OP` 广播给 Notes 进程内的动态接收器；接收器只在 API 33+ 以 `RECEIVER_EXPORTED` + `broadcastPermission=com.ruisui.fangsong.permission.CONTROL` 注册，因此只有同签名模块 App 能控制、查询或撤销，Notes 不需要声明该权限。
+桌面入口 **「仿宋手写开关」**（独立模块 App `com.ruisui.fangsong` 的 `ControlActivity`）在返回前台时自动刷新状态，可查看 Notes 返回的 `auto` 状态、关闭、开启（均等待 Notes 有序广播确认）、**撤销最近一次仿宋转换**、打开三星笔记。撤销按钮通过同一签名权限控制链发送 `op=undo` 有序广播，界面显示 `ok`（撤销成功）/`none`（无可撤销）/`failed`（撤销失败）或未收到 Notes 回应；说明文字明确撤销仅作用于当前页面、当前 Notes 进程内最近一次转换。它使用自身签名权限发送 `com.ruisui.fangsong.OP` 广播给 Notes 进程内的动态接收器；接收器只在 API 33+ 以 `RECEIVER_EXPORTED` + `broadcastPermission=com.ruisui.fangsong.permission.CONTROL` 注册，因此只有同签名模块 App 能控制、查询或撤销，Notes 不需要声明该权限。
 
 普通 `am broadcast -a com.ruisui.fangsong.OP ...`（adb shell）不具备该签名权限，不会被接收器处理，不应当作为控制入口。日志过滤 `FangSong`。
 
@@ -46,5 +48,5 @@ bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，�
 ## 尚未验证
 
 - 未在真实三星笔记/LSPosed 环境运行，因此 hook 是否在目标 Notes 版本被调用、识别器实际返回值与字符索引格式、Samsung SDK 构造器/页面方法兼容性、真笔压感与侧键、内存占用与真实撤销行为均未验证。
-- 跨应用控制及撤销按钮仅完成静态验证（签名权限声明、`RECEIVER_EXPORTED`、`broadcastPermission`、ControlActivity 状态/undo 发送链与结果分支、撤销按钮存在性）与主机协议测试；真机上权限是否自动授予、Notes 进程动态接收器是否送达 on/off/status/undo 有序广播、undo 结果回传与 UI 显示、第三方 App/adb 是否确实被拒绝，仍需隔离真机冒烟验证。
+- 跨应用控制、早期初始化/空列表分支、`onResume` 刷新、on/off/status/undo 有序广播确认链与撤销按钮仅完成源码/静态验证和主机协议测试（`tools/check_control_security.sh` 明确标注 source/static only）；**尚未有真机测试通过结论**，真机上权限自动授予、Notes 空页/前台送达与结果回传、第三方 App/adb 拒绝等由主 agent 在真机验证。
 - 需要后续在隔离环境（备份、用户授权、可回滚）中做真机冒烟；本分支不包含真机安装或试验。

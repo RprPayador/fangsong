@@ -2,4 +2,4 @@ warning: [options] bootstrap class path not set in conjunction with -source 8
 1 warning
 OK: 150 assertions passed
 APK manifest: signature permission + uses-permission verified
-CONTROL_STATIC_CHECKS_OK
+CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)

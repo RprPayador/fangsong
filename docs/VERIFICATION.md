@@ -1,4 +1,4 @@
-# 重建后验证记录（含跨应用控制与界面撤销复审修复）
+# 重建后验证记录（含跨应用控制、界面撤销、早期初始化与空列表修复）
 
 环境：本机 Ubuntu 24.04 arm64 chroot，仅主机侧构建与 JVM/静态测试；未连接、未安装到平板。
 
@@ -12,7 +12,7 @@
 
 ## 2. 核心 + 控制协议测试（`bash test.sh`）
 
-结果：`OK: 150 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK`。
+结果：`OK: 150 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)`。
 日志：`evidence/rebuild-verification/test.log`。
 
 覆盖：
@@ -40,20 +40,25 @@
 | `ControlActivity` 撤销入口 | 通过 | 静态检查：存在按钮「撤销最近一次仿宋转换」与 `undoLast()`；`undoLast` 内先 `hasControlPermission()` 守卫，使用 `OP_UNDO` + `sendOrderedBroadcast(intent, null, ...)`；无新增权限/无放开 receiverPermission |
 | Notes 端 undo 结果回传 | 通过 | 静态检查：`doUndoLocked()` 返回 `UNDO_OK`/`UNDO_NONE`/`UNDO_FAILED`；`handleBroadcast` 写 `EXTRA_UNDO_RESULT`、设置 `RESULT_HANDLED` 与 `undo=...` resultData；status 使用 `EXTRA_AUTO` |
 | 撤销 UI 反馈与作用域说明 | 通过 | 静态检查：包含成功/无可撤销/失败三类显示分支及「当前 Samsung Notes 页面」「当前 Notes 进程内最近一次转换」说明文案 |
+| Notes 作用域与日志 | 通过 | 静态检查 `handleLoadPackage` 先判断 `HOST_PACKAGE` 才初始化 Samsung bridge/hook/接收器；模块自身包只输出 ignore 日志并返回，不安装 hook |
+| 早期初始化与无框架 hook 重试 | 通过 | 静态检查 Notes 分支 `handleLoadPackage` 先 `ensureEnvironmentLocked` + `regReceiverLocked`；`ensureEnvironmentLocked` 支持 `ActivityThread`/`AndroidAppHelper`；context 未就绪时主 Looper 有限重试（40×250ms，fail-closed）；无系统框架 hook |
+| 空白页/空列表控制可用 | 通过 | 静态检查 `onPageObjects` 在 `if (list.isEmpty()) return;` 之前执行环境初始化与接收器注册；`handleBroadcast` 的 `status` 分支不依赖 page/list，`on/off` 不依赖笔迹，`undo` 在 page 空/历史空时返回 `UNDO_NONE` |
+| on/off 有序广播确认 | 通过 | 静态检查模块对 on/off 设置 `RESULT_HANDLED` + `EXTRA_AUTO`；`ControlActivity.setAuto` 使用 `sendOrderedBroadcast(intent, null, ...)`，无 `sendBroadcast`，仅按 Notes 返回的 `auto` 显示确认状态/未确认 |
+| 返回前台刷新 | 通过 | 静态检查 `ControlActivity.onResume` 调用 `queryStatus()` |
 | 其余安全边界 | 通过 | `src/` 仅 1 处 `XposedBridge.hookMethod`、无 `hookAllMethods`、无 `WPage_`/`/dev`/`/proc`/`/sys`/挂载/binder/系统字体/启动脚本等 token；无危险广播 op |
 
 ### 仅静态/主机验证，必须真机验证的事项
 
-- 上述接收器 flag、broadcaster permission、撤销按钮、undo 结果 extras/UI 分支只通过源码/清单/APK 清单静态验证和主机 JVM 协议测试；**未在 Android 运行时执行**。
-- 必须真机验证：signature 权限是否自动授予模块 App；`broadcastPermission` 是否使 ControlActivity 的 on/off/status/undo 广播成功送达 Notes 进程动态接收器；`RECEIVER_EXPORTED` 在 Android 14 上是否允许跨进程送达；有序广播 status/undo 结果是否返回并在界面正确显示成功/无可撤销/失败；点击撤销按钮后当前页面最近一次转换是否真正恢复（且切换页面/退出 Notes 后显示无可撤销）；第三方 App 与普通 `adb shell` 是否被拒绝；Notes 不需要也不声明该权限是否成立。
+- 上述接收器 flag、broadcaster permission、早期初始化/主 Looper 重试、空列表注册、status 无 page 返回、on/off 有序确认、onResume 刷新、撤销按钮与 undo 结果 extras/UI 分支**全部只通过源码/清单/APK 清单静态验证和主机 JVM 协议测试**，脚本输出明确标注 `source/static only`；**不是真机验证，也没有伪造真机通过结论**。
+- 真机验证由主 agent 做：signature 权限是否自动授予模块 App；Notes 新进程无页面/空页时是否已输出 `receiver registered`/`settings loaded` 并响应 `status`（含 `auto=false`）、`on/off` 持久保存、空白页 `undo` 返回 `none`；`broadcastPermission` 与 `RECEIVER_EXPORTED` 在 Android 14 上是否允许 ControlActivity 跨进程送达；有序广播 on/off/status/undo 结果与 UI 确认/刷新是否正确；点击撤销按钮后当前页面最近一次转换是否真正恢复；第三方 App 与普通 `adb shell` 是否被拒绝；Notes 不需要也不声明该权限是否成立；以及 Notes hook/识别器映射/真笔渲染等运行时行为。
 
 ## 4. 构建验证（`bash build.sh`）
 
 - 构建成功，产物：`build/fangsong-p0.apk`，大小 2,564,556 字节。
-- SHA-256：`1026d69ac5a17b30ff9b42e38a2bf67aeea0433e959922b839f950e8da4e431e`。
+- SHA-256：`07dafdde0de737cbe3e2c335beabdb9e75473fd207c113cdf863033f7941d110`。
 - 日志/哈希：`evidence/rebuild-verification/build.log`、`apk.sha256`。
 - APK 内容：`AndroidManifest.xml`、`assets/glyphs.txt`、`assets/xposed_init`（`com.ruisui.fangsong.FangSongModule`）、`classes.dex`、签名文件。
-- 清单：package `com.ruisui.fangsong`，versionCode 102，versionName `6.0-safety-r3`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
+- 清单：package `com.ruisui.fangsong`，versionCode 103，versionName `6.0-safety-r4`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
 - 未执行安装、adb、设备操作。
 
 ## 5. 签名检查（离线）
@@ -69,5 +74,5 @@
 ## 7. 尚未验证（真实设备/运行时）
 
 - 未在真实三星笔记/LSPosed 环境安装或运行，所以 `SpenWPage.getObjectList()` 是否在该 Notes 版本被调用、识别器返回的候选零/字符索引格式、SDK 公开构造器与方法兼容性、实际字形渲染效果、真笔压感/侧键、LSPosed 日志与实际撤销/回滚行为均未验证。
-- 跨应用控制权限/送达/拒绝行为及新增的界面撤销按钮/undo 结果回传/UI 反馈仅静态验证，需真机冒烟。
+- 空页早期初始化/接收器注册、跨应用权限送达/拒绝、界面撤销按钮/undo 结果回传/UI 反馈、on/off 有序确认、onResume 刷新仅静态验证，需主 agent 真机冒烟验证。
 - 需后续在隔离、可回滚、经用户授权的环境中做真机冒烟；本分支按要求未安装、未重启、未触碰任何系统文件。

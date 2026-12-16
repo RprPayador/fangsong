@@ -17,6 +17,11 @@ def read(path):
 def norm(text):
     return re.sub(r"\s+", " ", text)
 
+def method_body(text, header_pattern):
+    m = re.search(header_pattern + r"[^{]*\{(.*?)\n    \}", text, re.S)
+    assert m is not None, "method not found: " + header_pattern
+    return m.group(1)
+
 # 1. Manifest: signature-level custom permission requested by the module app.
 tree = ET.parse(root / "AndroidManifest.xml")
 manifest = tree.getroot()
@@ -37,7 +42,7 @@ acts = [e for e in manifest.findall(".//activity")
 assert len(acts) == 1 and acts[0].attrib.get(ANDROID + "exported") == "true", \
     "ControlActivity launcher entry missing"
 
-# 2. Protocol constants/allow-list.
+# 2. Protocol constants/allow-list and explicit result codes.
 protocol = read("src/com/ruisui/fangsong/core/ControlProtocol.java")
 assert 'ACTION = "%s"' % ACTION in protocol
 assert 'PERMISSION = "%s"' % PERM in protocol
@@ -70,57 +75,116 @@ assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
     "pre-33 fallback must still pass broadcaster permission"
 assert module_n.count("XposedBridge.hookMethod(") == 1, "exactly one targeted hook expected"
 assert "hookAllMethods" not in module
-assert "ControlProtocol.isAllowedOp(op)" in module_n
-assert "values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled)" in module_n
-assert "private static String doUndoLocked()" in module
-assert "return ControlProtocol.UNDO_NONE" in module
-assert "return ControlProtocol.UNDO_OK" in module
-assert "return ControlProtocol.UNDO_FAILED" in module
-assert "ControlProtocol.OP_UNDO.equals(op)" in module_n
-assert "String undo = doUndoLocked()" in module_n
-assert "values.putString(ControlProtocol.EXTRA_UNDO_RESULT, undo)" in module_n
-assert 'self.setResultData("undo=" + undo)' in module_n
-assert "self.setResultCode(ControlProtocol.RESULT_HANDLED)" in module_n
 for bad in ("WPage_", "addstroke", "tryconvert", "formula", "inktest", "redall",
             "SpenObjectFormula", "SpenHme", "/dev", "/proc", "/sys", "mount", "binder"):
     assert bad not in module, "forbidden scope token in module: " + bad
 
-# 4. ControlActivity sender chain in the separate module app process.
+# 4. Notes-only lifecycle: early control init and blank-list availability.
+load_body = norm(method_body(module, r"public void handleLoadPackage\(XC_LoadPackage\.LoadPackageParam lp\)"))
+assert "if (lp == null) return;" in load_body
+assert "!HOST_PACKAGE.equals(lp.packageName)" in load_body
+assert "ignore module package" in load_body and "no Samsung hooks" in load_body
+assert 'log("handleLoadPackage Notes v" + VERSION)' in load_body
+assert load_body.index("!HOST_PACKAGE.equals(lp.packageName)") < load_body.index("SamsungBridge.init")
+assert load_body.index("HOST_PACKAGE.equals(lp.packageName)") < load_body.index("ensureEnvironmentLocked()")
+assert load_body.index("ensureEnvironmentLocked()") < load_body.index("installHook")
+assert load_body.index("regReceiverLocked()") < load_body.index("installHook")
+assert "scheduleInitRetryLocked()" in load_body
+
+env_body = norm(method_body(module, r"private static void ensureEnvironmentLocked\(\)"))
+assert "ActivityThread" in env_body and "currentApplication" in env_body
+assert "AndroidAppHelper" in env_body
+assert "loadSettingsLocked()" in env_body
+retry_body = norm(method_body(module, r"private static void scheduleInitRetryLocked\(\)"))
+assert "INIT_RETRY_LIMIT" in retry_body and "postDelayed" in retry_body
+assert "Looper.getMainLooper()" in retry_body
+assert "ensureEnvironmentLocked()" in retry_body and "regReceiverLocked()" in retry_body
+
+page_body = norm(method_body(module, r"private static void onPageObjects\(XC_MethodHook\.MethodHookParam p\)"))
+assert "ensureEnvironmentLocked()" in page_body
+assert "if (!reg) regReceiverLocked()" in page_body
+assert page_body.index("ensureEnvironmentLocked()") < page_body.index("if (list.isEmpty()) return;")
+assert page_body.index("if (!reg) regReceiverLocked()") < page_body.index("if (list.isEmpty()) return;")
+
+# 5. Broadcast responses do not depend on non-empty page/list.
+hb_body = norm(method_body(module, r"private static void handleBroadcast\(BroadcastReceiver self, Intent intent\)"))
+assert "ControlProtocol.isAllowedOp(op)" in hb_body
+assert "ControlProtocol.OP_STATUS.equals(op)" in hb_body
+assert "ControlProtocol.OP_ON.equals(op)" in hb_body and "ControlProtocol.OP_OFF.equals(op)" in hb_body
+assert "ControlProtocol.OP_UNDO.equals(op)" in hb_body
+assert hb_body.count("self.setResultCode(ControlProtocol.RESULT_HANDLED)") >= 3
+assert hb_body.count("self.setResultExtras(values)") >= 3
+assert "values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled)" in hb_body
+assert "values.putString(ControlProtocol.EXTRA_UNDO_RESULT, undo)" in hb_body
+assert 'self.setResultData("auto=" + autoEnabled)' in hb_body
+assert 'self.setResultData("undo=" + undo)' in hb_body
+status_start = hb_body.index("ControlProtocol.OP_STATUS.equals(op)")
+onoff_start = hb_body.index("ControlProtocol.OP_ON.equals(op)")
+status_block = hb_body[status_start:onoff_start]
+assert "page == null" not in status_block and "list.isEmpty" not in status_block, \
+    "status must not depend on page/list"
+
+undo_body = norm(method_body(module, r"private static String doUndoLocked\(\)"))
+assert "if (page == null || undoStack.isEmpty())" in undo_body
+assert "return ControlProtocol.UNDO_NONE" in undo_body
+assert undo_body.index("if (page == null || undoStack.isEmpty())") < undo_body.index("Replacement.replace")
+assert "return ControlProtocol.UNDO_OK" in undo_body
+assert "return ControlProtocol.UNDO_FAILED" in undo_body
+
+# 6. ControlActivity sender chain in the separate module app process.
 activity = read("src/com/ruisui/fangsong/ControlActivity.java")
 activity_n = norm(activity)
 assert "ControlProtocol.ACTION" in activity
+assert "ControlProtocol.EXTRA_OP" in activity
 assert "ControlProtocol.OP_ON" in activity and "ControlProtocol.OP_OFF" in activity
-assert "ControlProtocol.OP_STATUS" in activity
+assert "ControlProtocol.OP_STATUS" in activity and "ControlProtocol.OP_UNDO" in activity
 assert 'checkSelfPermission(ControlProtocol.PERMISSION)' in activity
-assert "sendBroadcast(intent)" in activity_n
-assert activity_n.count("sendOrderedBroadcast(intent, null,") >= 2, \
-    "status and undo must pass null receiverPermission (Notes must not need permission)"
+assert "sendBroadcast(" not in activity_n, "all control sends must be confirmable ordered broadcasts"
+assert activity_n.count("sendOrderedBroadcast(intent, null,") >= 3, \
+    "on/off/status/undo must pass null receiverPermission (Notes must not need permission)"
 assert ACTION not in activity, "activity should use shared ControlProtocol.ACTION"
+
+setauto = method_body(activity, r"private void setAuto\(boolean enabled\)")
+setauto_n = norm(setauto)
+assert "ControlProtocol.OP_ON" in setauto_n and "ControlProtocol.OP_OFF" in setauto_n
+assert "sendOrderedBroadcast(intent, null," in setauto_n
+assert "ControlProtocol.RESULT_HANDLED" in setauto_n and "ControlProtocol.EXTRA_AUTO" in setauto_n
+assert "if (actual == enabled)" in setauto_n
+assert "Notes 已确认" in setauto, "on/off UI must show confirmed Notes result"
+assert "handler.postDelayed" not in setauto_n
+
+query = method_body(activity, r"private void queryStatus\(\)")
+query_n = norm(query)
+assert "ControlProtocol.OP_STATUS" in query_n
+assert "sendOrderedBroadcast(intent, null," in query_n
+assert "ControlProtocol.RESULT_HANDLED" in query_n and "ControlProtocol.EXTRA_AUTO" in query_n
+
+onres = norm(method_body(activity, r"@Override protected void onResume\(\)"))
+assert "super.onResume()" in onres and "queryStatus()" in onres, \
+    "ControlActivity must refresh status on returning to foreground"
+
 assert 'button("撤销最近一次仿宋转换"' in activity, "visible undo button missing"
 assert "undoLast()" in activity
-assert "ControlProtocol.OP_UNDO" in activity
 assert "ControlProtocol.EXTRA_UNDO_RESULT" in activity
 assert "ControlProtocol.UNDO_OK" in activity and "ControlProtocol.UNDO_NONE" in activity
-assert "ControlProtocol.RESULT_HANDLED" in activity
-assert "ControlProtocol.EXTRA_AUTO" in activity
-undo_method = re.search(r"private void undoLast\(\)\s*\{(.*?)\n    \}", activity, re.S)
-assert undo_method is not None, "undoLast method not found"
-undo_body = norm(undo_method.group(1))
-assert "if (!hasControlPermission())" in undo_body, "undo must check signature permission"
-assert "sendOrderedBroadcast(intent, null," in undo_body, "undo send chain must keep null receiverPermission"
+undo_act = norm(method_body(activity, r"private void undoLast\(\)"))
+assert "if (!hasControlPermission())" in undo_act
+assert "ControlProtocol.OP_UNDO" in undo_act
+assert "sendOrderedBroadcast(intent, null," in undo_act
+assert "ControlProtocol.RESULT_HANDLED" in undo_act and "ControlProtocol.EXTRA_UNDO_RESULT" in undo_act
 for ui_text in ("撤销成功", "无可撤销", "撤销失败", "当前 Samsung Notes 页面", "当前 Notes 进程内最近一次转换"):
     assert ui_text in activity, "missing undo UI feedback/scope text: " + ui_text
 for bad in ("addstroke", "tryconvert", "formula", "inktest", "redall"):
     assert bad not in activity, "dangerous op in activity: " + bad
 
-# 5. Existing loop safety boundary remains in src.
+# 7. Existing loop safety boundary remains in src.
 src = "\n".join(p.read_text(encoding="utf-8")
                 for p in sorted((root / "src").rglob("*.java")))
 assert "hookAllMethods" not in src
 for bad in ("/dev", "/proc", "/sys", "WPage_", "system/fonts", "init.rc"):
     assert bad not in src, "forbidden system token in src: " + bad
 
-# 6. Optional APK check: compiled manifest keeps signature protection.
+# 8. Optional APK check: compiled manifest keeps signature protection.
 apk = root / "build/fangsong-p0.apk"
 aapt = pathlib.Path("/usr/lib/android-sdk/build-tools/29.0.3/aapt")
 if apk.exists() and aapt.exists():
@@ -136,5 +200,6 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)")
+
 PY

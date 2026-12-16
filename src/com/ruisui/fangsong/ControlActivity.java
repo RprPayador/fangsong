@@ -77,7 +77,11 @@ public class ControlActivity extends Activity {
         scroll.addView(content);
         scroll.setBackgroundColor(Color.WHITE);
         setContentView(scroll);
-        queryStatus();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (stateView != null) queryStatus();
     }
 
     private void openNotes() {
@@ -101,13 +105,32 @@ public class ControlActivity extends Activity {
         }
         Intent intent = new Intent(ControlProtocol.ACTION)
                 .putExtra(ControlProtocol.EXTRA_OP, enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
+        stateView.setText(enabled ? "正在请求开启…" : "正在请求关闭…");
+        stateView.setTextColor(Color.rgb(25, 25, 25));
         // Sender-side permission is granted by uses-permission in our own
-        // manifest; the receiver checks it via broadcastPermission.
-        sendBroadcast(intent);
-        stateView.setText(enabled ? "正在开启…" : "正在关闭…");
-        handler.postDelayed(new Runnable() {
-            @Override public void run() { queryStatus(); }
-        }, 400);
+        // manifest; the receiver checks it via broadcastPermission. Use an
+        // ordered broadcast so the UI only reports the confirmed Notes state.
+        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                if (getResultCode() != ControlProtocol.RESULT_HANDLED || extras == null
+                        || !extras.containsKey(ControlProtocol.EXTRA_AUTO)) {
+                    stateView.setText("未收到三星笔记回应，开关状态未确认。请先打开三星笔记，再返回这里操作。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                    return;
+                }
+                boolean actual = extras.getBoolean(ControlProtocol.EXTRA_AUTO, false);
+                if (actual == enabled) {
+                    stateView.setText(actual
+                            ? "已开启自动转换（Notes 已确认）。"
+                            : "已关闭自动转换（安全，Notes 已确认）。");
+                    stateView.setTextColor(actual ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
+                } else {
+                    stateView.setText("Notes 返回的开关状态与请求不一致：auto=" + actual);
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                }
+            }
+        }, handler, Activity.RESULT_CANCELED, null, null);
     }
 
     private void queryStatus() {

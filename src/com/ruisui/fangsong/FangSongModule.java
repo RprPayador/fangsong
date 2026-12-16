@@ -32,11 +32,13 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 100;
+    static final int VERSION = 103;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
     static final int UNDO_LIMIT = 20;
+    static final int INIT_RETRY_LIMIT = 40;
+    static final long INIT_RETRY_MS = 250L;
 
     static final Object lock = new Object();
     static Context appCtx;
@@ -53,6 +55,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean reg = false;
     static Handler mainHandler;
     static Runnable pendingTask;
+    static int initRetryCount = 0;
     static GlyphRepository glyphs;
 
     static Object recognizer;
@@ -103,8 +106,23 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) throws Throwable {
-        if (lp == null || !HOST_PACKAGE.equals(lp.packageName)) return;
+        if (lp == null) return;
+        if (!HOST_PACKAGE.equals(lp.packageName)) {
+            if (MODULE_PACKAGE.equals(lp.packageName)) {
+                log("ignore module package " + lp.packageName + "; no Samsung hooks");
+            }
+            return;
+        }
         hostCl = lp.classLoader;
+        log("handleLoadPackage Notes v" + VERSION);
+        // Start the control channel as early as possible. If the Application
+        // context is not attached yet, scheduleInitRetryLocked() retries on the
+        // main looper without hooking any framework class.
+        synchronized (lock) {
+            ensureEnvironmentLocked();
+            if (!reg) regReceiverLocked();
+            scheduleInitRetryLocked();
+        }
         try {
             SamsungBridge.init(lp.classLoader);
             bridgeReady = true;
@@ -147,12 +165,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static void onPageObjects(XC_MethodHook.MethodHookParam p) {
         Object result = p.getResult();
-        if (!(result instanceof List) || p.thisObject == null) return;
-        List<?> list = (List<?>) result;
-        if (list.isEmpty()) return; // ignore background/empty-page probes
         synchronized (lock) {
             if (modifying) return;
+            // Empty/background pages must still initialize the control channel
+            // so status/on/off/undo work before any ink exists.
             ensureEnvironmentLocked();
+            if (!reg) regReceiverLocked();
+            if (!reg && appCtx == null) scheduleInitRetryLocked();
+            if (!(result instanceof List) || p.thisObject == null) return;
+            List<?> list = (List<?>) result;
+            if (list.isEmpty()) return;
             String id = null;
             try {
                 Object v = p.thisObject.getClass().getMethod("getId").invoke(p.thisObject);
@@ -193,7 +215,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     cancelPendingLocked();
                 }
             }
-            if (!reg) regReceiverLocked();
         }
     }
 
@@ -207,7 +228,43 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 logT("currentApplication", t);
             }
         }
+        if (appCtx == null) {
+            try {
+                Object ctx = Class.forName("android.app.AndroidAppHelper")
+                        .getMethod("currentApplication").invoke(null);
+                if (ctx instanceof Context) appCtx = (Context) ctx;
+            } catch (Throwable t) {
+                logT("AndroidAppHelper.currentApplication", t);
+            }
+        }
         if (appCtx != null) loadSettingsLocked();
+    }
+
+    private static void scheduleInitRetryLocked() {
+        if (reg || (appCtx != null && settingsLoaded)) {
+            if (reg) initRetryCount = 0;
+            return;
+        }
+        if (initRetryCount >= INIT_RETRY_LIMIT) {
+            log("init retry limit reached; control receiver remains fail-closed");
+            return;
+        }
+        try {
+            if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+            initRetryCount++;
+            mainHandler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    synchronized (lock) {
+                        if (reg) return;
+                        ensureEnvironmentLocked();
+                        if (!reg) regReceiverLocked();
+                        if (!reg) scheduleInitRetryLocked();
+                    }
+                }
+            }, INIT_RETRY_MS);
+        } catch (Throwable t) {
+            logT("scheduleInitRetry", t);
+        }
     }
 
     private static void loadSettingsLocked() {
@@ -553,6 +610,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 log("receiver registered (pre-33) broadcasterPermission=" + ControlProtocol.PERMISSION);
             }
             reg = true;
+            initRetryCount = 0;
         } catch (Throwable t) {
             logT("regReceiver fail-closed", t);
         }
@@ -578,19 +636,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             + " lastSeen=" + lastSeenSize
                             + " list=" + (lastList == null ? -1 : lastList.size())
                             + " page=" + (page != null) + " undo=" + undoStack.size());
-                } else if (ControlProtocol.OP_ON.equals(op)) {
-                    autoEnabled = true;
-                    saveAutoLocked(true);
-                    int n = lastList == null ? 0 : lastList.size();
-                    autoBaseline = n;
-                    lastSeenSize = n;
+                } else if (ControlProtocol.OP_ON.equals(op) || ControlProtocol.OP_OFF.equals(op)) {
+                    boolean enable = ControlProtocol.OP_ON.equals(op);
+                    autoEnabled = enable;
+                    saveAutoLocked(enable);
+                    if (enable) {
+                        int n = lastList == null ? 0 : lastList.size();
+                        autoBaseline = n;
+                        lastSeenSize = n;
+                        log("auto ON baseline=" + n);
+                    } else {
+                        log("auto OFF");
+                    }
                     cancelPendingLocked();
-                    log("auto ON baseline=" + n);
-                } else if (ControlProtocol.OP_OFF.equals(op)) {
-                    autoEnabled = false;
-                    saveAutoLocked(false);
-                    cancelPendingLocked();
-                    log("auto OFF");
+                    Bundle values = new Bundle();
+                    values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled);
+                    self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                    self.setResultData("auto=" + autoEnabled);
+                    self.setResultExtras(values);
+                    log("op " + op + " confirmed auto=" + autoEnabled);
                 } else if (ControlProtocol.OP_UNDO.equals(op)) {
                     String undo = doUndoLocked();
                     Bundle values = new Bundle();
