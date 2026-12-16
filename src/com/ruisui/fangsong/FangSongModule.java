@@ -1,6 +1,9 @@
 package com.ruisui.fangsong;
 
 import android.content.BroadcastReceiver;
+import android.graphics.Bitmap;
+import android.graphics.PointF;
+import android.util.Size;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -11,7 +14,9 @@ import android.os.Looper;
 import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.Geom;
+import com.ruisui.fangsong.core.FormulaGate;
 import com.ruisui.fangsong.core.GlyphRenderer;
+import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.Replacement;
 import com.ruisui.fangsong.core.StrokeSpec;
@@ -33,7 +38,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 105;
+    static final int VERSION = 106;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -54,6 +59,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Method pageGetIdMethod;
     static Method pageGetRuntimeHandleMethod;
     static boolean autoEnabled = false;
+    static InkStyle inkStyle = InkStyle.STANDARD;
+    static boolean mixedEnabled = false;
+    static boolean formulaEnabled = false;
     static boolean settingsLoaded = false;
     static boolean modifying = false;
     static boolean reg = false;
@@ -318,10 +326,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void loadSettingsLocked() {
         if (settingsLoaded || appCtx == null) return;
         try {
-            autoEnabled = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .getBoolean("auto", false);
+            android.content.SharedPreferences prefs =
+                    appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE);
+            autoEnabled = prefs.getBoolean("auto", false);
+            inkStyle = InkStyle.byKey(prefs.getString("inkStyle", InkStyle.KEY_STANDARD));
+            mixedEnabled = prefs.getBoolean("mixed", false);
+            formulaEnabled = prefs.getBoolean("formula", false);
             settingsLoaded = true;
-            log("settings loaded: auto=" + autoEnabled);
+            log("settings loaded: auto=" + autoEnabled + " inkStyle=" + inkStyle.key
+                    + " mixed=" + mixedEnabled + " formula=" + formulaEnabled);
         } catch (Throwable t) {
             logT("settings load", t);
         }
@@ -336,6 +349,28 @@ public class FangSongModule implements IXposedHookLoadPackage {
             else log("setting save failed: auto=" + value);
         } catch (Throwable t) {
             logT("setting save auto", t);
+        }
+    }
+
+    private static void saveStringLocked(String key, String value) {
+        if (appCtx == null) return;
+        try {
+            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putString(key, value).commit();
+            log("setting saved: " + key + "=" + value + " ok=" + ok);
+        } catch (Throwable t) {
+            logT("setting save " + key, t);
+        }
+    }
+
+    private static void saveBoolLocked(String key, boolean value) {
+        if (appCtx == null) return;
+        try {
+            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean(key, value).commit();
+            log("setting saved: " + key + "=" + value + " ok=" + ok);
+        } catch (Throwable t) {
+            logT("setting save " + key, t);
         }
     }
 
@@ -470,7 +505,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) throws Exception {
                 if (glyphs == null) throw new IllegalStateException("glyph repository not loaded");
-                return GlyphRenderer.render(glyphs.getGlyph(ch), cell, color);
+                return GlyphRenderer.render(glyphs.getGlyph(ch), cell, color, inkStyle);
             }
             @Override public Object create(StrokeSpec spec) throws Exception {
                 return SamsungBridge.createStroke(spec);
@@ -493,8 +528,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 snapshot.clear();
             }
         };
+        Converter.FormulaFactory<Object> formulaFactory = new Converter.FormulaFactory<Object>() {
+            @Override public String recognizeLatex(List<Object> strokes) throws Exception {
+                return recognizeLatexLocked(strokes);
+            }
+            @Override public List<Object> buildObjects(String latex, Geom.Box box, int color) throws Exception {
+                return buildFormulaObjectsLocked(latex, box, color);
+            }
+        };
         Converter<Object> converter = new Converter<Object>(
-                recognizerAdapter, factory, PAGE_OPS, adapter, observer);
+                recognizerAdapter, factory, PAGE_OPS, adapter, observer,
+                formulaFactory, mixedEnabled, formulaEnabled);
         return converter.convertLine(line);
     }
 
@@ -505,6 +549,87 @@ public class FangSongModule implements IXposedHookLoadPackage {
         while (undoStack.size() > UNDO_LIMIT) undoStack.remove(0);
         log("undo: saved originals=" + snapshot.size() + " added=" + additions.size()
                 + " depth=" + undoStack.size());
+    }
+
+    /**
+     * Optional formula path: Samsung's own HME models already released into the
+     * Notes files dir. Everything is read-only and failure simply keeps ink.
+     */
+    private static String recognizeLatexLocked(List<Object> strokes) throws Exception {
+        java.io.File model = new java.io.File(appCtx.getFilesDir(), "hme");
+        if (!new java.io.File(model, "hme_language.dat").isFile()
+                || !new java.io.File(model, "PcmgLstm.dat").isFile()) {
+            log("formula: HME model missing at " + model);
+            return "";
+        }
+        ArrayList<ArrayList<PointF>> paths = new ArrayList<ArrayList<PointF>>();
+        for (Object o : strokes) {
+            if (!SamsungBridge.isStroke(o)) continue;
+            PointF[] pts = (PointF[]) SamsungBridge.strokeClass().getMethod("getPoints").invoke(o);
+            if (pts == null || pts.length == 0) continue;
+            ArrayList<PointF> one = new ArrayList<PointF>(pts.length);
+            for (PointF p : pts) one.add(new PointF(p.x, p.y));
+            paths.add(one);
+        }
+        if (paths.isEmpty()) return "";
+        Class<?> hc = Class.forName(
+                "com.samsung.android.sdk.pen.recogengine.hme.SpenHmeRecognizerLatex", false, hostCl);
+        Object h = null;
+        try {
+            h = hc.getConstructor(String.class).newInstance(model.getAbsolutePath());
+            Object latex = hc.getMethod("recognize", ArrayList.class).invoke(h, paths);
+            return latex instanceof String ? ((String) latex).trim() : "";
+        } finally {
+            if (h != null) try { hc.getMethod("close").invoke(h); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static List<Object> buildFormulaObjectsLocked(String latex, Geom.Box box, int color)
+            throws Exception {
+        Bitmap bitmap = renderFormulaBitmapLocked(latex, color, box);
+        Object image = SamsungBridge.createFormulaImage(bitmap, box, color, latex);
+        ArrayList<Object> out = new ArrayList<Object>();
+        out.add(image);
+        return out;
+    }
+
+    private static Bitmap renderFormulaBitmapLocked(String latex, int color, Geom.Box box)
+            throws Exception {
+        String fonts = new java.io.File(appCtx.getFilesDir(), "hme/fonts").getAbsolutePath();
+        Class<?> settingsClass = Class.forName(
+                "com.samsung.android.sdk.pen.recogengine.hme.SpenHmeRendererSettings", false, hostCl);
+        Object settings = settingsClass.getConstructor().newInstance();
+        settingsClass.getMethod("setTextColor", int.class).invoke(settings, color);
+        settingsClass.getMethod("setBgColor", int.class).invoke(settings, 0);
+        Class<?> rendererClass = Class.forName(
+                "com.samsung.android.sdk.pen.recogengine.hme.SpenHmeRenderer", false, hostCl);
+        Object renderer = null;
+        try {
+            float fontSize = Math.max(36f, Math.max(box.width(), box.height()) * 0.65f);
+            renderer = rendererClass.getConstructor(String.class, float.class, float.class,
+                    settingsClass).newInstance(fonts, fontSize, 160f, settings);
+            Object size = rendererClass.getMethod("layout", String.class).invoke(renderer, latex);
+            if (!(size instanceof Size)) throw new IllegalStateException("invalid layout");
+            Size s = (Size) size;
+            if (!FormulaGate.isUsableLayout(s.getWidth(), s.getHeight())) {
+                throw new IllegalStateException("unsafe formula layout " + s);
+            }
+            int pad = 8;
+            Bitmap bitmap = Bitmap.createBitmap(s.getWidth() + pad * 2,
+                    s.getHeight() + pad * 2, Bitmap.Config.ARGB_8888);
+            Object ok = rendererClass.getMethod("render", Bitmap.class, PointF.class, float.class)
+                    .invoke(renderer, bitmap, new PointF(pad, pad), 1f);
+            if (ok instanceof Boolean && !(Boolean) ok) {
+                throw new IllegalStateException("HME render returned false");
+            }
+            log("formula: rendered " + bitmap.getWidth() + "x" + bitmap.getHeight()
+                    + " font=" + fontSize);
+            return bitmap;
+        } finally {
+            if (renderer != null) {
+                try { rendererClass.getMethod("close").invoke(renderer); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private static Object getRecognizerLocked() throws Exception {
@@ -680,9 +805,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     return;
                 }
                 if (ControlProtocol.OP_STATUS.equals(op)) {
-                    String state = "auto=" + autoEnabled;
+                    String state = "auto=" + autoEnabled + ",inkStyle=" + inkStyle.key
+                            + ",mixed=" + mixedEnabled + ",formula=" + formulaEnabled;
                     Bundle values = new Bundle();
                     values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled);
+                    values.putString(ControlProtocol.EXTRA_INK_STYLE, inkStyle.key);
+                    values.putBoolean(ControlProtocol.EXTRA_MIXED, mixedEnabled);
+                    values.putBoolean(ControlProtocol.EXTRA_FORMULA, formulaEnabled);
                     self.setResultCode(ControlProtocol.RESULT_HANDLED);
                     self.setResultData(state);
                     self.setResultExtras(values);
@@ -710,6 +839,38 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     self.setResultData("auto=" + autoEnabled);
                     self.setResultExtras(values);
                     log("op " + op + " confirmed auto=" + autoEnabled);
+                } else if (ControlProtocol.OP_INK_STYLE.equals(op)) {
+                    String key = intent.getStringExtra(ControlProtocol.EXTRA_VALUE);
+                    if (!InkStyle.isKnownKey(key)) {
+                        log("inkstyle rejected: " + key);
+                        Bundle values = new Bundle();
+                        values.putString(ControlProtocol.EXTRA_INK_STYLE, inkStyle.key);
+                        self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                        self.setResultData("inkStyle=" + inkStyle.key + " rejected");
+                        self.setResultExtras(values);
+                        return;
+                    }
+                    inkStyle = InkStyle.byKey(key);
+                    saveStringLocked("inkStyle", inkStyle.key);
+                    Bundle values = new Bundle();
+                    values.putString(ControlProtocol.EXTRA_INK_STYLE, inkStyle.key);
+                    self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                    self.setResultData("inkStyle=" + inkStyle.key);
+                    self.setResultExtras(values);
+                    log("inkstyle=" + inkStyle.key);
+                } else if (ControlProtocol.OP_MIXED.equals(op)
+                        || ControlProtocol.OP_FORMULA.equals(op)) {
+                    boolean formulaOp = ControlProtocol.OP_FORMULA.equals(op);
+                    boolean enable = intent.getBooleanExtra(ControlProtocol.EXTRA_VALUE, false);
+                    if (formulaOp) formulaEnabled = enable; else mixedEnabled = enable;
+                    saveBoolLocked(formulaOp ? "formula" : "mixed", enable);
+                    Bundle values = new Bundle();
+                    values.putBoolean(ControlProtocol.EXTRA_MIXED, mixedEnabled);
+                    values.putBoolean(ControlProtocol.EXTRA_FORMULA, formulaEnabled);
+                    self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                    self.setResultData("mixed=" + mixedEnabled + ",formula=" + formulaEnabled);
+                    self.setResultExtras(values);
+                    log("op " + op + " -> mixed=" + mixedEnabled + " formula=" + formulaEnabled);
                 } else if (ControlProtocol.OP_UNDO.equals(op)) {
                     String undo = doUndoLocked();
                     Bundle values = new Bundle();

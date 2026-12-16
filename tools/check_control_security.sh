@@ -59,7 +59,14 @@ assert 'EXTRA_UNDO_RESULT = "undoResult"' in protocol
 assert "RESULT_HANDLED = 1" in protocol
 assert 'UNDO_OK = "ok"' in protocol and 'UNDO_NONE = "none"' in protocol
 assert 'UNDO_FAILED = "failed"' in protocol
-for bad in ("addstroke", "tryconvert", "formula", "inktest", "redall", "shift", "methods"):
+assert 'OP_INK_STYLE = "inkstyle"' in protocol_n
+assert 'EXTRA_INK_STYLE = "inkStyle"' in protocol_n
+assert 'EXTRA_MIXED = "mixed"' in protocol_n
+assert 'EXTRA_FORMULA = "formula"' in protocol_n
+assert 'EXTRA_VALUE = "value"' in protocol_n
+assert 'OP_MIXED = "mixed"' in protocol_n
+assert 'OP_FORMULA = "formula"' in protocol_n
+for bad in ("addstroke", "tryconvert", "inktest", "redall", "shift", "methods"):
     assert '"%s"' % bad not in protocol, "dangerous op in protocol: " + bad
 assert "isAllowedOp" in protocol and "isControlPermission" in protocol
 
@@ -80,8 +87,8 @@ assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
     "pre-33 fallback must still pass broadcaster permission"
 assert module_n.count("XposedBridge.hookMethod(") == 1, "exactly one targeted hook expected"
 assert "hookAllMethods" not in module
-for bad in ("WPage_", "addstroke", "tryconvert", "formula", "inktest", "redall",
-            "SpenObjectFormula", "SpenHme", "/dev", "/proc", "/sys", "mount", "binder"):
+for bad in ("WPage_", "addstroke", "tryconvert", "inktest", "redall",
+            "/dev", "/proc", "/sys", "mount", "binder"):
     assert bad not in module, "forbidden scope token in module: " + bad
 
 # 4. Notes-only lifecycle: early control init and no framework hook.
@@ -169,6 +176,39 @@ assert "pageTracker.currentGroupId()" in undo_body and "entry.groupId != current
 assert "pageTracker.currentGroupId()" in module_n, "undo entries must record visual page group id"
 assert "pageTracker.updateBaseline" in module, "module must sync tracker baseline after mutations"
 
+# 6b. v106 feature toggles: ink style, mixed runs, gated formula.
+assert "InkStyle.isKnownKey(key)" in module_n, "ink style key must be validated"
+assert "saveStringLocked(\"inkStyle\", inkStyle.key)" in module_n
+assert "saveBoolLocked(formulaOp ? \"formula\" : \"mixed\", enable)" in module_n
+assert "mixedEnabled = prefs.getBoolean(\"mixed\", false)" in module_n, "mixed must default off"
+assert "formulaEnabled = prefs.getBoolean(\"formula\", false)" in module_n, "formula must default off"
+assert "InkStyle.byKey(prefs.getString(\"inkStyle\", InkStyle.KEY_STANDARD))" in module_n
+assert "GlyphRenderer.render(glyphs.getGlyph(ch), cell, color, inkStyle)" in module_n
+assert "FormulaGate.isUsableLayout" in module_n
+assert "FormulaGate.isPlausible" in read("src/com/ruisui/fangsong/core/Converter.java")
+assert "SpenHmeRecognizerLatex" in module and "SpenHmeRenderer" in module
+assert "SpenObjectImage" in module or "createFormulaImage" in module
+for bad in ("SpenObjectFormula", "SpenObjectMath", "WPage_", "hookAllMethods"):
+    assert bad not in module, "forbidden formula path token: " + bad
+assert "SpenObjectImage" in read("src/com/ruisui/fangsong/SamsungBridge.java")
+formula_src = read("src/com/ruisui/fangsong/core/FormulaGate.java")
+assert "MAX_STROKES" in formula_src and "MAX_BITMAP_EDGE" in formula_src
+converter_src = read("src/com/ruisui/fangsong/core/Converter.java")
+converter_n = norm(converter_src)
+assert "formulaEnabled" in converter_n and "mixedEnabled" in converter_n
+assert "if (!hasCjk && formulaEnabled && formula != null)" in converter_n, \
+    "formula path must be CJK-free and opt-in only"
+assert "MixedPlanner.plan(" in converter_n
+assert "Replacement.replace(runStrokes, additions, page, observer)" in converter_n, \
+    "mixed conversion must be one transaction"
+mixed_src = read("src/com/ruisui/fangsong/core/MixedPlanner.java")
+assert "hasGlyph" in mixed_src and "return null" in mixed_src
+ink_src = read("src/com/ruisui/fangsong/core/InkStyle.java")
+ink_n = norm(ink_src)
+for key in ("standard", "bold", "pressure"):
+    assert '"%s"' % key in ink_src, "missing ink style: " + key
+assert "STANDARD" in ink_n and "BOLD" in ink_n and "PRESSURE" in ink_n
+
 # 7. ControlActivity sender chain and explicit Notes home launch.
 activity = read("src/com/ruisui/fangsong/ControlActivity.java")
 activity_n = norm(activity)
@@ -203,6 +243,15 @@ assert "super.onResume()" in onres and "queryStatus()" in onres, \
     "ControlActivity must refresh status on returning to foreground"
 
 assert 'button("撤销最近一次仿宋转换"' in activity, "visible undo button missing"
+assert "setInkStyle(" in activity and "setFeature(" in activity
+assert "InkStyle.all()" in activity, "control page must list ink styles"
+assert "ControlProtocol.OP_MIXED" in activity and "ControlProtocol.OP_FORMULA" in activity
+assert "ControlProtocol.OP_INK_STYLE" in activity
+assert activity_n.count("sendOrderedBroadcast(intent, null,") >= 5, \
+    "style/feature sends must also be confirmable ordered broadcasts"
+assert "公式转换（实验，默认关闭）" in activity, "formula UI must be labelled experimental/off"
+for bad in ("ComposerActivity",):
+    assert bad not in activity, "must not open editor activity: " + bad
 assert "undoLast()" in activity
 assert "ControlProtocol.EXTRA_UNDO_RESULT" in activity
 assert "ControlProtocol.UNDO_OK" in activity and "ControlProtocol.UNDO_NONE" in activity
@@ -229,7 +278,7 @@ assert "fallback.setPackage(ControlProtocol.NOTES_PACKAGE)" in open_body, \
 assert "Toast.makeText(this, \"找不到三星笔记\"" in activity
 assert "ComposerActivity" not in activity, "must not open ComposerActivity"
 assert ".memolist.MemoListActivity" not in activity or "NOTES_HOME_ACTIVITY" in activity
-for bad in ("addstroke", "tryconvert", "formula", "inktest", "redall"):
+for bad in ("addstroke", "tryconvert", "inktest", "redall"):
     assert bad not in activity, "dangerous op in activity: " + bad
 
 # 8. Existing loop safety boundary remains in src.
@@ -255,5 +304,5 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
 PY

@@ -101,6 +101,38 @@ final class SamsungBridge {
         return stroke;
     }
 
+    /**
+     * Builds a visible SpenObjectImage for a rendered formula bitmap. Only
+     * public SpenObjectImage/SpenObjectBase methods are used; no native hook,
+     * no hidden page API and no Formula/Math container (the historical
+     * Formula+Image path is not needed to show a result and its editor bridge
+     * was never verified on this device).
+     */
+    static Object createFormulaImage(android.graphics.Bitmap bitmap, Geom.Box box, int color,
+            String latex) throws Exception {
+        if (bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) {
+            throw new IllegalArgumentException("invalid formula bitmap");
+        }
+        if (!Geom.validBox(box)) throw new IllegalArgumentException("invalid formula box");
+        Class<?> imageClass = Class.forName(
+                "com.samsung.android.sdk.pen.document.SpenObjectImage", false, hostCl());
+        Object image = imageClass.getConstructor().newInstance();
+        imageClass.getMethod("setImage", android.graphics.Bitmap.class).invoke(image, bitmap);
+        baseClass().getMethod("setRect", android.graphics.RectF.class, boolean.class)
+                .invoke(image, new android.graphics.RectF(box.left, box.top, box.right, box.bottom), true);
+        if (latex != null && latex.length() > 0) {
+            baseClass().getMethod("setExtraDataString", String.class, String.class)
+                    .invoke(image, "com.ruisui.fangsong.latex", latex);
+        }
+        return image;
+    }
+
+    private static ClassLoader hostCl() {
+        ClassLoader cl = strokeClass == null ? null : strokeClass.getClassLoader();
+        if (cl == null) throw new IllegalStateException("bridge not initialized");
+        return cl;
+    }
+
     /** Deep snapshot of an existing stroke for in-memory undo. */
     static final class StrokeData {
         final String penName;

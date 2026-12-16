@@ -21,17 +21,28 @@ public final class ControlProtocol {
     public static final String OP_ON = "on";
     public static final String OP_OFF = "off";
     public static final String OP_UNDO = "undo";
+    /** Select generated glyph pen style; value must be an InkStyle key. */
+    public static final String OP_INK_STYLE = "inkstyle";
+    /** Enable/disable safe mixed CJK-run conversion (non-CJK ink preserved). */
+    public static final String OP_MIXED = "mixed";
+    /** Enable/disable optional formula conversion; default off. */
+    public static final String OP_FORMULA = "formula";
 
     public static final String EXTRA_OP = "op";
     public static final String EXTRA_AUTO = "auto";
     public static final String EXTRA_UNDO_RESULT = "undoResult";
+    public static final String EXTRA_INK_STYLE = "inkStyle";
+    public static final String EXTRA_MIXED = "mixed";
+    public static final String EXTRA_FORMULA = "formula";
+    public static final String EXTRA_VALUE = "value";
     public static final int RESULT_HANDLED = 1;
 
     public static final String UNDO_OK = "ok";
     public static final String UNDO_NONE = "none";
     public static final String UNDO_FAILED = "failed";
 
-    private static final String[] ALLOWED_OPS = {OP_STATUS, OP_ON, OP_OFF, OP_UNDO};
+    private static final String[] ALLOWED_OPS = {
+            OP_STATUS, OP_ON, OP_OFF, OP_UNDO, OP_INK_STYLE, OP_MIXED, OP_FORMULA};
 
     public static boolean isAllowedOp(String op) {
         if (op == null) return false;

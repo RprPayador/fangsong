@@ -18,10 +18,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.ruisui.fangsong.core.ControlProtocol;
+import com.ruisui.fangsong.core.InkStyle;
 
 /** A real launcher entry for users who should never need adb to stay safe. */
 public class ControlActivity extends Activity {
     private TextView stateView;
+    private TextView styleView;
+    private TextView featureView;
+    private String currentStyle = InkStyle.KEY_STANDARD;
+    private boolean currentMixed = false;
+    private boolean currentFormula = false;
     private final Handler handler = new Handler();
 
     private TextView text(String value, float size, int color) {
@@ -67,12 +73,37 @@ public class ControlActivity extends Activity {
         content.addView(button("撤销最近一次仿宋转换", new View.OnClickListener() {
             @Override public void onClick(View v) { undoLast(); }
         }));
+        styleView = text("笔形：读取中…", 20, Color.rgb(25, 25, 25));
+        content.addView(styleView);
+        for (InkStyle style : InkStyle.all()) {
+            final String key = style.key;
+            content.addView(button("笔形：" + style.label + " — " + style.description,
+                    new View.OnClickListener() {
+                @Override public void onClick(View v) { setInkStyle(key); }
+            }));
+        }
+        featureView = text("公式与混排：读取中…", 20, Color.rgb(25, 25, 25));
+        content.addView(featureView);
+        content.addView(button("开启安全混排中文转换", new View.OnClickListener() {
+            @Override public void onClick(View v) { setFeature(ControlProtocol.OP_MIXED, true); }
+        }));
+        content.addView(button("关闭安全混排中文转换", new View.OnClickListener() {
+            @Override public void onClick(View v) { setFeature(ControlProtocol.OP_MIXED, false); }
+        }));
+        content.addView(button("开启公式转换（实验，默认关闭）", new View.OnClickListener() {
+            @Override public void onClick(View v) { setFeature(ControlProtocol.OP_FORMULA, true); }
+        }));
+        content.addView(button("关闭公式转换（安全）", new View.OnClickListener() {
+            @Override public void onClick(View v) { setFeature(ControlProtocol.OP_FORMULA, false); }
+        }));
+        content.addView(text("混排只替换映射可靠的连续中文段，英文/数字/标点保持原笔迹；公式仅在 HME 模型存在、结果可验证时替换，否则保留原笔迹。公式与混排默认关闭。", 16,
+                Color.rgb(100, 100, 100)));
         content.addView(text("撤销仅作用于当前 Samsung Notes 页面、当前 Notes 进程内最近一次转换；退出 Notes 或切换页面后历史清空。", 16,
                 Color.rgb(100, 100, 100)));
         content.addView(button("打开三星笔记", new View.OnClickListener() {
             @Override public void onClick(View v) { openNotes(); }
         }));
-        content.addView(text("控制广播受同签名权限保护：只有本模块 App 可控制，第三方 App 和普通 adb shell 无法 on/off/undo。仅支持 status / on / off / undo，开关会持久保存。", 16,
+        content.addView(text("控制广播受同签名权限保护：只有本模块 App 可控制，第三方 App 和普通 adb shell 无法 on/off/undo。仅支持 status / on / off / undo / inkstyle / mixed / formula，设置会持久保存。", 16,
                 Color.rgb(100, 100, 100)));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
@@ -171,6 +202,70 @@ public class ControlActivity extends Activity {
                 boolean enabled = extras.getBoolean(ControlProtocol.EXTRA_AUTO, false);
                 stateView.setText(enabled ? "当前：自动转换已开启" : "当前：自动转换已关闭（安全）");
                 stateView.setTextColor(enabled ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
+                currentStyle = extras.getString(ControlProtocol.EXTRA_INK_STYLE, InkStyle.KEY_STANDARD);
+                currentMixed = extras.getBoolean(ControlProtocol.EXTRA_MIXED, false);
+                currentFormula = extras.getBoolean(ControlProtocol.EXTRA_FORMULA, false);
+                InkStyle style = InkStyle.byKey(currentStyle);
+                styleView.setText("当前笔形：" + style.label + "（" + style.description + "）");
+                featureView.setText("当前：混排" + (currentMixed ? "已开启" : "已关闭")
+                        + "，公式" + (currentFormula ? "已开启（实验）" : "已关闭（安全）"));
+                featureView.setTextColor(currentFormula ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
+            }
+        }, handler, Activity.RESULT_CANCELED, null, null);
+    }
+
+    private void setInkStyle(final String key) {
+        if (!hasControlPermission()) {
+            stateView.setText("缺少同签名控制权限，无法修改笔形。");
+            return;
+        }
+        Intent intent = new Intent(ControlProtocol.ACTION)
+                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_INK_STYLE)
+                .putExtra(ControlProtocol.EXTRA_VALUE, key);
+        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                if (getResultCode() != ControlProtocol.RESULT_HANDLED || extras == null
+                        || !extras.containsKey(ControlProtocol.EXTRA_INK_STYLE)) {
+                    stateView.setText("未收到三星笔记回应，笔形未确认。请先打开三星笔记，再返回这里操作。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                    return;
+                }
+                String actual = extras.getString(ControlProtocol.EXTRA_INK_STYLE, key);
+                if (key.equals(actual)) {
+                    stateView.setText("笔形已切换为「" + InkStyle.byKey(actual).label + "」，Notes 已确认。");
+                    stateView.setTextColor(Color.rgb(0, 110, 55));
+                } else {
+                    stateView.setText("笔形未切换，Notes 当前为「" + InkStyle.byKey(actual).label + "」。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                }
+                queryStatus();
+            }
+        }, handler, Activity.RESULT_CANCELED, null, null);
+    }
+
+    private void setFeature(String op, final boolean enable) {
+        if (!hasControlPermission()) {
+            stateView.setText("缺少同签名控制权限，无法修改该开关。");
+            return;
+        }
+        Intent intent = new Intent(ControlProtocol.ACTION)
+                .putExtra(ControlProtocol.EXTRA_OP, op)
+                .putExtra(ControlProtocol.EXTRA_VALUE, enable);
+        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                if (getResultCode() != ControlProtocol.RESULT_HANDLED || extras == null) {
+                    stateView.setText("未收到三星笔记回应，设置未确认。请先打开三星笔记，再返回这里操作。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                    return;
+                }
+                boolean mixed = extras.getBoolean(ControlProtocol.EXTRA_MIXED, false);
+                boolean formula = extras.getBoolean(ControlProtocol.EXTRA_FORMULA, false);
+                stateView.setText("已确认：混排" + (mixed ? "开启" : "关闭")
+                        + "，公式" + (formula ? "开启（实验）" : "关闭（安全）"));
+                stateView.setTextColor(Color.rgb(0, 110, 55));
+                queryStatus();
             }
         }, handler, Activity.RESULT_CANCELED, null, null);
     }
