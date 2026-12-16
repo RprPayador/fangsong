@@ -100,6 +100,19 @@ public final class PageTracker {
     private boolean authoritative = false;
     private final ArrayList<ObjectKey> contentKeys = new ArrayList<ObjectKey>();
 
+    /** True when the current baseline came from a public append/listener event. */
+    public boolean hasAuthoritativeBaseline() {
+        return hasGroup && authoritative;
+    }
+
+    public int currentBaseline() {
+        return baseline;
+    }
+
+    public int currentLastSeen() {
+        return lastSeen;
+    }
+
     public long currentGroupId() {
         return hasGroup ? currentGroupId : 0L;
     }
@@ -182,7 +195,10 @@ public final class PageTracker {
             return new Decision(true, true, true, autoEnabled, baseline, lastSeen,
                     currentGroupId, activePage, "append-baseline-" + newObjectIndex);
         }
-        if (baseline < 0 || baseline > newObjectIndex) baseline = newObjectIndex;
+        // Once a group has an authoritative baseline it never moves: a later
+        // event that re-reports already-known objects (for example a history
+        // COMMIT replay) must not lower the baseline and expose old ink.
+        if (baseline < 0) baseline = newObjectIndex;
         boolean grew = totalCount > lastSeen;
         lastSeen = Math.max(lastSeen, totalCount);
         authoritative = true;
@@ -190,6 +206,40 @@ public final class PageTracker {
         addAlias(wrapper, id, runtimeHandle);
         return new Decision(true, false, false, autoEnabled && grew,
                 baseline, lastSeen, currentGroupId, activePage, "append-same-page");
+    }
+
+    /** SpenWNote.ObjectEventListener history event types (public constants). */
+    public static final int HISTORY_COMMIT = 0;
+    public static final int HISTORY_UNDO = 1;
+    public static final int HISTORY_REDO = 2;
+    public static final int HISTORY_REMOVE = 3;
+    public static final int HISTORY_SUBMIT = 4;
+
+    /**
+     * Only forward-direction user additions may establish a baseline. Undo,
+     * redo and remove events re-introduce or delete existing ink and must never
+     * arm automatic conversion.
+     */
+    public static boolean isUserAddEvent(int historyEventType) {
+        return historyEventType == HISTORY_COMMIT || historyEventType == HISTORY_SUBMIT;
+    }
+
+    /**
+     * Baseline decision from a public SpenWNote.ObjectEventListener
+     * onObjectAdded callback: the event carries the added objects and the
+     * page's current public object count, so the pre-add count is exact.
+     */
+    public Decision onObjectAddedEvent(Object wrapper, String pageId, int runtimeHandle,
+            int addedCount, int afterCount, int historyEventType, boolean autoEnabled) {
+        if (wrapper == null) throw new IllegalArgumentException("wrapper required");
+        if (!isUserAddEvent(historyEventType)) {
+            return ignored("history-event-" + historyEventType);
+        }
+        if (addedCount <= 0 || afterCount < addedCount) {
+            return ignored("object-added-count-unusable");
+        }
+        return onUserAppend(wrapper, pageId, runtimeHandle,
+                afterCount - addedCount, afterCount, autoEnabled);
     }
 
     private boolean sameIdentity(Object wrapper, String id, int handle) {

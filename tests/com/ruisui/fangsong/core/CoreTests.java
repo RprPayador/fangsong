@@ -29,6 +29,7 @@ public final class CoreTests {
         testMappingCoverage();
         testConverterCoverage();
         testAppendBaseline();
+        testObjectAddedEvents();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -1489,5 +1490,125 @@ public final class CoreTests {
                 new PageTracker().onUserAppend(null, "x", 1, 0, 1, true);
             }
         }, "append: null wrapper rejected");
+    }
+
+    private static void testObjectAddedEvents() {
+        PageTracker.ObjectKey k1 = new PageTracker.ObjectKey("e1", 21);
+        PageTracker.ObjectKey k2 = new PageTracker.ObjectKey("e2", 22);
+
+        // Blank page: listener reports 1 added object, page now has 1.
+        PageTracker t = new PageTracker();
+        Object page = new Object();
+        PageTracker.Decision first = t.onObjectAddedEvent(
+                page, "listener-page", 900, 1, 1, PageTracker.HISTORY_COMMIT, true);
+        check(first.accepted && first.pageChanged && first.scheduleAuto,
+                "listener: blank page first stroke schedules");
+        checkEq(first.baseline, 0, "listener: blank page baseline 0");
+        checkEq(first.lastSeen, 1, "listener: blank page lastSeen 1");
+        PageTracker.Decision second = t.onObjectAddedEvent(
+                page, "listener-page", 900, 1, 2, PageTracker.HISTORY_COMMIT, true);
+        check(second.accepted && !second.pageChanged && second.scheduleAuto,
+                "listener: second stroke reschedules");
+        checkEq(second.baseline, 0, "listener: baseline stays 0");
+        checkEq(second.lastSeen, 2, "listener: lastSeen 2");
+        checkEq(second.groupId, first.groupId, "listener: same group id");
+
+        // Existing note: 6 objects, one new stroke -> baseline 6.
+        PageTracker t2 = new PageTracker();
+        Object oldPage = new Object();
+        PageTracker.Decision oldAdd = t2.onObjectAddedEvent(
+                oldPage, "old-note", 901, 1, 7, PageTracker.HISTORY_COMMIT, true);
+        check(oldAdd.pageChanged && oldAdd.scheduleAuto,
+                "listener: existing note append schedules");
+        checkEq(oldAdd.baseline, 6, "listener: existing note baseline 6");
+        checkEq(oldAdd.lastSeen, 7, "listener: existing note lastSeen 7");
+        PageTracker.Decision oldAdd2 = t2.onObjectAddedEvent(
+                oldPage, "old-note", 901, 1, 8, PageTracker.HISTORY_COMMIT, true);
+        checkEq(oldAdd2.baseline, 6, "listener: existing note baseline unchanged");
+        checkEq(oldAdd2.lastSeen, 8, "listener: existing note second append");
+
+        // Multi-object submit (paste/redo batch) keeps the range exact.
+        PageTracker t3 = new PageTracker();
+        Object batchPage = new Object();
+        PageTracker.Decision batch = t3.onObjectAddedEvent(
+                batchPage, "batch", 902, 3, 13, PageTracker.HISTORY_SUBMIT, true);
+        check(batch.accepted && batch.baseline == 10 && batch.lastSeen == 13,
+                "listener: multi-object submit keeps exact range");
+
+        // Undo / redo / remove must never arm conversion or move baseline.
+        PageTracker t4 = new PageTracker();
+        Object undoPage = new Object();
+        PageTracker.Decision base = t4.onObjectAddedEvent(
+                undoPage, "undo-page", 903, 1, 1, PageTracker.HISTORY_COMMIT, true);
+        check(base.baseline == 0, "listener: setup baseline 0");
+        int baselineBefore = t4.currentBaseline();
+        int lastSeenBefore = t4.currentLastSeen();
+        for (int type : new int[]{PageTracker.HISTORY_UNDO, PageTracker.HISTORY_REDO,
+                PageTracker.HISTORY_REMOVE, -1}) {
+            PageTracker.Decision ignored = t4.onObjectAddedEvent(
+                    undoPage, "undo-page", 903, 1, 1, type, true);
+            check(!ignored.accepted && !ignored.scheduleAuto,
+                    "listener: history event " + type + " ignored");
+        }
+        checkEq(t4.currentBaseline(), baselineBefore,
+                "listener: ignored events keep baseline");
+        checkEq(t4.currentLastSeen(), lastSeenBefore,
+                "listener: ignored events keep lastSeen");
+        check(!PageTracker.isUserAddEvent(PageTracker.HISTORY_UNDO)
+                && !PageTracker.isUserAddEvent(PageTracker.HISTORY_REDO)
+                && !PageTracker.isUserAddEvent(PageTracker.HISTORY_REMOVE)
+                && PageTracker.isUserAddEvent(PageTracker.HISTORY_COMMIT)
+                && PageTracker.isUserAddEvent(PageTracker.HISTORY_SUBMIT),
+                "listener: only commit/submit are user additions");
+
+        // Unusable counts fail closed.
+        check(!t.onObjectAddedEvent(page, "listener-page", 900, 0, 2,
+                PageTracker.HISTORY_COMMIT, true).accepted,
+                "listener: zero added count ignored");
+        check(!t.onObjectAddedEvent(page, "listener-page", 900, 3, 2,
+                PageTracker.HISTORY_COMMIT, true).accepted,
+                "listener: added greater than total ignored");
+        expectIae(new Runnable() {
+            public void run() {
+                new PageTracker().onObjectAddedEvent(null, "x", 1, 1, 1,
+                        PageTracker.HISTORY_COMMIT, true);
+            }
+        }, "listener: null wrapper rejected");
+
+        // After an authoritative listener baseline, a large snapshot must not be
+        // mistaken for freshly loaded existing content.
+        PageTracker t5 = new PageTracker();
+        Object listenPage = new Object();
+        t5.onObjectAddedEvent(listenPage, "listen-page", 904, 1, 1,
+                PageTracker.HISTORY_COMMIT, true);
+        PageTracker.Decision snap = t5.onObservation(new PageTracker.Observation(
+                listenPage, "listen-page", 904, Arrays.asList(k1, k2)), true);
+        check(snap.accepted && !snap.pageChanged && snap.scheduleAuto,
+                "listener: authoritative baseline survives a bigger snapshot");
+        checkEq(snap.baseline, 0, "listener: authoritative baseline stays 0");
+        checkEq(snap.lastSeen, 2, "listener: snapshot lastSeen 2");
+
+        // v107 append hook never firing: the listener path alone still gives the
+        // blank page baseline 0 and the existing-note baseline.
+        PageTracker t6 = new PageTracker();
+        Object coldPage = new Object();
+        PageTracker.Decision coldBlank = t6.onObjectAddedEvent(
+                coldPage, "cold-blank", 905, 1, 1, PageTracker.HISTORY_COMMIT, true);
+        check(coldBlank.baseline == 0 && coldBlank.scheduleAuto,
+                "listener: cold blank page without append hook still converts");
+        PageTracker t7 = new PageTracker();
+        Object coldOld = new Object();
+        PageTracker.Decision coldOldAdd = t7.onObjectAddedEvent(
+                coldOld, "cold-old", 906, 1, 11, PageTracker.HISTORY_COMMIT, true);
+        check(coldOldAdd.baseline == 10 && coldOldAdd.scheduleAuto,
+                "listener: cold old note without append hook only converts new stroke");
+
+        // Fail-closed when nothing proves the page: first non-empty snapshot
+        // stays baseline-only even with the listener path available.
+        PageTracker t8 = new PageTracker();
+        PageTracker.Decision unproven = t8.onObservation(new PageTracker.Observation(
+                new Object(), "unproven", 907, Arrays.asList(k1, k2, k2)), true);
+        check(unproven.pageChanged && !unproven.scheduleAuto && unproven.baseline == 3,
+                "listener: unproven first snapshot stays baseline-only");
     }
 }
