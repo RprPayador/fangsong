@@ -124,6 +124,26 @@ log_policy = read("src/com/ruisui/fangsong/core/ClosedNoteLogPolicy.java")
 log_n = norm(log_policy)
 assert "shouldLog(int closedCount)" in log_n and "limitReported" in log_n
 assert "closedCount % reportEvery == 0" in log_n
+history_src = read("src/com/ruisui/fangsong/core/HistoryGuard.java")
+history_n = norm(history_src)
+assert "isHistoryEvent" in history_n and "HISTORY_UNDO" in history_n
+assert "onHistoryEvent" in history_n and "onUserAdd" in history_n
+assert "isSuppressedFor" in history_n
+undo_src = read("src/com/ruisui/fangsong/core/UndoReconcile.java")
+undo_n = norm(undo_src)
+assert "Action { DROP, KEEP, CLEAR }" in undo_n
+assert "anyAddedStillPresent" in undo_n and "anyOriginalPresent" in undo_n
+assert "historyGuard.onHistoryEvent(" in module_n, \
+    "history events must drive the suppression guard"
+assert "historyGuard.onUserAdd(" in module_n
+assert "historyGuard.isSuppressedFor(pageTracker.currentGroupId())" in module_n
+assert "reconcileUndoAfterHistoryLocked(" in module_n
+assert "UndoReconcile.decide(" in module_n
+assert "forceBaseline(" in module_n and "history-restored-baseline" in module_n
+assert "auto: skipped; history restore suppression active" in module_n, \
+    "conversion must be skipped while suppression is active"
+assert "module-undo-baseline" in module_n, \
+    "module undo must adopt restored ink as baseline"
 sizing_src = read("src/com/ruisui/fangsong/core/FormulaSizing.java")
 sizing_n = norm(sizing_src)
 assert "MAX_FONT = 160f" in sizing_n and "MIN_FONT = 36f" in sizing_n
@@ -379,5 +399,5 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
 PY

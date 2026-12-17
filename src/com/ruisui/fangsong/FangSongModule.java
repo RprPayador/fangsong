@@ -18,10 +18,12 @@ import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
 import com.ruisui.fangsong.core.FormulaGate;
 import com.ruisui.fangsong.core.FormulaSizing;
 import com.ruisui.fangsong.core.GlyphRenderer;
+import com.ruisui.fangsong.core.HistoryGuard;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.Replacement;
 import com.ruisui.fangsong.core.StrokeSpec;
+import com.ruisui.fangsong.core.UndoReconcile;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -40,7 +42,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 110;
+    static final int VERSION = 111;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -76,6 +78,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final java.util.ArrayList<Object> registeredNotes = new java.util.ArrayList<Object>();
     static final java.util.ArrayList<Object> closedNotes = new java.util.ArrayList<Object>();
     static final int CLOSED_NOTE_LIMIT = 64;
+    static final HistoryGuard historyGuard = new HistoryGuard();
     static final ClosedNoteLogPolicy closedNoteLog =
             new ClosedNoteLogPolicy(ClosedNoteLogPolicy.DEFAULT_REPORT_EVERY, CLOSED_NOTE_LIMIT);
     static GlyphRepository glyphs;
@@ -327,6 +330,29 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 log("object listener: module write ignored (modifying)");
                 return;
             }
+            if (HistoryGuard.isHistoryEvent(historyType)) {
+                // Samsung's own undo/redo/remove restored existing ink. It is not
+                // new handwriting: cancel pending work, adopt the restored object
+                // count as the new baseline, and suppress auto conversion until a
+                // genuine user addition arrives.
+                cancelPendingLocked();
+                historyGuard.onHistoryEvent(historyType, pageTracker.currentGroupId());
+                int restored = publicObjectCount(pageObj);
+                if (restored < 0) restored = lastSeenSize;
+                page = pageObj;
+                String histId = pageIdOf(pageObj);
+                if (histId != null) lastPageId = histId;
+                PageTracker.Decision adopted = pageTracker.forceBaseline(pageObj, histId,
+                        pageRuntimeHandleOf(pageObj), restored, "history-" + historyType);
+                autoBaseline = adopted.baseline;
+                lastSeenSize = adopted.lastSeen;
+                refreshLastListLocked();
+                reconcileUndoAfterHistoryLocked(historyType);
+                log("history: type=" + historyType + " restored=" + restored
+                        + " baseline=" + adopted.baseline + " auto suppressed"
+                        + " undoDepth=" + undoStack.size());
+                return;
+            }
             if (!PageTracker.isUserAddEvent(historyType)) {
                 log("object listener: ignored history event " + historyType);
                 return;
@@ -339,6 +365,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             int runtimeHandle = pageRuntimeHandleOf(pageObj);
             PageTracker.Decision decision = pageTracker.onObjectAddedEvent(
                     pageObj, id, runtimeHandle, added, after, historyType, autoEnabled);
+            if (decision.accepted) historyGuard.onUserAdd(decision.groupId);
             if (!decision.accepted) {
                 log("object listener ignored: added=" + added + " after=" + after
                         + " reason=" + decision.reason);
@@ -493,6 +520,61 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Drops the module's top undo entry only when Samsung's own history removed
+     * every object it added and the restored originals are back on the page, so
+     * the depth stays consistent and no entry is consumed twice.
+     */
+    private static void reconcileUndoAfterHistoryLocked(int historyType) {
+        if (undoStack.isEmpty()) return;
+        UndoEntry entry = undoStack.get(undoStack.size() - 1);
+        ArrayList<Object> current = new ArrayList<Object>();
+        if (lastList != null) {
+            for (Object o : lastList) if (o != null) current.add(o);
+        }
+        boolean anyAdded = false;
+        for (Object added : entry.added) {
+            for (Object o : current) {
+                if (o == added) { anyAdded = true; break; }
+            }
+            if (anyAdded) break;
+        }
+        boolean anyOriginal = false;
+        if (!anyAdded) {
+            for (SamsungBridge.StrokeData data : entry.originals) {
+                for (Object o : current) {
+                    if (sameStrokeShape(data, o)) { anyOriginal = true; break; }
+                }
+                if (anyOriginal) break;
+            }
+        }
+        UndoReconcile.Action action = UndoReconcile.decide(historyType,
+                entry.groupId, pageTracker.currentGroupId(), anyAdded, anyOriginal);
+        if (action == UndoReconcile.Action.CLEAR) {
+            undoStack.clear();
+            log("history: page group changed; cleared in-memory undo");
+        } else if (action == UndoReconcile.Action.DROP) {
+            undoStack.remove(undoStack.size() - 1);
+            log("history: module transaction undone by Notes; undo depth=" + undoStack.size());
+        } else {
+            log("history: undo entry kept; depth=" + undoStack.size());
+        }
+    }
+
+    /** Compares a saved snapshot with a live stroke by point count and ends only. */
+    private static boolean sameStrokeShape(SamsungBridge.StrokeData data, Object live) {
+        if (data == null || live == null || !SamsungBridge.isStroke(live)) return false;
+        List<Geom.Point> pts = SamsungBridge.points(live);
+        if (pts == null || pts.size() != data.xs.length || pts.size() < 2) return false;
+        Geom.Point first = pts.get(0);
+        Geom.Point last = pts.get(pts.size() - 1);
+        float tol = 2f;
+        return Math.abs(first.x - data.xs[0]) <= tol
+                && Math.abs(first.y - data.ys[0]) <= tol
+                && Math.abs(last.x - data.xs[data.xs.length - 1]) <= tol
+                && Math.abs(last.y - data.ys[data.ys.length - 1]) <= tol;
+    }
+
     private static void onPageObjects(XC_MethodHook.MethodHookParam p) {
         Object result = p.getResult();
         synchronized (lock) {
@@ -523,6 +605,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             Object previousPage = page;
             int previousBaseline = autoBaseline;
             int previousLastSeen = lastSeenSize;
+            boolean suppressed = historyGuard.isSuppressedFor(pageTracker.currentGroupId());
             page = decision.activePage != null ? decision.activePage : p.thisObject;
             if (id != null || decision.pageChanged) lastPageId = id;
             lastList = list;
@@ -549,7 +632,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             + " runtime=" + runtimeHandle + " count=" + list.size()
                             + " baseline=" + decision.baseline + " reason=" + decision.reason);
                 }
-                if (decision.scheduleAuto) {
+                if (decision.scheduleAuto && suppressed) {
+                    // The page grew only because Samsung restored ink with its own
+                    // history; keep the restored content as baseline instead of
+                    // converting it again.
+                    cancelPendingLocked();
+                    pageTracker.forceBaseline(page, lastPageId,
+                            pageRuntimeHandleOf(page), list.size(), "history-restored-baseline");
+                    autoBaseline = list.size();
+                    lastSeenSize = list.size();
+                    log("auto: suppressed after history; adopted restored baseline="
+                            + list.size() + " reason=" + decision.reason);
+                } else if (decision.scheduleAuto) {
                     log("auto: strokes " + decision.baseline + "->" + list.size()
                             + ", wait " + AUTO_DEBOUNCE_MS + " ms reason=" + decision.reason);
                     scheduleAutoLocked(AUTO_DEBOUNCE_MS);
@@ -706,6 +800,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static void processNewGroupLocked() throws Exception {
         if (!autoEnabled || !bridgeReady || page == null || lastList == null || modifying) return;
+        if (historyGuard.isSuppressedFor(pageTracker.currentGroupId())) {
+            log("auto: skipped; history restore suppression active (baseline="
+                    + autoBaseline + " list=" + lastList.size() + ")");
+            autoBaseline = lastList.size();
+            lastSeenSize = lastList.size();
+            pageTracker.updateBaseline(autoBaseline, lastSeenSize);
+            return;
+        }
         if (lastList.size() < lastSeenSize) refreshLastListLocked();
         int n = lastList.size();
         if (autoBaseline < 0) {
@@ -1092,9 +1194,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 Replacement.Result<Object> r = Replacement.replace(entry.added, restored, PAGE_OPS, null);
                 if (r.ok) {
                     undoStack.remove(undoStack.size() - 1);
-                    autoBaseline = -1;
-                    lastSeenSize = -1;
-                    pageTracker.updateBaseline(-1, -1);
+                    // Restored originals are existing ink: adopt them as the new
+                    // baseline and suppress auto conversion until a real user
+                    // addition arrives, so our own undo is not re-converted.
+                    int restoredSize = lastList == null ? restored.size() : lastList.size();
+                    if (restoredSize < restored.size()) restoredSize = restored.size();
+                    autoBaseline = restoredSize;
+                    lastSeenSize = restoredSize;
+                    pageTracker.forceBaseline(page, lastPageId, pageRuntimeHandleOf(page),
+                            restoredSize, "module-undo-baseline");
+                    historyGuard.onHistoryEvent(PageTracker.HISTORY_UNDO,
+                            pageTracker.currentGroupId());
+                    cancelPendingLocked();
                     log("undo: removedAdded=" + r.removed.size() + " restored=" + r.added.size()
                             + " depth=" + undoStack.size());
                     return ControlProtocol.UNDO_OK;
