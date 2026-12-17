@@ -1,4 +1,4 @@
-# 重建后验证记录（v100→v111）
+# 重建后验证记录（v100→v112）
 
 环境：本机 Ubuntu 24.04 arm64 chroot，仅主机侧构建与 JVM/静态测试；未连接、未安装到平板。
 
@@ -12,7 +12,7 @@
 
 ## 2. 核心 + 控制协议测试（`bash test.sh`）
 
-结果：`OK: 508 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: ... page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)`。
+结果：`OK: 1825 assertions passed`（javac 仅 `bootstrap class path not set` 警告），随后 `tools/check_control_security.sh` 输出 `CONTROL_STATIC_CHECKS_OK: ... page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, hand_stroke_generator, hand_candidates, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)`。
 日志：`evidence/rebuild-verification/test.log`。
 
 覆盖：
@@ -24,6 +24,7 @@
 - 注释过滤：孤立小点、长直线过滤；多笔画组内小点保留；仅注释行不调用识别器且不改页。
 - 控制协议：共享 action `com.ruisui.fangsong.OP`、signature 权限名 `com.ruisui.fangsong.permission.CONTROL`、Notes 主页常量 `NOTES_PACKAGE`/`NOTES_HOME_ACTIVITY`（`...memolist.MemoListActivity`，非 Composer）、仅允许 `status`/`on`/`off`/`undo`，旧危险 op 不在 allow-list；`EXTRA_OP`/`EXTRA_AUTO`/`EXTRA_UNDO_RESULT`、`RESULT_HANDLED` 及 undo 结果常量均已断言。
 - 页面基线（v104）：`PageBaseline` 场景断言（空白页首次空快照 baseline=0；空白页 0→1 首笔调度不重复；已有笔记首次非空仅建基线；已有笔记新增调度；空占位符后多笔只建基线；切换页面清 undo；null id wrapper 回退；baseline=-1 恢复等）。
+- v112（外观）：`HandWrittenGlyphs` 笔顺数据（4/5/8/6/7/2/4 笔，逐字 styleIndex 稳定映射）、`HandStyle` 三候选（默认/回退/斜切递增/紧凑/放置不越格/纯比例缩放）、`HandStrokeBuilder` 连续性（3 候选 × 7 字每笔：笔名、点数 ≥ 控制点、最大间隙 ≤ 6px、压力跳变 ≤ 0.06、真实宽度跳变 ≤ 1.01px、主体压力接近参考 1.0、时间戳递增、起收笔不重于主体）、`手写转字体` 恰好 30 笔、三候选共用同一生成器、笔宽上限提升、超长笔画不截断、异常输入 fail-closed。
 - v111：`HistoryGuard`（undo/redo/remove 抑制、用户新增解除、按 group 隔离、reset）、`UndoReconcile`（DROP/KEEP/CLEAR 判定与幂等）、`PageTracker.forceBaseline`（恢复内容不转换、后续新增只转新增、快照不重复转换）。
 - v110：`FormulaSizing`（宽 box 字号只由高度决定、上下限、NaN、isSaneFor、拒绝 v109 的 8078x2023）与 `ClosedNoteLogPolicy`（首次/间隔/上限各一次、长会话 2 行、有界计数）。
 - v109：`Converter.Diagnostics` 公式失败阶段日志（recognize/box/build 各一条、成功无记录、CJK 无记录）、关闭 note 注册守卫静态断言、`setImage(Bitmap, Rect)` 公开重载断言、空位图拒绝。
@@ -66,11 +67,11 @@
 
 ## 4. 构建验证（`bash build.sh`）
 
-- 构建成功，产物：`build/fangsong-p0.apk`，大小 2,580,940 字节。
-- SHA-256：`c8be1bd73c0b1e99cffef5db8c629b8ac48f52c6dbbf6c051565f96d89e2defc`。
+- 构建成功，产物：`build/fangsong-p0.apk`，大小 2,597,324 字节。
+- SHA-256：`fcb6c741b35405d9e6d2846f786f79e325c2eb76c28820197c5a148f5b197cc2`。
 - 日志/哈希：`evidence/rebuild-verification/build.log`、`apk.sha256`。
 - APK 内容：`AndroidManifest.xml`、`assets/glyphs.txt`、`assets/xposed_init`（`com.ruisui.fangsong.FangSongModule`）、`classes.dex`、签名文件。
-- 清单：package `com.ruisui.fangsong`，versionCode 111，versionName `6.0-safety-r12`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
+- 清单：package `com.ruisui.fangsong`，versionCode 112，versionName `6.0-safety-r13`，minSdk 24，targetSdk 33，声明并请求 signature 权限 `com.ruisui.fangsong.permission.CONTROL`，xposedmodule=true，xposedminversion=93。
 - 未执行安装、adb、设备操作。
 
 ## 5. 签名检查（离线）
@@ -93,6 +94,7 @@
 ## 8. 尚未验证（真实设备/运行时）
 
 - 未在真实三星笔记/LSPosed 环境安装或运行，所以 `SpenWPage.getObjectList()` 在该 Notes 版本的真实调用顺序、识别器候选零/字符索引格式、SDK 公开构造器与方法兼容性、实际字形渲染效果、真笔压感/侧键、LSPosed 日志与实际撤销/回滚行为均未验证。
+- v111 真机结论（记录）：功能通过（首笔基线、公式可见、undo 抑制），但**外观被主人否决**（"粗细不对，一个完整笔画不连贯"），故 v112 返工外观；外观尚未真机验证，也未获主人认可。
 - v110 真机结论（记录，公式渲染已通过）：`renderer ready font=160`、`layout 812x266`、`rendered 828x282 opaque=1482`，公开 setImage 生成单个可见 Image，5 笔一次事务替换；但原生 undo 后 2.5 秒被自动重做，v111 修复。
 - v109 真机结论（记录，公式未通过）：HME 识别 `+1=1`、`layout 8078x2023`，因宽度驱动的字号 1188 导致布局超限被拒，`stage=build` 根因日志生效，原笔迹保留；v110 已改为行高定字号。
 - v108 真机结论（记录，已通过）：温热新页首笔 `baseline=0`、第二笔同页、旧测试页追加 `baseline=2` 只转新增 2 笔、`removed=4 added=10` 后模块写回事件全部 modifying 忽略、MappingCoverage 未越界；公式 HME 识别/布局成功但写回失败（v109 修复）。

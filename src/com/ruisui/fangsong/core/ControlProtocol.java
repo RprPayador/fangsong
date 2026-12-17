@@ -23,6 +23,8 @@ public final class ControlProtocol {
     public static final String OP_UNDO = "undo";
     /** Select generated glyph pen style; value must be an InkStyle key. */
     public static final String OP_INK_STYLE = "inkstyle";
+    /** Select the hand-written glyph candidate; value must be a HandStyle key. */
+    public static final String OP_HAND_STYLE = "handstyle";
     /** Enable/disable safe mixed CJK-run conversion (non-CJK ink preserved). */
     public static final String OP_MIXED = "mixed";
     /** Enable/disable optional formula conversion; default off. */
@@ -32,6 +34,7 @@ public final class ControlProtocol {
     public static final String EXTRA_AUTO = "auto";
     public static final String EXTRA_UNDO_RESULT = "undoResult";
     public static final String EXTRA_INK_STYLE = "inkStyle";
+    public static final String EXTRA_HAND_STYLE = "handStyle";
     public static final String EXTRA_MIXED = "mixed";
     public static final String EXTRA_FORMULA = "formula";
     public static final String EXTRA_VALUE = "value";
@@ -42,7 +45,8 @@ public final class ControlProtocol {
     public static final String UNDO_FAILED = "failed";
 
     private static final String[] ALLOWED_OPS = {
-            OP_STATUS, OP_ON, OP_OFF, OP_UNDO, OP_INK_STYLE, OP_MIXED, OP_FORMULA};
+            OP_STATUS, OP_ON, OP_OFF, OP_UNDO, OP_INK_STYLE, OP_HAND_STYLE,
+            OP_MIXED, OP_FORMULA};
 
     public static boolean isAllowedOp(String op) {
         if (op == null) return false;

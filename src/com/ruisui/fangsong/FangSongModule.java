@@ -18,6 +18,9 @@ import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
 import com.ruisui.fangsong.core.FormulaGate;
 import com.ruisui.fangsong.core.FormulaSizing;
 import com.ruisui.fangsong.core.GlyphRenderer;
+import com.ruisui.fangsong.core.HandStrokeBuilder;
+import com.ruisui.fangsong.core.HandStyle;
+import com.ruisui.fangsong.core.HandWrittenGlyphs;
 import com.ruisui.fangsong.core.HistoryGuard;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.PageTracker;
@@ -42,7 +45,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 111;
+    static final int VERSION = 112;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -64,6 +67,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Method pageGetRuntimeHandleMethod;
     static boolean autoEnabled = false;
     static InkStyle inkStyle = InkStyle.STANDARD;
+    static HandStyle handStyle = HandStyle.REGULAR;
     static boolean mixedEnabled = false;
     static boolean formulaEnabled = false;
     static boolean settingsLoaded = false;
@@ -717,10 +721,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE);
             autoEnabled = prefs.getBoolean("auto", false);
             inkStyle = InkStyle.byKey(prefs.getString("inkStyle", InkStyle.KEY_STANDARD));
+            handStyle = HandStyle.byKey(prefs.getString("handStyle", HandStyle.KEY_REGULAR));
             mixedEnabled = prefs.getBoolean("mixed", false);
             formulaEnabled = prefs.getBoolean("formula", false);
             settingsLoaded = true;
             log("settings loaded: auto=" + autoEnabled + " inkStyle=" + inkStyle.key
+                    + " handStyle=" + handStyle.key
                     + " mixed=" + mixedEnabled + " formula=" + formulaEnabled);
         } catch (Throwable t) {
             logT("settings load", t);
@@ -896,6 +902,41 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * One logical pen stroke -> exactly one Notes stroke. Hand-authored
+     * characters keep their real stroke order; other characters still use the
+     * font skeleton but each skeleton fragment stays a single continuous path.
+     */
+    private static List<StrokeSpec> renderGlyphLocked(char ch, Geom.Box cell, int color) {
+        if (glyphs == null) throw new IllegalStateException("glyph repository not loaded");
+        List<List<Geom.Point>> strokes = glyphs.getGlyph(ch);
+        ArrayList<StrokeSpec> out = new ArrayList<StrokeSpec>();
+        if (strokes == null || strokes.isEmpty()) return out;
+        int charIndex = HandWrittenGlyphs.styleIndex(ch);
+        for (List<Geom.Point> logical : strokes) {
+            if (logical == null || logical.size() < 2) continue;
+            List<Geom.Point> placed = HandWrittenGlyphs.has(ch)
+                    ? handStyle.placeStroke(logical, cell, charIndex)
+                    : placeSkeletonStroke(logical, cell);
+            StrokeSpec spec = HandStrokeBuilder.build(placed, cell, color, inkStyle, handStyle);
+            if (spec == null) return new ArrayList<StrokeSpec>();
+            out.add(spec);
+        }
+        return out;
+    }
+
+    private static List<Geom.Point> placeSkeletonStroke(List<Geom.Point> glyph, Geom.Box cell) {
+        float size = Math.max(Math.max(cell.width(), cell.height()), 12f);
+        float scale = size / 1000f;
+        float ox = cell.left + (cell.width() - size) / 2f;
+        float oy = cell.top + (cell.height() - size) / 2f;
+        ArrayList<Geom.Point> out = new ArrayList<Geom.Point>(glyph.size());
+        for (Geom.Point p : glyph) {
+            out.add(new Geom.Point(ox + p.x * scale, oy + (1000f - p.y) * scale));
+        }
+        return out;
+    }
+
     private static void ensureGlyphsLocked() throws Exception {
         if (glyphs != null) return;
         if (appCtx == null) throw new IllegalStateException("no application context");
@@ -924,7 +965,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) throws Exception {
                 if (glyphs == null) throw new IllegalStateException("glyph repository not loaded");
-                return GlyphRenderer.render(glyphs.getGlyph(ch), cell, color, inkStyle);
+                return renderGlyphLocked(ch, cell, color);
             }
             @Override public Object create(StrokeSpec spec) throws Exception {
                 return SamsungBridge.createStroke(spec);
@@ -1281,10 +1322,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
                 if (ControlProtocol.OP_STATUS.equals(op)) {
                     String state = "auto=" + autoEnabled + ",inkStyle=" + inkStyle.key
+                            + ",handStyle=" + handStyle.key
                             + ",mixed=" + mixedEnabled + ",formula=" + formulaEnabled;
                     Bundle values = new Bundle();
                     values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled);
                     values.putString(ControlProtocol.EXTRA_INK_STYLE, inkStyle.key);
+                    values.putString(ControlProtocol.EXTRA_HAND_STYLE, handStyle.key);
                     values.putBoolean(ControlProtocol.EXTRA_MIXED, mixedEnabled);
                     values.putBoolean(ControlProtocol.EXTRA_FORMULA, formulaEnabled);
                     self.setResultCode(ControlProtocol.RESULT_HANDLED);
@@ -1320,6 +1363,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         log("inkstyle rejected: " + key);
                         Bundle values = new Bundle();
                         values.putString(ControlProtocol.EXTRA_INK_STYLE, inkStyle.key);
+                        values.putString(ControlProtocol.EXTRA_HAND_STYLE, handStyle.key);
                         self.setResultCode(ControlProtocol.RESULT_HANDLED);
                         self.setResultData("inkStyle=" + inkStyle.key + " rejected");
                         self.setResultExtras(values);
@@ -1329,10 +1373,30 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     saveStringLocked("inkStyle", inkStyle.key);
                     Bundle values = new Bundle();
                     values.putString(ControlProtocol.EXTRA_INK_STYLE, inkStyle.key);
+                    values.putString(ControlProtocol.EXTRA_HAND_STYLE, handStyle.key);
                     self.setResultCode(ControlProtocol.RESULT_HANDLED);
                     self.setResultData("inkStyle=" + inkStyle.key);
                     self.setResultExtras(values);
                     log("inkstyle=" + inkStyle.key);
+                } else if (ControlProtocol.OP_HAND_STYLE.equals(op)) {
+                    String key = intent.getStringExtra(ControlProtocol.EXTRA_VALUE);
+                    if (!HandStyle.isKnownKey(key)) {
+                        Bundle values = new Bundle();
+                        values.putString(ControlProtocol.EXTRA_HAND_STYLE, handStyle.key);
+                        self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                        self.setResultData("handStyle=" + handStyle.key + " rejected");
+                        self.setResultExtras(values);
+                        log("handstyle rejected: " + key);
+                        return;
+                    }
+                    handStyle = HandStyle.byKey(key);
+                    saveStringLocked("handStyle", handStyle.key);
+                    Bundle values = new Bundle();
+                    values.putString(ControlProtocol.EXTRA_HAND_STYLE, handStyle.key);
+                    self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                    self.setResultData("handStyle=" + handStyle.key);
+                    self.setResultExtras(values);
+                    log("handstyle=" + handStyle.key);
                 } else if (ControlProtocol.OP_MIXED.equals(op)
                         || ControlProtocol.OP_FORMULA.equals(op)) {
                     boolean formulaOp = ControlProtocol.OP_FORMULA.equals(op);

@@ -2,6 +2,7 @@ package com.ruisui.fangsong;
 
 import android.content.Context;
 import com.ruisui.fangsong.core.Geom;
+import com.ruisui.fangsong.core.HandWrittenGlyphs;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -33,11 +34,22 @@ final class GlyphRepository {
     int size() { return root.length(); }
 
     boolean hasGlyph(char ch) {
+        if (HandWrittenGlyphs.has(ch)) return true;
         JSONArray a = root.optJSONArray(String.valueOf(ch));
         return a != null && a.length() > 0;
     }
 
+    /**
+     * Hand-authored stroke-order centre lines when available (手写转字体八中),
+     * otherwise the font-derived skeleton. The caller must treat each returned
+     * list as ONE logical pen stroke.
+     */
     List<List<Geom.Point>> getGlyph(char ch) {
+        if (HandWrittenGlyphs.has(ch)) return HandWrittenGlyphs.strokes(ch);
+        return getSkeletonGlyph(ch);
+    }
+
+    List<List<Geom.Point>> getSkeletonGlyph(char ch) {
         ArrayList<List<Geom.Point>> strokes = new ArrayList<List<Geom.Point>>();
         JSONArray rawStrokes = root.optJSONArray(String.valueOf(ch));
         if (rawStrokes == null) return strokes;

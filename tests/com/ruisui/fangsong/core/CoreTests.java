@@ -35,6 +35,9 @@ public final class CoreTests {
         testClosedNoteLogPolicy();
         testHistoryGuard();
         testUndoReconcile();
+        testHandWrittenGlyphs();
+        testHandStyles();
+        testHandStrokeContinuity();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -1841,5 +1844,197 @@ public final class CoreTests {
                 "force baseline: snapshot after restore never re-converts");
         check(!tracker.matchesActivePage(new Object(), "other", 12),
                 "force baseline: different identity is not the active page");
+    }
+
+    private static void testHandWrittenGlyphs() {
+        // The four target characters plus 八/中 must be hand-authored strokes,
+        // not font skeleton fragments (手 had 13, 转 28 before this fix).
+        int[] expected = {4, 5, 8, 6, 7, 2, 4};
+        String text = HandWrittenGlyphs.text();
+        for (int i = 0; i < expected.length; i++) {
+            char ch = text.charAt(i);
+            check(HandWrittenGlyphs.has(ch), "hand glyph present: " + ch);
+            checkEq(HandWrittenGlyphs.logicalStrokeCount(ch), expected[i],
+                    "hand glyph logical stroke count: " + ch);
+            List<List<Geom.Point>> strokes = HandWrittenGlyphs.strokes(ch);
+            checkEq(strokes.size(), expected[i], "hand glyph stroke list size: " + ch);
+            for (List<Geom.Point> stroke : strokes) {
+                check(stroke.size() >= 2, "hand glyph stroke has >=2 points: " + ch);
+                boolean inside = true;
+                for (Geom.Point p : stroke) {
+                    if (p.x < 0 || p.x > 1000 || p.y < 0 || p.y > 900) inside = false;
+                }
+                check(inside, "hand glyph points inside the 1000x900 cell: " + ch);
+            }
+        }
+        checkEq(text, "手写转字体八中", "hand glyph text order");
+        checkEq(HandWrittenGlyphs.styleIndex('手'), 0, "style index 手");
+        checkEq(HandWrittenGlyphs.styleIndex('写'), 1, "style index 写");
+        checkEq(HandWrittenGlyphs.styleIndex('转'), 2, "style index 转");
+        checkEq(HandWrittenGlyphs.styleIndex('字'), 3, "style index 字");
+        checkEq(HandWrittenGlyphs.styleIndex('体'), 4, "style index 体");
+        checkEq(HandWrittenGlyphs.styleIndex('八'), 0, "style index 八 reuses entry 0");
+        checkEq(HandWrittenGlyphs.styleIndex('中'), 0, "style index 中 reuses entry 0");
+        checkEq(HandWrittenGlyphs.styleIndex('等'), 0, "style index fallback");
+        check(!HandWrittenGlyphs.has('等'), "non-target char falls back to skeleton");
+        checkEq(HandWrittenGlyphs.strokes('等').size(), 0,
+                "non-target char has no hand-authored strokes");
+    }
+
+    private static void testHandStyles() {
+        List<HandStyle> all = HandStyle.all();
+        checkEq(all.size(), 3, "three hand-writing candidates");
+        checkEq(all.get(0).key, HandStyle.KEY_REGULAR, "default candidate is regular");
+        checkEq(HandStyle.byKey("natural").key, HandStyle.KEY_NATURAL, "natural resolvable");
+        checkEq(HandStyle.byKey("flowing").key, HandStyle.KEY_FLOWING, "flowing resolvable");
+        checkEq(HandStyle.byKey("nope").key, HandStyle.KEY_REGULAR, "unknown candidate falls back");
+        checkEq(HandStyle.byKey(null).key, HandStyle.KEY_REGULAR, "null candidate falls back");
+        for (HandStyle style : all) {
+            check(style.label != null && style.label.length() > 0, "candidate label: " + style.key);
+            check(style.description != null && style.description.length() > 0,
+                    "candidate description: " + style.key);
+        }
+        // Regular is upright, the other two lean progressively more.
+        checkEq(HandStyle.REGULAR.skew, 0f, "regular has no skew");
+        check(HandStyle.NATURAL.skew > HandStyle.REGULAR.skew
+                && HandStyle.FLOWING.skew > HandStyle.NATURAL.skew,
+                "natural and flowing lean progressively more");
+        check(HandStyle.FLOWING.xScale < HandStyle.REGULAR.xScale,
+                "flowing is more compact than regular");
+
+        // Placement must keep a logical stroke continuous and inside the cell.
+        Geom.Box cell = new Geom.Box(100, 100, 300, 280);
+        for (HandStyle style : all) {
+            List<Geom.Point> glyph = HandWrittenGlyphs.strokes('手').get(3);
+            List<Geom.Point> placed = style.placeStroke(glyph, cell, 0);
+            checkEq(placed.size(), glyph.size(), "placement keeps point count: " + style.key);
+            boolean inside = true;
+            for (Geom.Point p : placed) {
+                if (p.x < cell.left - 40 || p.x > cell.right + 40
+                        || p.y < cell.top - 40 || p.y > cell.bottom + 40) inside = false;
+            }
+            check(inside, "placement stays near the cell: " + style.key);
+            float maxGap = 0f;
+            for (int i = 1; i < placed.size(); i++) {
+                maxGap = Math.max(maxGap, (float) Math.hypot(
+                        placed.get(i).x - placed.get(i - 1).x,
+                        placed.get(i).y - placed.get(i - 1).y));
+            }
+            check(maxGap < 120f, "placement does not jump across the cell: " + style.key);
+        }
+        // Regular placement is a pure uniform scale/translate: first point moves
+        // by a constant offset relative to the glyph point. The scale must be
+        // the same in x and y (reference 260x234 maps 1000x900 with 0.26).
+        List<Geom.Point> stroke = HandWrittenGlyphs.strokes('手').get(3);
+        float scale = Math.min(cell.width() / 1000f, cell.height() / 900f);
+        Geom.Point g0 = stroke.get(0);
+        Geom.Point p0 = HandStyle.REGULAR.place(g0.x, g0.y, cell, 0);
+        Geom.Point g1 = stroke.get(1);
+        Geom.Point p1 = HandStyle.REGULAR.place(g1.x, g1.y, cell, 0);
+        check(Math.abs((p1.x - p0.x) - (g1.x - g0.x) * scale) < 0.01f,
+                "regular placement scales uniformly in x");
+        check(Math.abs((p1.y - p0.y) - (g1.y - g0.y) * scale) < 0.01f,
+                "regular placement scales uniformly in y");
+        checkEq(scale, 0.2f, "1000:900 cell uses the reference uniform scale");
+    }
+
+    private static void testHandStrokeContinuity() {
+        Geom.Box cell = new Geom.Box(100, 100, 300, 280);
+        for (HandStyle style : HandStyle.all()) {
+            for (char ch : "手写转字体八中".toCharArray()) {
+                List<List<Geom.Point>> logical = HandWrittenGlyphs.strokes(ch);
+                for (int i = 0; i < logical.size(); i++) {
+                    List<Geom.Point> placed = style.placeStroke(logical.get(i), cell, 0);
+                    StrokeSpec spec = HandStrokeBuilder.build(placed, cell, 0xFF000000,
+                            InkStyle.STANDARD, style);
+                    String tag = ch + "/" + style.key + "/stroke" + i;
+                    check(spec != null, "one logical stroke builds one spec: " + tag);
+                    if (spec == null) continue;
+                    checkEq(spec.penName, GlyphRenderer.FIXED_PEN_NAME, "hand stroke pen: " + tag);
+                    check(spec.xs.length >= logical.get(i).size(),
+                            "densified points >= control points: " + tag);
+                    check(HandStrokeBuilder.maxGap(spec) <= HandStrokeBuilder.MAX_STEP + 0.01f,
+                            "no gap in a logical stroke: " + tag
+                                    + " maxGap=" + HandStrokeBuilder.maxGap(spec));
+                    check(HandStrokeBuilder.maxPressureJump(spec) <= 0.06f,
+                            "pressure curve has no jump: " + tag
+                                    + " jump=" + HandStrokeBuilder.maxPressureJump(spec));
+                    check(HandStrokeBuilder.maxWidthJump(spec) <= 1.01f,
+                            "rendered width curve has no jump: " + tag
+                                    + " widthJump=" + HandStrokeBuilder.maxWidthJump(spec));
+                    float bodyPressure = spec.pressures[spec.pressures.length / 2];
+                    check(Math.abs(bodyPressure - 1f) <= 0.05f,
+                            "body pressure stays close to the reference 1.0: " + tag
+                                    + " body=" + bodyPressure);
+                    boolean ordered = true;
+                    for (int k = 1; k < spec.timestamps.length; k++) {
+                        if (spec.timestamps[k] <= spec.timestamps[k - 1]) ordered = false;
+                    }
+                    check(ordered, "timestamps strictly increase: " + tag);
+                    // Ends taper: first/last pressure must not exceed the body.
+                    float body = spec.pressures[spec.pressures.length / 2];
+                    check(spec.pressures[0] <= body + 0.001f,
+                            "entry not heavier than body: " + tag);
+                    check(spec.pressures[spec.pressures.length - 1] <= body + 0.001f,
+                            "exit not heavier than body: " + tag);
+                }
+            }
+        }
+
+        // Smoothing must not invent or drop strokes: 转 has exactly 8 strokes.
+        int total = 0;
+        for (char ch : "手写转字体".toCharArray()) {
+            for (List<Geom.Point> s : HandWrittenGlyphs.strokes(ch)) {
+                StrokeSpec spec = HandStrokeBuilder.build(
+                        HandStyle.REGULAR.placeStroke(s, cell, 0), cell,
+                        0xFF000000, InkStyle.STANDARD, HandStyle.REGULAR);
+                if (spec != null) total++;
+            }
+        }
+        checkEq(total, 30, "手写转字体 produces exactly 30 logical strokes like the target");
+        // Malformed input is rejected instead of producing a broken stroke.
+        check(HandStrokeBuilder.build(null, cell, 0, InkStyle.STANDARD, HandStyle.REGULAR) == null,
+                "null stroke rejected");
+        check(HandStrokeBuilder.build(Arrays.asList(new Geom.Point(1, 1)), cell, 0,
+                InkStyle.STANDARD, HandStyle.REGULAR) == null, "single point rejected");
+        check(HandStrokeBuilder.build(Arrays.asList(new Geom.Point(1, 1),
+                        new Geom.Point(Float.NaN, 2)), cell, 0,
+                InkStyle.STANDARD, HandStyle.REGULAR) == null, "NaN point rejected");
+        checkEq(HandStrokeBuilder.densify(Arrays.asList(new Geom.Point(0, 0),
+                        new Geom.Point(100000, 0))).size(), 0,
+                "oversized stroke is rejected instead of truncated");
+        check(Math.abs(HandStrokeBuilder.handPressure(0.80f) - 0.95f) < 1e-5f,
+                "hand pressure entry compressed");
+        check(Math.abs(HandStrokeBuilder.handPressure(0.96f) - 0.99f) < 1e-5f,
+                "hand pressure body compressed");
+        checkEq(HandStrokeBuilder.handPressure(1f), 1f, "hand pressure neutral point unchanged");
+
+        // Pen weight must be closer to real hand writing than the old 7.5 cap.
+        checkEq(HandStrokeBuilder.basePenSize(cell), Math.min(20f,
+                Math.max(cell.width(), cell.height()) * 0.058f),
+                "base pen size uses the reference ratio");
+        Geom.Box big = new Geom.Box(0, 0, 300, 300);
+        check(HandStrokeBuilder.basePenSize(big) > 7.5f,
+                "large cells are no longer clamped to the old 7.5 cap");
+        check(HandStrokeBuilder.basePenSize(new Geom.Box(0, 0, 10, 10))
+                >= HandStrokeBuilder.MIN_PEN_SIZE, "pen size floor respected");
+
+        // Every candidate uses the SAME generator, so switching styles cannot
+        // change stroke count or pen name.
+        for (HandStyle style : HandStyle.all()) {
+            int count = 0;
+            for (List<Geom.Point> s : HandWrittenGlyphs.sampleStrokes("手写转字体")) {
+                StrokeSpec spec = HandStrokeBuilder.build(
+                        style.placeStroke(s, cell, 0), cell, 0xFF000000,
+                        InkStyle.STANDARD, style);
+                if (spec == null) { count = -1; break; }
+                checkEq(spec.penName, GlyphRenderer.FIXED_PEN_NAME,
+                        "candidate uses the Notes pen: " + style.key);
+                count++;
+            }
+            checkEq(count, 30, "candidate keeps 30 logical strokes: " + style.key);
+        }
+        checkEq(HandWrittenGlyphs.sampleStrokes("八").size(), 2, "八 sample has 2 strokes");
+        checkEq(HandWrittenGlyphs.sampleStrokes("中").size(), 4, "中 sample has 4 strokes");
     }
 }

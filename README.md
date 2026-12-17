@@ -16,6 +16,7 @@
 - 只接受识别器**候选零**为纯中文、字库全覆盖，且识别器字符→笔画映射完整、顺序一致、不重叠的行；映射缺失、越界、重叠、混排、缺字时整行保留原笔迹。
 - 不做候选回退与笔画数重打分（识别器只取候选零）。
 - v108 公开输入信号（真机已通过）：v107 真机证明真实手写**不经过**公开 `SpenWPage.appendObject/appendObjectList`（日志 `Model_WPage: AppendObject ... type=[1]`，模块 append hook 无任何回调），因此 v107 首笔并未修复。v108 改用 Samsung 公开 `SpenWNote.registerObjectEventListener` + `SpenWNote$ObjectEventListener.onObjectAdded`（只 hook `SpenWNote` 公开构造器，无 native/private hook），用 `objectList.size()` 与公开 `getObjectCount(false)` 得到精确追加前基线，只接受 `HISTORY_EVENT_TYPE_COMMIT/SUBMIT`，忽略 undo/redo/remove；若该监听器仍不触发则保持 fail-closed（新页首笔不转换、旧笔记首快照只建基线），不做时间猜测。
+- v112 外观返工：v111 真机"功能通过、外观被否决"（主人原话：粗细不对，一个完整笔画不连贯）。根因是字形来自字体骨架，`手` 被拆 13 段、`转` 28 段（同 5 字共 93 段），每段各自独立圆头造成断墨；笔宽被 `glyphPenSize` 的 7.5 上限截断（参考样张约 260px 字格用 penSize 15）；压力包络偏离参考的 1.0 且在转折处跳变；且未开启公开 `setCurveEnabled(true)`。v112 移植瑞穗手写笔顺中线（`手写转字体` 5 字共 30 笔，与靶心一致）到 `HandWrittenGlyphs`，`八/中` 另作回归手写样张；新增 `HandStyle` 三种候选（A 工整·均衡 / B 自然·微斜 / C 紧凑·连势，参数与参考样张一致）与 `HandStrokeBuilder`（一个逻辑笔画恰好一条连续 `StrokeSpec`：Chaikin/Catmull → 1.75px 加密 → 方向窗口压力 → 平滑 + 0.05 slew 限制 + 向 1.0 压缩压力对比度，笔宽 clamp(size*0.058, 1.1, 20)，写回开启 `setCurveEnabled`），控制页新增三个"字迹"按钮（签名保护广播 `handstyle`，持久化 `handStyle`，默认 `regular`）。**外观仍未经真机与主人认可**，详见 `docs/APPEARANCE_V112.md`。
 - v111 修复：v110 真机公式渲染已通过，但原生 undo 恢复 5 笔后被 snapshot 当成新增、2.5 秒后自动重做。v111 新增 `HistoryGuard`（UNDO/REDO/REMOVE 进入抑制、只有 COMMIT/SUBMIT 解除、按视觉页隔离）与 `UndoReconcile`（只有"模块新增对象全部消失且原笔迹快照已回来"才 DROP 一次，REDO/无法证明则 KEEP，跨页 CLEAR），history 事件与抑制期间的快照都用 `forceBaseline` 把恢复内容作为新 baseline 并跳过转换；模块自身 undo 同样采用恢复基线，因此文字与公式事务都不会被自动重做，之后真实新增仍只处理新增。
 - v110 修复：v109 真机公式因字号按 ink 宽度计算（12430px 宽 → 字号 1188 → 布局 8078x2023）被 `FormulaGate` 拒绝，公式并未通过；v110 改用 `FormulaSizing` 只按行高定字号（36..160），保留布局上限、空位图拒绝与公开 `setImage(Bitmap, Rect)`。关闭 note 的降级日志改为 `ClosedNoteLogPolicy` 限频：首次 1 行、每 64 条汇总、上限 1 次，长会话最多 2 行，缓存与活动文档注册不变。
 - v109 收尾：已关闭 note 不再反复注册监听（公开 `isClosed()`/`getHandle()` 预判 + `SpenAlreadyClosedException` 记入 `closedNotes`，只留一行降级日志）；公式写回加入受限根因日志（`formula: failed stage=... cause=...; root=...`，不含笔迹隐私）、渲染阶段日志与空位图拒绝，并改用公开 `SpenObjectImage.setImage(Bitmap, Rect)`；公式门槛未放宽。
@@ -39,7 +40,7 @@ bash test.sh    # 纯 Java 核心测试 + 控制面静态检查
 bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，不安装
 ```
 
-`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 111，versionName `6.0-safety-r12`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
+`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 112，versionName `6.0-safety-r13`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
 
 ## 控制（不用 adb）
 
@@ -60,5 +61,5 @@ bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，�
 ## 尚未验证
 
 - 未在真实三星笔记/LSPosed 环境运行，因此 hook 是否在目标 Notes 版本被调用、识别器实际返回值与字符索引格式、Samsung SDK 构造器/页面方法兼容性、真笔压感与侧键、内存占用与真实撤销行为均未验证。
-- v110 公式渲染**已真机通过**（`layout 812x266`、`rendered 828x282 opaque=1482`、单个可见 Image、一次事务替换 5 笔）；v111 修复原生 undo 后的自动重做，尚待真机验证。v109 公式**未通过**真机（字号/布局被拒绝，原笔迹保留），v110 已改为行高定字号但仍待真机验证；v108 的公开 `ObjectEventListener` 基线路径**已真机确认**（首笔 baseline=0、旧页只转新增、写回事件 modifying 忽略）。v109 的关闭 note 降噪与公式写回修复仍待真机验证；v107 首笔未通过（append hook 未命中），README 不声称 v107 已修复。v105 的页面归并修复（`PageTracker` 多 wrapper/不同 id 同视觉页合并、对象列表前缀证明、空候选首笔/次笔、不可证明时 fail-closed、undo 绑定 group）仅完成主机 JVM 测试（`bash test.sh` 227 断言）与源码静态检查（`tools/check_control_security.sh` 明确标注 source/static only）；**v105 尚未真机验证，也不声称识别准确率已验收**。主 agent 负责安装与真机复测。
+- **外观未通过**：v111 真机功能验收通过，但主人否决外观（粗细不对、一个完整笔画不连贯）；v112 返工外观，尚未真机出图，也未获主人认可。v110 公式渲染**已真机通过**（`layout 812x266`、`rendered 828x282 opaque=1482`、单个可见 Image、一次事务替换 5 笔）；v111 修复原生 undo 后的自动重做，尚待真机验证。v109 公式**未通过**真机（字号/布局被拒绝，原笔迹保留），v110 已改为行高定字号但仍待真机验证；v108 的公开 `ObjectEventListener` 基线路径**已真机确认**（首笔 baseline=0、旧页只转新增、写回事件 modifying 忽略）。v109 的关闭 note 降噪与公式写回修复仍待真机验证；v107 首笔未通过（append hook 未命中），README 不声称 v107 已修复。v105 的页面归并修复（`PageTracker` 多 wrapper/不同 id 同视觉页合并、对象列表前缀证明、空候选首笔/次笔、不可证明时 fail-closed、undo 绑定 group）仅完成主机 JVM 测试（`bash test.sh` 227 断言）与源码静态检查（`tools/check_control_security.sh` 明确标注 source/static only）；**v105 尚未真机验证，也不声称识别准确率已验收**。主 agent 负责安装与真机复测。
 - 需要后续在隔离环境（备份、用户授权、可回滚）中做真机冒烟；本分支不包含真机安装或试验。

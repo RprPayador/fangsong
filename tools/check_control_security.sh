@@ -175,7 +175,8 @@ assert 'pageObj.getClass().getMethod("getObjectCount", boolean.class)' in module
 assert "if (modifying) return;" in module_n, "append hook must ignore module writes"
 assert "onUserAppend(" in module_n and "pageTracker.onUserAppend(" in module_n
 for bad in ("WPage_", "addstroke", "tryconvert", "inktest", "redall",
-            "/dev", "/proc", "/sys", "mount", "binder"):
+            "/dev", "/proc", "/sys", "mount", "binder",
+            "Model_WPage", "SpenObjectFormula", "SpenObjectMath"):
     assert bad not in module, "forbidden scope token in module: " + bad
 
 # 4. Notes-only lifecycle: early control init and no framework hook.
@@ -270,7 +271,7 @@ assert "saveBoolLocked(formulaOp ? \"formula\" : \"mixed\", enable)" in module_n
 assert "mixedEnabled = prefs.getBoolean(\"mixed\", false)" in module_n, "mixed must default off"
 assert "formulaEnabled = prefs.getBoolean(\"formula\", false)" in module_n, "formula must default off"
 assert "InkStyle.byKey(prefs.getString(\"inkStyle\", InkStyle.KEY_STANDARD))" in module_n
-assert "GlyphRenderer.render(glyphs.getGlyph(ch), cell, color, inkStyle)" in module_n
+assert "renderGlyphLocked(ch, cell, color" in module_n
 assert "FormulaGate.isUsableLayout" in module_n
 assert "FormulaGate.isPlausible" in read("src/com/ruisui/fangsong/core/Converter.java")
 assert "SpenHmeRecognizerLatex" in module and "SpenHmeRenderer" in module
@@ -399,5 +400,53 @@ if apk.exists() and aapt.exists():
     assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
     print("APK manifest: signature permission + uses-permission verified")
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
+# 6d. v112: hand-authored stroke-order glyphs and three visual candidates.
+hand_src = read("src/com/ruisui/fangsong/core/HandWrittenGlyphs.java")
+hand_n = norm(hand_src)
+assert "手" in hand_src and "写" in hand_src and "转" in hand_src
+assert "字" in hand_src and "体" in hand_src and "八" in hand_src and "中" in hand_src
+assert "logicalStrokeCount" in hand_n and "strokes(char ch)" in hand_n
+assert "styleIndex(char ch)" in hand_n, "per-character style index must be stable"
+style_src = read("src/com/ruisui/fangsong/core/HandStyle.java")
+style_n = norm(style_src)
+for key in ("regular", "natural", "flowing"):
+    assert '"%s"' % key in style_src, "missing hand candidate: " + key
+assert "placeStroke(" in style_n and "place(float gx" in style_n
+assert "Math.min(cell.width() / 1000f, cell.height() / 900f)" in style_n, \
+    "hand placement must preserve the reference 1000:900 aspect"
+builder_src = read("src/com/ruisui/fangsong/core/HandStrokeBuilder.java")
+builder_n = norm(builder_src)
+assert "DENSIFY_SPACING = 1.75f" in builder_n
+assert "MAX_STEP = 6f" in builder_n
+assert "catmull(" in builder_n and "chaikin(" in builder_n and "densify(" in builder_n
+assert "limitSlew(pres, 0.05f)" in builder_n, "pressure must be slew limited"
+assert "smoothPressure(pres)" in builder_n
+assert "PRESSURE_CONTRAST = 0.25f" in builder_n, "hand pressure must stay near the reference 1.0"
+assert "maxWidthJump(" in builder_n, "rendered width curve must be checkable"
+assert "GlyphRenderer.FIXED_PEN_NAME" in builder_n, "hand strokes must reuse the Notes pen"
+assert "MAX_PEN_SIZE = 20f" in builder_n, "pen weight cap must be raised for real hand weight"
+assert 'setCurveEnabled' in read("src/com/ruisui/fangsong/SamsungBridge.java"), \
+    "generated strokes must enable Samsung curve rendering"
+assert "HandStrokeBuilder.build(" in module_n, \
+    "the Notes write-back path must use the shared hand stroke builder"
+assert "handStyle.placeStroke(logical, cell, charIndex)" in module_n
+assert "HandWrittenGlyphs.has(ch)" in read("src/com/ruisui/fangsong/GlyphRepository.java")
+assert "getSkeletonGlyph(" in read("src/com/ruisui/fangsong/GlyphRepository.java")
+assert "if (HandWrittenGlyphs.has(ch)) return true;" in read("src/com/ruisui/fangsong/GlyphRepository.java"), \
+    "hand-authored glyphs must be convertible even if absent from the font asset"
+assert "HandWrittenGlyphs.styleIndex(ch)" in module_n, \
+    "candidate placement must be derived from the character, not a session counter"
+assert "charIndexCounter" not in module_n, "per-character index must not leak across conversions"
+assert 'OP_HAND_STYLE = "handstyle"' in protocol_n
+assert 'EXTRA_HAND_STYLE = "handStyle"' in protocol_n
+assert "HandStyle.isKnownKey(key)" in module_n
+assert 'saveStringLocked("handStyle", handStyle.key)' in module_n
+assert "HandStyle.byKey(prefs.getString(\"handStyle\", HandStyle.KEY_REGULAR))" in module_n
+assert "HandStyle.all()" in activity
+assert "setHandStyle(" in activity
+assert "字迹：" in activity
+# The old per-fragment glyph renderer must no longer be the write-back path.
+assert "GlyphRenderer.render(glyphs.getGlyph(ch)" not in module_n
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
 PY

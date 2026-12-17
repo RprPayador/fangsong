@@ -98,6 +98,11 @@ final class SamsungBridge {
                 .newInstance(penName, pts, pressures.clone(), timestamps.clone());
         strokeClass.getMethod("setColor", int.class).invoke(stroke, color);
         strokeClass.getMethod("setPenSize", float.class).invoke(stroke, penSize);
+        // Samsung renders the point sequence as one smooth curve; without this
+        // the densified polyline shows corner facets between segments.
+        try {
+            strokeClass.getMethod("setCurveEnabled", boolean.class).invoke(stroke, true);
+        } catch (Throwable ignored) {}
         return stroke;
     }
 

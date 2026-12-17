@@ -18,12 +18,14 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.ruisui.fangsong.core.ControlProtocol;
+import com.ruisui.fangsong.core.HandStyle;
 import com.ruisui.fangsong.core.InkStyle;
 
 /** A real launcher entry for users who should never need adb to stay safe. */
 public class ControlActivity extends Activity {
     private TextView stateView;
     private TextView styleView;
+    private TextView handView;
     private TextView featureView;
     private String currentStyle = InkStyle.KEY_STANDARD;
     private boolean currentMixed = false;
@@ -73,6 +75,17 @@ public class ControlActivity extends Activity {
         content.addView(button("撤销最近一次仿宋转换", new View.OnClickListener() {
             @Override public void onClick(View v) { undoLast(); }
         }));
+        handView = text("字迹候选：读取中…", 20, Color.rgb(25, 25, 25));
+        content.addView(handView);
+        for (HandStyle hand : HandStyle.all()) {
+            final String handKey = hand.key;
+            content.addView(button("字迹：" + hand.label + " — " + hand.description,
+                    new View.OnClickListener() {
+                @Override public void onClick(View v) { setHandStyle(handKey); }
+            }));
+        }
+        content.addView(text("字迹候选只改字形摆放与行气（工整均衡 / 自然微斜 / 紧凑连势），笔画仍由同一个 Notes 笔画生成器写出；切换后新写的字才生效。", 16,
+                Color.rgb(100, 100, 100)));
         styleView = text("笔形：读取中…", 20, Color.rgb(25, 25, 25));
         content.addView(styleView);
         for (InkStyle style : InkStyle.all()) {
@@ -103,7 +116,7 @@ public class ControlActivity extends Activity {
         content.addView(button("打开三星笔记", new View.OnClickListener() {
             @Override public void onClick(View v) { openNotes(); }
         }));
-        content.addView(text("控制广播受同签名权限保护：只有本模块 App 可控制，第三方 App 和普通 adb shell 无法 on/off/undo。仅支持 status / on / off / undo / inkstyle / mixed / formula，设置会持久保存。", 16,
+        content.addView(text("控制广播受同签名权限保护：只有本模块 App 可控制，第三方 App 和普通 adb shell 无法 on/off/undo。仅支持 status / on / off / undo / inkstyle / handstyle / mixed / formula，设置会持久保存。", 16,
                 Color.rgb(100, 100, 100)));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
@@ -203,6 +216,9 @@ public class ControlActivity extends Activity {
                 stateView.setText(enabled ? "当前：自动转换已开启" : "当前：自动转换已关闭（安全）");
                 stateView.setTextColor(enabled ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
                 currentStyle = extras.getString(ControlProtocol.EXTRA_INK_STYLE, InkStyle.KEY_STANDARD);
+                String handKey = extras.getString(ControlProtocol.EXTRA_HAND_STYLE, HandStyle.KEY_REGULAR);
+                HandStyle hand = HandStyle.byKey(handKey);
+                handView.setText("当前字迹候选：" + hand.label + "（" + hand.description + "）");
                 currentMixed = extras.getBoolean(ControlProtocol.EXTRA_MIXED, false);
                 currentFormula = extras.getBoolean(ControlProtocol.EXTRA_FORMULA, false);
                 InkStyle style = InkStyle.byKey(currentStyle);
@@ -237,6 +253,37 @@ public class ControlActivity extends Activity {
                     stateView.setTextColor(Color.rgb(0, 110, 55));
                 } else {
                     stateView.setText("笔形未切换，Notes 当前为「" + InkStyle.byKey(actual).label + "」。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                }
+                queryStatus();
+            }
+        }, handler, Activity.RESULT_CANCELED, null, null);
+    }
+
+    private void setHandStyle(final String key) {
+        if (!hasControlPermission()) {
+            stateView.setText("缺少同签名控制权限，无法修改字迹候选。");
+            return;
+        }
+        Intent intent = new Intent(ControlProtocol.ACTION)
+                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_HAND_STYLE)
+                .putExtra(ControlProtocol.EXTRA_VALUE, key);
+        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                if (getResultCode() != ControlProtocol.RESULT_HANDLED || extras == null
+                        || !extras.containsKey(ControlProtocol.EXTRA_HAND_STYLE)) {
+                    stateView.setText("未收到三星笔记回应，字迹候选未确认。请先打开三星笔记，再返回这里操作。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                    return;
+                }
+                String actual = extras.getString(ControlProtocol.EXTRA_HAND_STYLE, key);
+                if (key.equals(actual)) {
+                    stateView.setText("字迹候选已切换为「" + HandStyle.byKey(actual).label + "」，Notes 已确认。");
+                    stateView.setTextColor(Color.rgb(0, 110, 55));
+                } else {
+                    stateView.setText("字迹候选未切换，Notes 当前为「"
+                            + HandStyle.byKey(actual).label + "」。");
                     stateView.setTextColor(Color.rgb(170, 85, 0));
                 }
                 queryStatus();
