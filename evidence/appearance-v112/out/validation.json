@@ -1,0 +1,2260 @@
+{
+  "commit": "e5cc16a",
+  "text": "手写转字体",
+  "generator": "com.ruisui.fangsong.core.HandWrittenGlyphs + HandStyle + HandStrokeBuilder + com.ruisui.fangsong.SamsungBridge.createStroke -> real SpenObjectStroke\/InkPen2 write-back",
+  "layout": "same 1628x380 page and 260x234 cells as the Ruihui reference; 30 logical strokes",
+  "referenceSheet": "comparison.png from fangsong-native-preview-worktree-20261217.tar.gz",
+  "board": "board.png",
+  "boardNote": "Per candidate: Ruihui reference crop on top, current v112 output below. Header labels use a harness-internal 5x7 bitmap font (no system fonts, no Pillow); full-resolution 1628x380 bitmaps untouched.",
+  "candidatePairDiffPixels": {
+    "A-regular_vs_B-natural": 14589,
+    "A-regular_vs_C-flowing": 26666,
+    "B-natural_vs_C-flowing": 15725
+  },
+  "candidates": [
+    {
+      "id": "A-regular",
+      "styleKey": "regular",
+      "label": "A 工整·均衡",
+      "text": "手写转字体",
+      "document": "v112-A-regular.sdocx",
+      "png": "v112-A-regular.png",
+      "width": 1628,
+      "height": 380,
+      "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+      "penSize": 15.079999923706055,
+      "penSizeRatioOfCell": 0.057999998331069946,
+      "color": "#FF202020",
+      "sourceStrokes": 30,
+      "strokesPerChar": [
+        4,
+        5,
+        8,
+        6,
+        7
+      ],
+      "densifiedPoints": 2212,
+      "nativeReadbackPages": 1,
+      "nativeReadbackStrokeObjects": 30,
+      "pressureMin": 0.9263999462127686,
+      "pressureMax": 0.9923652410507202,
+      "readbackMaxPressureDiff": 0.0018299221992492676,
+      "readbackMaxPointDiff": 0.021433543413877487,
+      "maxGap": 1.7468881607055664,
+      "maxPressureJump": 0.037337541580200195,
+      "maxWidthJump": 0.5630502700805664,
+      "inkLength": 3574.745625187988,
+      "captureDarkPixels": 58802,
+      "refDarkPixels": 58519,
+      "meanRenderedStrokeWidthPx": 16.44928231695024,
+      "refMeanRenderedStrokeWidthPx": 16.370115844794583,
+      "refToOutputInkCoverageWithin1px": 1,
+      "outputToRefInkCoverageWithin1px": 1,
+      "refToOutputInkCoverageWithin2px": 1,
+      "outputToRefInkCoverageWithin2px": 1,
+      "refToOutputInkCoverageWithin4px": 1,
+      "outputToRefInkCoverageWithin4px": 1,
+      "characters": [
+        {
+          "char": "手",
+          "cellLeft": 60,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 90,
+            "top": 100,
+            "right": 290,
+            "bottom": 299,
+            "width": 200,
+            "height": 199
+          },
+          "outputBBox": {
+            "left": 90,
+            "top": 100,
+            "right": 290,
+            "bottom": 299,
+            "width": 200,
+            "height": 199
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "写",
+          "cellLeft": 372,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 422,
+            "top": 108,
+            "right": 582,
+            "bottom": 286,
+            "width": 160,
+            "height": 178
+          },
+          "outputBBox": {
+            "left": 422,
+            "top": 108,
+            "right": 582,
+            "bottom": 286,
+            "width": 160,
+            "height": 178
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "转",
+          "cellLeft": 684,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 708,
+            "top": 100,
+            "right": 917,
+            "bottom": 294,
+            "width": 209,
+            "height": 194
+          },
+          "outputBBox": {
+            "left": 708,
+            "top": 100,
+            "right": 917,
+            "bottom": 294,
+            "width": 209,
+            "height": 194
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "字",
+          "cellLeft": 996,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 1041,
+            "top": 95,
+            "right": 1221,
+            "bottom": 294,
+            "width": 180,
+            "height": 199
+          },
+          "outputBBox": {
+            "left": 1041,
+            "top": 95,
+            "right": 1221,
+            "bottom": 294,
+            "width": 180,
+            "height": 199
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "体",
+          "cellLeft": 1308,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 1327,
+            "top": 90,
+            "right": 1556,
+            "bottom": 296,
+            "width": 229,
+            "height": 206
+          },
+          "outputBBox": {
+            "left": 1327,
+            "top": 90,
+            "right": 1556,
+            "bottom": 296,
+            "width": 229,
+            "height": 206
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        }
+      ],
+      "strokes": [
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 0,
+          "points": 58,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6711465120315552,
+          "maxPressureJump": 0.013157963752746582,
+          "maxWidthJump": 0.19842243194580078,
+          "curveStart": [
+            236.8000030517578,
+            107
+          ],
+          "curveEnd": [
+            148.39999389648438,
+            130.39999389648438
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 1,
+          "points": 67,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7468276023864746,
+          "maxPressureJump": 0.011363685131072998,
+          "maxWidthJump": 0.17136383056640625,
+          "curveStart": [
+            138,
+            164.1999969482422
+          ],
+          "curveEnd": [
+            247.1999969482422,
+            148.60000610351562
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 2,
+          "points": 115,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.726075291633606,
+          "maxPressureJump": 0.006579041481018066,
+          "maxWidthJump": 0.0992116928100586,
+          "curveStart": [
+            96.4000015258789,
+            213.60000610351562
+          ],
+          "curveEnd": [
+            286.20001220703125,
+            192.8000030517578
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 3,
+          "points": 120,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7334798574447632,
+          "maxPressureJump": 0.006302535533905029,
+          "maxWidthJump": 0.09504222869873047,
+          "curveStart": [
+            192.60000610351562,
+            125.19999694824219
+          ],
+          "curveEnd": [
+            161.39999389648438,
+            281.20001220703125
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 0,
+          "points": 27,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7139742374420166,
+          "maxPressureJump": 0.02638465166091919,
+          "maxWidthJump": 0.39788055419921875,
+          "curveStart": [
+            442.20001220703125,
+            114.80000305175781
+          ],
+          "curveEnd": [
+            435.70001220703125,
+            155.10000610351562
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 1,
+          "points": 92,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.714019775390625,
+          "maxPressureJump": 0.008241772651672363,
+          "maxWidthJump": 0.12428665161132812,
+          "curveStart": [
+            457.79998779296875,
+            130.39999389648438
+          ],
+          "curveEnd": [
+            561.7999877929688,
+            148.60000610351562
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 2,
+          "points": 41,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7468862533569336,
+          "maxPressureJump": 0.018750011920928955,
+          "maxWidthJump": 0.28275012969970703,
+          "curveStart": [
+            476,
+            179.8000030517578
+          ],
+          "curveEnd": [
+            541,
+            172
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 3,
+          "points": 162,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7468578815460205,
+          "maxPressureJump": 0.004658401012420654,
+          "maxWidthJump": 0.07024860382080078,
+          "curveStart": [
+            481.20001220703125,
+            146
+          ],
+          "curveEnd": [
+            517.5999755859375,
+            273.3999938964844
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 4,
+          "points": 76,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6713727712631226,
+          "maxPressureJump": 0.010000050067901611,
+          "maxWidthJump": 0.1508007049560547,
+          "curveStart": [
+            429.20001220703125,
+            265.6000061035156
+          ],
+          "curveEnd": [
+            548.7999877929688,
+            247.39999389648438
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 0,
+          "points": 48,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7468276023864746,
+          "maxPressureJump": 0.015957415103912354,
+          "maxWidthJump": 0.24063777923583984,
+          "curveStart": [
+            723,
+            146
+          ],
+          "curveEnd": [
+            801,
+            138.1999969482422
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 1,
+          "points": 89,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7367197275161743,
+          "maxPressureJump": 0.008522748947143555,
+          "maxWidthJump": 0.1285228729248047,
+          "curveStart": [
+            762,
+            107
+          ],
+          "curveEnd": [
+            795.7999877929688,
+            190.1999969482422
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 2,
+          "points": 67,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.713894009590149,
+          "maxPressureJump": 0.011363685131072998,
+          "maxWidthJump": 0.17136383056640625,
+          "curveStart": [
+            767.2000122070312,
+            161.60000610351562
+          ],
+          "curveEnd": [
+            767.2000122070312,
+            270.79998779296875
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 3,
+          "points": 54,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7167366743087769,
+          "maxPressureJump": 0.01415097713470459,
+          "maxWidthJump": 0.21339702606201172,
+          "curveStart": [
+            715.2000122070312,
+            250
+          ],
+          "curveEnd": [
+            795.7999877929688,
+            216.1999969482422
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 4,
+          "points": 48,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7209709882736206,
+          "maxPressureJump": 0.015957415103912354,
+          "maxWidthJump": 0.24063777923583984,
+          "curveStart": [
+            819.2000122070312,
+            159
+          ],
+          "curveEnd": [
+            892,
+            146
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 5,
+          "points": 65,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.709886908531189,
+          "maxPressureJump": 0.01171875,
+          "maxWidthJump": 0.17671871185302734,
+          "curveStart": [
+            806.2000122070312,
+            203.1999969482422
+          ],
+          "curveEnd": [
+            912.7999877929688,
+            187.60000610351562
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 6,
+          "points": 141,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7468276023864746,
+          "maxPressureJump": 0.005357146263122559,
+          "maxWidthJump": 0.08078575134277344,
+          "curveStart": [
+            845.2000122070312,
+            109.60000610351562
+          ],
+          "curveEnd": [
+            860.7999877929688,
+            270.79998779296875
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 7,
+          "points": 29,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6250426769256592,
+          "maxPressureJump": 0.024500012397766113,
+          "maxWidthJump": 0.3694601058959961,
+          "curveStart": [
+            840,
+            257.79998779296875
+          ],
+          "curveEnd": [
+            871.2000122070312,
+            289
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 0,
+          "points": 17,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6087229251861572,
+          "maxPressureJump": 0.037337541580200195,
+          "maxWidthJump": 0.5630502700805664,
+          "curveStart": [
+            1118.199951171875,
+            101.80000305175781
+          ],
+          "curveEnd": [
+            1136.4000244140625,
+            117.4000015258789
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 1,
+          "points": 25,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6571956872940063,
+          "maxPressureJump": 0.0285833477973938,
+          "maxWidthJump": 0.43103694915771484,
+          "curveStart": [
+            1063.5999755859375,
+            135.60000610351562
+          ],
+          "curveEnd": [
+            1055.800048828125,
+            172
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 2,
+          "points": 97,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.720101237297058,
+          "maxPressureJump": 0.0078125,
+          "maxWidthJump": 0.1178131103515625,
+          "curveStart": [
+            1084.4000244140625,
+            140.8000030517578
+          ],
+          "curveEnd": [
+            1191,
+            159
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 3,
+          "points": 83,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7099472284317017,
+          "maxPressureJump": 0.009146392345428467,
+          "maxWidthJump": 0.13792705535888672,
+          "curveStart": [
+            1089.5999755859375,
+            182.39999389648438
+          ],
+          "curveEnd": [
+            1141.5999755859375,
+            205.8000030517578
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 4,
+          "points": 75,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7210252285003662,
+          "maxPressureJump": 0.010135173797607422,
+          "maxWidthJump": 0.15283870697021484,
+          "curveStart": [
+            1136.4000244140625,
+            203.1999969482422
+          ],
+          "curveEnd": [
+            1100,
+            276
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 5,
+          "points": 100,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7468881607055664,
+          "maxPressureJump": 0.007575809955596924,
+          "maxWidthJump": 0.1142425537109375,
+          "curveStart": [
+            1048,
+            237
+          ],
+          "curveEnd": [
+            1217,
+            221.39999389648438
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 0,
+          "points": 70,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7445223331451416,
+          "maxPressureJump": 0.010869622230529785,
+          "maxWidthJump": 0.16391372680664062,
+          "curveStart": [
+            1391.199951171875,
+            107
+          ],
+          "curveEnd": [
+            1334,
+            203.1999969482422
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 1,
+          "points": 68,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7336437702178955,
+          "maxPressureJump": 0.011194109916687012,
+          "maxWidthJump": 0.1688070297241211,
+          "curveStart": [
+            1370.4000244140625,
+            164.1999969482422
+          ],
+          "curveEnd": [
+            1373,
+            276
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 2,
+          "points": 75,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7183564901351929,
+          "maxPressureJump": 0.010135173797607422,
+          "maxWidthJump": 0.15283870697021484,
+          "curveStart": [
+            1401.5999755859375,
+            166.8000030517578
+          ],
+          "curveEnd": [
+            1521.199951171875,
+            148.60000610351562
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 3,
+          "points": 117,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.73672354221344,
+          "maxPressureJump": 0.006465554237365723,
+          "maxWidthJump": 0.09750080108642578,
+          "curveStart": [
+            1458.800048828125,
+            96.60000610351562
+          ],
+          "curveEnd": [
+            1456.199951171875,
+            291.6000061035156
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 4,
+          "points": 70,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7393882274627686,
+          "maxPressureJump": 0.010869622230529785,
+          "maxWidthJump": 0.16391372680664062,
+          "curveStart": [
+            1453.5999755859375,
+            166.8000030517578
+          ],
+          "curveEnd": [
+            1386,
+            255.1999969482422
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 5,
+          "points": 71,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7363476753234863,
+          "maxPressureJump": 0.010714292526245117,
+          "maxWidthJump": 0.16157150268554688,
+          "curveStart": [
+            1471.800048828125,
+            169.39999389648438
+          ],
+          "curveEnd": [
+            1552.4000244140625,
+            250
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 6,
+          "points": 45,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6817958354949951,
+          "maxPressureJump": 0.017045438289642334,
+          "maxWidthJump": 0.25704479217529297,
+          "curveStart": [
+            1425,
+            250
+          ],
+          "curveEnd": [
+            1495.199951171875,
+            242.1999969482422
+          ]
+        }
+      ],
+      "validation": "native-capture-and-readback-pass"
+    },
+    {
+      "id": "B-natural",
+      "styleKey": "natural",
+      "label": "B 自然·微斜",
+      "text": "手写转字体",
+      "document": "v112-B-natural.sdocx",
+      "png": "v112-B-natural.png",
+      "width": 1628,
+      "height": 380,
+      "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+      "penSize": 15.079999923706055,
+      "penSizeRatioOfCell": 0.057999998331069946,
+      "color": "#FF202020",
+      "sourceStrokes": 30,
+      "strokesPerChar": [
+        4,
+        5,
+        8,
+        6,
+        7
+      ],
+      "densifiedPoints": 2615,
+      "nativeReadbackPages": 1,
+      "nativeReadbackStrokeObjects": 30,
+      "pressureMin": 0.9263999462127686,
+      "pressureMax": 0.9915816187858582,
+      "readbackMaxPressureDiff": 0.0019508600234985352,
+      "readbackMaxPointDiff": 0.021913666278123856,
+      "maxGap": 1.748779535293579,
+      "maxPressureJump": 0.03305000066757202,
+      "maxWidthJump": 0.4983940124511719,
+      "inkLength": 3547.474374001088,
+      "captureDarkPixels": 58289,
+      "refDarkPixels": 58019,
+      "meanRenderedStrokeWidthPx": 16.43112644511019,
+      "refMeanRenderedStrokeWidthPx": 16.355015958737468,
+      "refToOutputInkCoverageWithin1px": 1,
+      "outputToRefInkCoverageWithin1px": 1,
+      "refToOutputInkCoverageWithin2px": 1,
+      "outputToRefInkCoverageWithin2px": 1,
+      "refToOutputInkCoverageWithin4px": 1,
+      "outputToRefInkCoverageWithin4px": 1,
+      "characters": [
+        {
+          "char": "手",
+          "cellLeft": 60,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 90,
+            "top": 102,
+            "right": 286,
+            "bottom": 301,
+            "width": 196,
+            "height": 199
+          },
+          "outputBBox": {
+            "left": 90,
+            "top": 102,
+            "right": 286,
+            "bottom": 301,
+            "width": 196,
+            "height": 199
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "写",
+          "cellLeft": 372,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 422,
+            "top": 107,
+            "right": 587,
+            "bottom": 286,
+            "width": 165,
+            "height": 179
+          },
+          "outputBBox": {
+            "left": 421,
+            "top": 107,
+            "right": 587,
+            "bottom": 286,
+            "width": 166,
+            "height": 179
+          },
+          "centerDx": -0.5,
+          "centerDy": 0,
+          "widthDelta": 1,
+          "heightDelta": 0
+        },
+        {
+          "char": "转",
+          "cellLeft": 684,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 708,
+            "top": 104,
+            "right": 914,
+            "bottom": 293,
+            "width": 206,
+            "height": 189
+          },
+          "outputBBox": {
+            "left": 708,
+            "top": 104,
+            "right": 914,
+            "bottom": 293,
+            "width": 206,
+            "height": 189
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "字",
+          "cellLeft": 996,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 1042,
+            "top": 99,
+            "right": 1219,
+            "bottom": 296,
+            "width": 177,
+            "height": 197
+          },
+          "outputBBox": {
+            "left": 1042,
+            "top": 98,
+            "right": 1219,
+            "bottom": 296,
+            "width": 177,
+            "height": 198
+          },
+          "centerDx": 0,
+          "centerDy": -0.5,
+          "widthDelta": 0,
+          "heightDelta": 1
+        },
+        {
+          "char": "体",
+          "cellLeft": 1308,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 1330,
+            "top": 90,
+            "right": 1551,
+            "bottom": 292,
+            "width": 221,
+            "height": 202
+          },
+          "outputBBox": {
+            "left": 1330,
+            "top": 90,
+            "right": 1551,
+            "bottom": 292,
+            "width": 221,
+            "height": 202
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        }
+      ],
+      "strokes": [
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 0,
+          "points": 68,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7419843673706055,
+          "maxPressureJump": 0.011194109916687012,
+          "maxWidthJump": 0.1688070297241211,
+          "curveStart": [
+            235.1442413330078,
+            109.63402557373047
+          ],
+          "curveEnd": [
+            148.86358642578125,
+            134.3783721923828
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 1,
+          "points": 76,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7445166110992432,
+          "maxPressureJump": 0.010000050067901611,
+          "maxWidthJump": 0.1508007049560547,
+          "curveStart": [
+            137.98126220703125,
+            167.7375946044922
+          ],
+          "curveEnd": [
+            244.24966430664062,
+            150.22023010253906
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 2,
+          "points": 121,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6906750202178955,
+          "maxPressureJump": 0.00625002384185791,
+          "maxWidthJump": 0.09425067901611328,
+          "curveStart": [
+            96.47390747070312,
+            217.0296630859375
+          ],
+          "curveEnd": [
+            281.02972412109375,
+            192.7753143310547
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 3,
+          "points": 145,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.741754174232483,
+          "maxPressureJump": 0.005208373069763184,
+          "maxWidthJump": 0.07854270935058594,
+          "curveStart": [
+            191.8507537841797,
+            128.3808135986328
+          ],
+          "curveEnd": [
+            157.91696166992188,
+            282.005126953125
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 0,
+          "points": 31,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.636544108390808,
+          "maxPressureJump": 0.022866666316986084,
+          "maxWidthJump": 0.3448295593261719,
+          "curveStart": [
+            449.355712890625,
+            114.14404296875
+          ],
+          "curveEnd": [
+            440.72283935546875,
+            153.52133178710938
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 1,
+          "points": 108,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7446271181106567,
+          "maxPressureJump": 0.007009387016296387,
+          "maxWidthJump": 0.10570144653320312,
+          "curveStart": [
+            463.5848693847656,
+            129.63221740722656
+          ],
+          "curveEnd": [
+            563.4035034179688,
+            148.86376953125
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 2,
+          "points": 51,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.5618921518325806,
+          "maxPressureJump": 0.01500004529953003,
+          "maxWidthJump": 0.22620010375976562,
+          "curveStart": [
+            478.3829040527344,
+            178.2555694580078
+          ],
+          "curveEnd": [
+            541.87744140625,
+            171.4974365234375
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 3,
+          "points": 196,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7355396747589111,
+          "maxPressureJump": 0.0038461685180664062,
+          "maxWidthJump": 0.05800056457519531,
+          "curveStart": [
+            485.37933349609375,
+            145.2260284423828
+          ],
+          "curveEnd": [
+            513.3228759765625,
+            270.48040771484375
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 4,
+          "points": 86,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.5973907709121704,
+          "maxPressureJump": 0.008823573589324951,
+          "maxWidthJump": 0.13305950164794922,
+          "curveStart": [
+            428.033935546875,
+            261.6447448730469
+          ],
+          "curveEnd": [
+            545.086181640625,
+            245.44143676757812
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 0,
+          "points": 57,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7364778518676758,
+          "maxPressureJump": 0.013392865657806396,
+          "maxWidthJump": 0.2019643783569336,
+          "curveStart": [
+            726.014404296875,
+            148.72842407226562
+          ],
+          "curveEnd": [
+            801.9342041015625,
+            140.2889404296875
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 1,
+          "points": 114,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7371550798416138,
+          "maxPressureJump": 0.006637215614318848,
+          "maxWidthJump": 0.10008907318115234,
+          "curveStart": [
+            765.1619262695312,
+            110.09636688232422
+          ],
+          "curveEnd": [
+            795.1310424804688,
+            191.322998046875
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 2,
+          "points": 84,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6456931829452515,
+          "maxPressureJump": 0.00903618335723877,
+          "maxWidthJump": 0.13626575469970703,
+          "curveStart": [
+            768.3582153320312,
+            163.57382202148438
+          ],
+          "curveEnd": [
+            764.6634521484375,
+            270.6343994140625
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 3,
+          "points": 64,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7169559001922607,
+          "maxPressureJump": 0.01190483570098877,
+          "maxWidthJump": 0.17952537536621094,
+          "curveStart": [
+            714.9299926757812,
+            250.7700958251953
+          ],
+          "curveEnd": [
+            794.2512817382812,
+            216.8135986328125
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 4,
+          "points": 56,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7472132444381714,
+          "maxPressureJump": 0.013636410236358643,
+          "maxWidthJump": 0.20563697814941406,
+          "curveStart": [
+            818.8834228515625,
+            160.49656677246094
+          ],
+          "curveEnd": [
+            889.9354248046875,
+            147.0117950439453
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 5,
+          "points": 75,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7368870973587036,
+          "maxPressureJump": 0.010135173797607422,
+          "maxWidthJump": 0.15283870697021484,
+          "curveStart": [
+            804.7786254882812,
+            203.962646484375
+          ],
+          "curveEnd": [
+            908.7027587890625,
+            187.58547973632812
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 6,
+          "points": 175,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7139207124710083,
+          "maxPressureJump": 0.0043103694915771484,
+          "maxWidthJump": 0.06500053405761719,
+          "curveStart": [
+            845.7734985351562,
+            111.8003158569336
+          ],
+          "curveEnd": [
+            855.450439453125,
+            269.6836242675781
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 7,
+          "points": 45,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6830260753631592,
+          "maxPressureJump": 0.017045438289642334,
+          "maxWidthJump": 0.25704479217529297,
+          "curveStart": [
+            835.7153930664062,
+            257.1496276855469
+          ],
+          "curveEnd": [
+            864.922119140625,
+            287.42144775390625
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 0,
+          "points": 21,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.43193519115448,
+          "maxPressureJump": 0.03305000066757202,
+          "maxWidthJump": 0.4983940124511719,
+          "curveStart": [
+            1125.606689453125,
+            105.48841094970703
+          ],
+          "curveEnd": [
+            1142.3033447265625,
+            121.07017517089844
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 1,
+          "points": 31,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.5293020009994507,
+          "maxPressureJump": 0.022866666316986084,
+          "maxWidthJump": 0.3448295593261719,
+          "curveStart": [
+            1070.5843505859375,
+            137.6570281982422
+          ],
+          "curveEnd": [
+            1060.7918701171875,
+            173.16354370117188
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 2,
+          "points": 111,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7443535327911377,
+          "maxPressureJump": 0.006818234920501709,
+          "maxWidthJump": 0.10281944274902344,
+          "curveStart": [
+            1090.4390869140625,
+            143.10037231445312
+          ],
+          "curveEnd": [
+            1192.7115478515625,
+            162.72427368164062
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 3,
+          "points": 108,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7463974952697754,
+          "maxPressureJump": 0.007009387016296387,
+          "maxWidthJump": 0.10570144653320312,
+          "curveStart": [
+            1092.9365234375,
+            183.91818237304688
+          ],
+          "curveEnd": [
+            1141.936767578125,
+            207.708984375
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 4,
+          "points": 89,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7212550640106201,
+          "maxPressureJump": 0.008522748947143555,
+          "maxWidthJump": 0.1285228729248047,
+          "curveStart": [
+            1137.052734375,
+            205.07533264160156
+          ],
+          "curveEnd": [
+            1097.294921875,
+            275.7362060546875
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 5,
+          "points": 111,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6688323020935059,
+          "maxPressureJump": 0.006818234920501709,
+          "maxWidthJump": 0.10281944274902344,
+          "curveStart": [
+            1049.249267578125,
+            236.6717529296875
+          ],
+          "curveEnd": [
+            1214.1090087890625,
+            224.2590789794922
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 0,
+          "points": 81,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.748779535293579,
+          "maxPressureJump": 0.009375035762786865,
+          "maxWidthJump": 0.14137554168701172,
+          "curveStart": [
+            1394.4605712890625,
+            107.59325408935547
+          ],
+          "curveEnd": [
+            1336.0562744140625,
+            202.6939697265625
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 1,
+          "points": 84,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.617990255355835,
+          "maxPressureJump": 0.00903618335723877,
+          "maxWidthJump": 0.13626575469970703,
+          "curveStart": [
+            1372.5469970703125,
+            163.96070861816406
+          ],
+          "curveEnd": [
+            1371.6685791015625,
+            273.54766845703125
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 2,
+          "points": 85,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7477552890777588,
+          "maxPressureJump": 0.008928656578063965,
+          "maxWidthJump": 0.1346445083618164,
+          "curveStart": [
+            1402.72900390625,
+            166.08750915527344
+          ],
+          "curveEnd": [
+            1519.283203125,
+            146.62225341796875
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 3,
+          "points": 127,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7426707744598389,
+          "maxPressureJump": 0.005952417850494385,
+          "maxWidthJump": 0.08976268768310547,
+          "curveStart": [
+            1460.342529296875,
+            96.48030853271484
+          ],
+          "curveEnd": [
+            1451.8902587890625,
+            287.71697998046875
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 4,
+          "points": 81,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7340269088745117,
+          "maxPressureJump": 0.009375035762786865,
+          "maxWidthJump": 0.14137554168701172,
+          "curveStart": [
+            1453.1640625,
+            165.3832550048828
+          ],
+          "curveEnd": [
+            1384.909912109375,
+            252.9767608642578
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 5,
+          "points": 79,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.5959974527359009,
+          "maxPressureJump": 0.009615421295166016,
+          "maxWidthJump": 0.14500045776367188,
+          "curveStart": [
+            1470.7371826171875,
+            167.68612670898438
+          ],
+          "curveEnd": [
+            1546.4603271484375,
+            245.6244659423828
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 6,
+          "points": 55,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6984363794326782,
+          "maxPressureJump": 0.013888955116271973,
+          "maxWidthJump": 0.20944499969482422,
+          "curveStart": [
+            1422.8944091796875,
+            247.34986877441406
+          ],
+          "curveEnd": [
+            1491.218994140625,
+            238.75108337402344
+          ]
+        }
+      ],
+      "validation": "native-capture-and-readback-pass"
+    },
+    {
+      "id": "C-flowing",
+      "styleKey": "flowing",
+      "label": "C 紧凑·连势",
+      "text": "手写转字体",
+      "document": "v112-C-flowing.sdocx",
+      "png": "v112-C-flowing.png",
+      "width": 1628,
+      "height": 380,
+      "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+      "penSize": 15.079999923706055,
+      "penSizeRatioOfCell": 0.057999998331069946,
+      "color": "#FF202020",
+      "sourceStrokes": 30,
+      "strokesPerChar": [
+        4,
+        5,
+        8,
+        6,
+        7
+      ],
+      "densifiedPoints": 2525,
+      "nativeReadbackPages": 1,
+      "nativeReadbackStrokeObjects": 30,
+      "pressureMin": 0.9263999462127686,
+      "pressureMax": 0.9924324154853821,
+      "readbackMaxPressureDiff": 0.0021156668663024902,
+      "readbackMaxPointDiff": 0.021935245022177696,
+      "maxGap": 1.7468390464782715,
+      "maxPressureJump": 0.03305000066757202,
+      "maxWidthJump": 0.4983940124511719,
+      "inkLength": 3385.871687379569,
+      "captureDarkPixels": 55518,
+      "refDarkPixels": 55231,
+      "meanRenderedStrokeWidthPx": 16.39695922528213,
+      "refMeanRenderedStrokeWidthPx": 16.312195233465857,
+      "refToOutputInkCoverageWithin1px": 1,
+      "outputToRefInkCoverageWithin1px": 1,
+      "refToOutputInkCoverageWithin2px": 1,
+      "outputToRefInkCoverageWithin2px": 1,
+      "refToOutputInkCoverageWithin4px": 1,
+      "outputToRefInkCoverageWithin4px": 1,
+      "characters": [
+        {
+          "char": "手",
+          "cellLeft": 60,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 94,
+            "top": 104,
+            "right": 276,
+            "bottom": 300,
+            "width": 182,
+            "height": 196
+          },
+          "outputBBox": {
+            "left": 94,
+            "top": 104,
+            "right": 277,
+            "bottom": 300,
+            "width": 183,
+            "height": 196
+          },
+          "centerDx": 0.5,
+          "centerDy": 0,
+          "widthDelta": 1,
+          "heightDelta": 0
+        },
+        {
+          "char": "写",
+          "cellLeft": 372,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 422,
+            "top": 109,
+            "right": 584,
+            "bottom": 285,
+            "width": 162,
+            "height": 176
+          },
+          "outputBBox": {
+            "left": 422,
+            "top": 109,
+            "right": 584,
+            "bottom": 285,
+            "width": 162,
+            "height": 176
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "转",
+          "cellLeft": 684,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 712,
+            "top": 106,
+            "right": 905,
+            "bottom": 292,
+            "width": 193,
+            "height": 186
+          },
+          "outputBBox": {
+            "left": 712,
+            "top": 106,
+            "right": 905,
+            "bottom": 292,
+            "width": 193,
+            "height": 186
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "字",
+          "cellLeft": 996,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 1046,
+            "top": 99,
+            "right": 1217,
+            "bottom": 293,
+            "width": 171,
+            "height": 194
+          },
+          "outputBBox": {
+            "left": 1046,
+            "top": 99,
+            "right": 1217,
+            "bottom": 293,
+            "width": 171,
+            "height": 194
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        },
+        {
+          "char": "体",
+          "cellLeft": 1308,
+          "cellWidth": 260,
+          "cellHeight": 234,
+          "referenceBBox": {
+            "left": 1336,
+            "top": 91,
+            "right": 1541,
+            "bottom": 290,
+            "width": 205,
+            "height": 199
+          },
+          "outputBBox": {
+            "left": 1336,
+            "top": 91,
+            "right": 1541,
+            "bottom": 290,
+            "width": 205,
+            "height": 199
+          },
+          "centerDx": 0,
+          "centerDy": 0,
+          "widthDelta": 0,
+          "heightDelta": 0
+        }
+      ],
+      "strokes": [
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 0,
+          "points": 58,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7287510633468628,
+          "maxPressureJump": 0.013157963752746582,
+          "maxWidthJump": 0.19842243194580078,
+          "curveStart": [
+            232.20199584960938,
+            111.59352111816406
+          ],
+          "curveEnd": [
+            151.566162109375,
+            136.8870849609375
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 1,
+          "points": 74,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7306795120239258,
+          "maxPressureJump": 0.010274052619934082,
+          "maxWidthJump": 0.15493297576904297,
+          "curveStart": [
+            140.587890625,
+            169.73822021484375
+          ],
+          "curveEnd": [
+            239.55755615234375,
+            151.29701232910156
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 2,
+          "points": 117,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.680063009262085,
+          "maxPressureJump": 0.006465554237365723,
+          "maxWidthJump": 0.09750080108642578,
+          "curveStart": [
+            100.79718017578125,
+            218.58065795898438
+          ],
+          "curveEnd": [
+            272.51251220703125,
+            192.6040496826172
+          ]
+        },
+        {
+          "char": "手",
+          "charIndex": 0,
+          "strokeIndex": 3,
+          "points": 141,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7467100620269775,
+          "maxPressureJump": 0.005357146263122559,
+          "maxWidthJump": 0.08078575134277344,
+          "curveStart": [
+            191.57177734375,
+            130.49501037597656
+          ],
+          "curveEnd": [
+            156.01358032226562,
+            281.5880126953125
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 0,
+          "points": 31,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6011991500854492,
+          "maxPressureJump": 0.022866666316986084,
+          "maxWidthJump": 0.3448295593261719,
+          "curveStart": [
+            456.7289123535156,
+            115.59220886230469
+          ],
+          "curveEnd": [
+            446.5808410644531,
+            154.02772521972656
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 1,
+          "points": 106,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7245665788650513,
+          "maxPressureJump": 0.007142901420593262,
+          "maxWidthJump": 0.10771465301513672,
+          "curveStart": [
+            469.09954833984375,
+            130.89727783203125
+          ],
+          "curveEnd": [
+            560.7255249023438,
+            150.77456665039062
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 2,
+          "points": 50,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.677310824394226,
+          "maxPressureJump": 0.015306174755096436,
+          "maxWidthJump": 0.23081684112548828,
+          "curveStart": [
+            480.2028503417969,
+            178.62828063964844
+          ],
+          "curveEnd": [
+            539.5150756835938,
+            172.69085693359375
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 3,
+          "points": 186,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7410541772842407,
+          "maxPressureJump": 0.004054069519042969,
+          "maxWidthJump": 0.061135292053222656,
+          "curveStart": [
+            488.48779296875,
+            146.3861083984375
+          ],
+          "curveEnd": [
+            507.64276123046875,
+            269.2336120605469
+          ]
+        },
+        {
+          "char": "写",
+          "charIndex": 1,
+          "strokeIndex": 4,
+          "points": 84,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7412199974060059,
+          "maxPressureJump": 0.00903618335723877,
+          "maxWidthJump": 0.13626575469970703,
+          "curveStart": [
+            428.9422912597656,
+            259.68218994140625
+          ],
+          "curveEnd": [
+            538.4873657226562,
+            245.07275390625
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 0,
+          "points": 53,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6773444414138794,
+          "maxPressureJump": 0.014423072338104248,
+          "maxWidthJump": 0.2174997329711914,
+          "curveStart": [
+            733.0809936523438,
+            151.01951599121094
+          ],
+          "curveEnd": [
+            803.7760009765625,
+            142.29640197753906
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 1,
+          "points": 111,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.746314525604248,
+          "maxPressureJump": 0.006818234920501709,
+          "maxWidthJump": 0.10281944274902344,
+          "curveStart": [
+            770.7041015625,
+            112.91709899902344
+          ],
+          "curveEnd": [
+            795.725341796875,
+            192.36451721191406
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 2,
+          "points": 84,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.6186777353286743,
+          "maxPressureJump": 0.00903618335723877,
+          "maxWidthJump": 0.13626575469970703,
+          "curveStart": [
+            771.843505859375,
+            165.32119750976562
+          ],
+          "curveEnd": [
+            764.7637329101562,
+            270.292724609375
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 3,
+          "points": 63,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7351361513137817,
+          "maxPressureJump": 0.012096822261810303,
+          "maxWidthJump": 0.1824197769165039,
+          "curveStart": [
+            719.3193969726562,
+            251.11492919921875
+          ],
+          "curveEnd": [
+            794.0396728515625,
+            217.3577423095703
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 4,
+          "points": 53,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7217179536819458,
+          "maxPressureJump": 0.014423072338104248,
+          "maxWidthJump": 0.2174997329711914,
+          "curveStart": [
+            818.804931640625,
+            162.00509643554688
+          ],
+          "curveEnd": [
+            885.1578369140625,
+            148.364990234375
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 5,
+          "points": 73,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.732548713684082,
+          "maxPressureJump": 0.010416686534881592,
+          "maxWidthJump": 0.15708351135253906,
+          "curveStart": [
+            804.2410888671875,
+            204.69778442382812
+          ],
+          "curveEnd": [
+            901.1779174804688,
+            188.0274658203125
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 6,
+          "points": 170,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7341597080230713,
+          "maxPressureJump": 0.004437923431396484,
+          "maxWidthJump": 0.0669240951538086,
+          "curveStart": [
+            845.4041137695312,
+            114.10958099365234
+          ],
+          "curveEnd": [
+            848.9909057617188,
+            268.8225402832031
+          ]
+        },
+        {
+          "char": "转",
+          "charIndex": 2,
+          "strokeIndex": 7,
+          "points": 42,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7289800643920898,
+          "maxPressureJump": 0.018292725086212158,
+          "maxWidthJump": 0.27585411071777344,
+          "curveStart": [
+            831.1165771484375,
+            256.65264892578125
+          ],
+          "curveEnd": [
+            857.1694946289062,
+            286.1544494628906
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 0,
+          "points": 21,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.339968204498291,
+          "maxPressureJump": 0.03305000066757202,
+          "maxWidthJump": 0.4983940124511719,
+          "curveStart": [
+            1131.15673828125,
+            106.20860290527344
+          ],
+          "curveEnd": [
+            1145.73193359375,
+            121.70269775390625
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 1,
+          "points": 31,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.508760929107666,
+          "maxPressureJump": 0.022866666316986084,
+          "maxWidthJump": 0.3448295593261719,
+          "curveStart": [
+            1078.1578369140625,
+            136.82562255859375
+          ],
+          "curveEnd": [
+            1066.9542236328125,
+            171.39967346191406
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 2,
+          "points": 110,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7077895402908325,
+          "maxPressureJump": 0.006880760192871094,
+          "maxWidthJump": 0.10376167297363281,
+          "curveStart": [
+            1096.2681884765625,
+            142.4530792236328
+          ],
+          "curveEnd": [
+            1190.0557861328125,
+            163.21087646484375
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 3,
+          "points": 102,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7356821298599243,
+          "maxPressureJump": 0.007425785064697266,
+          "maxWidthJump": 0.11198139190673828,
+          "curveStart": [
+            1096.1590576171875,
+            182.4096221923828
+          ],
+          "curveEnd": [
+            1140.23828125,
+            206.42657470703125
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 4,
+          "points": 86,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7459895610809326,
+          "maxPressureJump": 0.008823573589324951,
+          "maxWidthJump": 0.13305950164794922,
+          "curveStart": [
+            1135.8603515625,
+            203.77618408203125
+          ],
+          "curveEnd": [
+            1094.744384765625,
+            272.2709655761719
+          ]
+        },
+        {
+          "char": "字",
+          "charIndex": 3,
+          "strokeIndex": 5,
+          "points": 108,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.73076593875885,
+          "maxPressureJump": 0.007009387016296387,
+          "maxWidthJump": 0.10570144653320312,
+          "curveStart": [
+            1052.4599609375,
+            233.33155822753906
+          ],
+          "curveEnd": [
+            1206.26220703125,
+            223.71731567382812
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 0,
+          "points": 78,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7468390464782715,
+          "maxPressureJump": 0.009740293025970459,
+          "maxWidthJump": 0.1468830108642578,
+          "curveStart": [
+            1399.5169677734375,
+            109.00162506103516
+          ],
+          "curveEnd": [
+            1342.6248779296875,
+            202.8750457763672
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 1,
+          "points": 82,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7367713451385498,
+          "maxPressureJump": 0.009259343147277832,
+          "maxWidthJump": 0.13963031768798828,
+          "curveStart": [
+            1377.5748291015625,
+            164.50701904296875
+          ],
+          "curveEnd": [
+            1373.603759765625,
+            271.9757995605469
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 2,
+          "points": 78,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.738873839378357,
+          "maxPressureJump": 0.009740293025970459,
+          "maxWidthJump": 0.1468830108642578,
+          "curveStart": [
+            1405.49853515625,
+            166.27267456054688
+          ],
+          "curveEnd": [
+            1514.1287841796875,
+            145.95008850097656
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 3,
+          "points": 125,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7464866638183594,
+          "maxPressureJump": 0.006048440933227539,
+          "maxWidthJump": 0.09121036529541016,
+          "curveStart": [
+            1460.923095703125,
+            97.4062271118164
+          ],
+          "curveEnd": [
+            1447.57763671875,
+            285.01983642578125
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 4,
+          "points": 77,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7449959516525269,
+          "maxPressureJump": 0.009868502616882324,
+          "maxWidthJump": 0.1488170623779297,
+          "curveStart": [
+            1452.282470703125,
+            165.04759216308594
+          ],
+          "curveEnd": [
+            1386.4737548828125,
+            251.66392517089844
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 5,
+          "points": 77,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.73294198513031,
+          "maxPressureJump": 0.009868502616882324,
+          "maxWidthJump": 0.1488170623779297,
+          "curveStart": [
+            1468.5101318359375,
+            167.1195068359375
+          ],
+          "curveEnd": [
+            1536.4759521484375,
+            242.74227905273438
+          ]
+        },
+        {
+          "char": "体",
+          "charIndex": 4,
+          "strokeIndex": 6,
+          "points": 54,
+          "pen": "com.samsung.android.sdk.pen.pen.preload.InkPen2",
+          "penSize": 15.079999923706055,
+          "maxGap": 1.7033843994140625,
+          "maxPressureJump": 0.01415097713470459,
+          "maxWidthJump": 0.21339702606201172,
+          "curveStart": [
+            1421.855224609375,
+            245.74374389648438
+          ],
+          "curveEnd": [
+            1485.453857421875,
+            236.58778381347656
+          ]
+        }
+      ],
+      "validation": "native-capture-and-readback-pass"
+    }
+  ]
+}
