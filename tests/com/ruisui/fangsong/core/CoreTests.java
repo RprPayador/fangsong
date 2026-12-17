@@ -33,6 +33,8 @@ public final class CoreTests {
         testFormulaDiagnostics();
         testFormulaSizing();
         testClosedNoteLogPolicy();
+        testHistoryGuard();
+        testUndoReconcile();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -1749,5 +1751,95 @@ public final class CoreTests {
         }
         checkEq(lines, 2, "log policy: further closed notes add no lines");
         check(longRun.loggedCount() <= 2, "log policy: logged counter stays bounded");
+    }
+
+    private static void testHistoryGuard() {
+        HistoryGuard guard = new HistoryGuard();
+        check(!guard.isSuppressed(), "history: not suppressed initially");
+        check(HistoryGuard.isHistoryEvent(PageTracker.HISTORY_UNDO)
+                && HistoryGuard.isHistoryEvent(PageTracker.HISTORY_REDO)
+                && HistoryGuard.isHistoryEvent(PageTracker.HISTORY_REMOVE),
+                "history: undo/redo/remove are history events");
+        check(!HistoryGuard.isHistoryEvent(PageTracker.HISTORY_COMMIT)
+                && !HistoryGuard.isHistoryEvent(PageTracker.HISTORY_SUBMIT),
+                "history: commit/submit are user additions");
+
+        // Native undo after a module transaction: suppress, keep baseline.
+        guard.onHistoryEvent(PageTracker.HISTORY_UNDO, 7L);
+        check(guard.isSuppressed() && guard.isSuppressedFor(7L),
+                "history: native undo suppresses the current group");
+        check(!guard.isSuppressedFor(8L),
+                "history: suppression is scoped to the observed group");
+        checkEq(guard.historyEventCount(), 1, "history: one event counted");
+
+        // Redo/remove keep suppression.
+        guard.onHistoryEvent(PageTracker.HISTORY_REDO, 7L);
+        guard.onHistoryEvent(PageTracker.HISTORY_REMOVE, 7L);
+        check(guard.isSuppressed() && guard.isSuppressedFor(7L),
+                "history: redo/remove keep suppression");
+        checkEq(guard.historyEventCount(), 3, "history: three events counted");
+
+        // A genuine user addition ends suppression so new ink converts again.
+        guard.onUserAdd(7L);
+        check(!guard.isSuppressed(), "history: user add ends suppression");
+        guard.onHistoryEvent(PageTracker.HISTORY_UNDO, 7L);
+        guard.onUserAdd(9L);
+        check(guard.isSuppressed(),
+                "history: user add on another group keeps suppression");
+
+        guard.reset();
+        check(!guard.isSuppressed(), "history: reset clears suppression");
+    }
+
+    private static void testUndoReconcile() {
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 5L, 5L, false, true),
+                UndoReconcile.Action.DROP,
+                "undo reconcile: native undo restored originals drops the entry");
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 5L, 5L, true, false),
+                UndoReconcile.Action.KEEP,
+                "undo reconcile: added objects still present keeps the entry");
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 5L, 5L, false, false),
+                UndoReconcile.Action.KEEP,
+                "undo reconcile: unproven restore keeps the entry (fail-closed)");
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_REDO, 5L, 5L, false, true),
+                UndoReconcile.Action.KEEP,
+                "undo reconcile: redo never drops the entry");
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_REMOVE, 5L, 5L, false, true),
+                UndoReconcile.Action.DROP,
+                "undo reconcile: native remove of added objects drops the entry");
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 5L, 6L, false, true),
+                UndoReconcile.Action.CLEAR,
+                "undo reconcile: different page group clears stale entries");
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 0L, 6L, false, true),
+                UndoReconcile.Action.CLEAR,
+                "undo reconcile: unknown group clears stale entries");
+        // A second identical decision after DROP is not possible because the
+        // caller removes the entry; verify the pure function is idempotent.
+        checkEq(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 5L, 5L, false, true),
+                UndoReconcile.Action.DROP,
+                "undo reconcile: decision is pure/idempotent");
+
+        // PageTracker.forceBaseline keeps restored content out of conversion.
+        PageTracker tracker = new PageTracker();
+        Object page = new Object();
+        tracker.onObjectAddedEvent(page, "p", 11, 1, 1, PageTracker.HISTORY_COMMIT, true);
+        checkEq(tracker.currentBaseline(), 0, "force baseline: setup baseline 0");
+        PageTracker.Decision adopted = tracker.forceBaseline(page, "p", 11, 5, "history-1");
+        check(adopted.accepted && !adopted.scheduleAuto,
+                "force baseline: restored content never schedules conversion");
+        checkEq(adopted.baseline, 5, "force baseline: restored size becomes baseline");
+        checkEq(adopted.lastSeen, 5, "force baseline: lastSeen follows restored size");
+        check(tracker.matchesActivePage(page, "p", 11), "force baseline: identity preserved");
+        PageTracker.Decision next = tracker.onObjectAddedEvent(
+                page, "p", 11, 1, 6, PageTracker.HISTORY_COMMIT, true);
+        check(next.scheduleAuto && next.baseline == 5 && next.lastSeen == 6,
+                "force baseline: later real user stroke only converts the new one");
+        PageTracker.Decision snapshot = tracker.onObservation(new PageTracker.Observation(
+                page, "p", 11, Arrays.asList(new PageTracker.ObjectKey("a", 1),
+                        new PageTracker.ObjectKey("b", 2))), true);
+        check(!snapshot.scheduleAuto && snapshot.baseline == 5,
+                "force baseline: snapshot after restore never re-converts");
+        check(!tracker.matchesActivePage(new Object(), "other", 12),
+                "force baseline: different identity is not the active page");
     }
 }

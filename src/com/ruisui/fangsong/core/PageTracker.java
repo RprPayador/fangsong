@@ -100,6 +100,42 @@ public final class PageTracker {
     private boolean authoritative = false;
     private final ArrayList<ObjectKey> contentKeys = new ArrayList<ObjectKey>();
 
+    /**
+     * Adopts an externally proven content size as the new baseline without
+     * scheduling conversion. Used when Samsung's own history restores ink: the
+     * restored objects are existing content, not new handwriting.
+     */
+    public Decision forceBaseline(Object wrapper, String pageId, int runtimeHandle,
+            int size, String reason) {
+        if (wrapper == null) throw new IllegalArgumentException("wrapper required");
+        if (size < 0) throw new IllegalArgumentException("negative size");
+        String id = (pageId != null && pageId.length() > 0) ? pageId : null;
+        if (!hasGroup) {
+            hasGroup = true;
+            currentGroupId = nextGroupId++;
+            activePage = wrapper;
+            aliases.clear();
+            addAlias(wrapper, id, runtimeHandle);
+        } else {
+            activePage = wrapper;
+            addAlias(wrapper, id, runtimeHandle);
+        }
+        baseline = size;
+        lastSeen = size;
+        authoritative = true;
+        contentKeys.clear();
+        removeCandidate(wrapper, id, runtimeHandle);
+        return new Decision(true, false, false, false, baseline, lastSeen,
+                currentGroupId, activePage, reason == null ? "forced-baseline" : reason);
+    }
+
+    /** True when the given public identity belongs to the active visual page. */
+    public boolean matchesActivePage(Object wrapper, String pageId, int runtimeHandle) {
+        if (!hasGroup || wrapper == null) return false;
+        String id = (pageId != null && pageId.length() > 0) ? pageId : null;
+        return sameIdentity(wrapper, id, runtimeHandle);
+    }
+
     /** True when the current baseline came from a public append/listener event. */
     public boolean hasAuthoritativeBaseline() {
         return hasGroup && authoritative;
