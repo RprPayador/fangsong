@@ -14,11 +14,16 @@ public final class Converter<T> {
     public interface StrokeAdapter<T> {
         List<Geom.Point> points(T stroke);
         int color(T stroke);
+        default float penSize(T stroke) { return -1f; }
+        default String penName(T stroke) { return null; }
     }
 
     public interface GlyphFactory<T> {
         boolean hasGlyph(char ch);
         List<StrokeSpec> render(char ch, Geom.Box cell, int color) throws Exception;
+        default List<StrokeSpec> render(char ch, Geom.Box cell, int color, float penSize) throws Exception {
+            return render(ch, cell, color);
+        }
         T create(StrokeSpec spec) throws Exception;
     }
 
@@ -97,17 +102,28 @@ public final class Converter<T> {
     private final Diagnostics diagnostics;
     private final boolean mixedEnabled;
     private final boolean formulaEnabled;
+    private final PageTypography<T> typography;
+    private final PageTypography.KeyOf<Object> keyOf;
 
     public Converter(Recognizer<T> recognizer, GlyphFactory<T> glyphFactory,
             Replacement.PageOps<T> page, StrokeAdapter<T> adapter,
             Replacement.Observer<T> observer) {
-        this(recognizer, glyphFactory, page, adapter, observer, null, null, false, false);
+        this(recognizer, glyphFactory, page, adapter, observer, null, null, false, false, null, null);
     }
 
     public Converter(Recognizer<T> recognizer, GlyphFactory<T> glyphFactory,
             Replacement.PageOps<T> page, StrokeAdapter<T> adapter,
             Replacement.Observer<T> observer, FormulaFactory<T> formula,
             Diagnostics diagnostics, boolean mixedEnabled, boolean formulaEnabled) {
+        this(recognizer, glyphFactory, page, adapter, observer, formula, diagnostics,
+                mixedEnabled, formulaEnabled, null, null);
+    }
+
+    public Converter(Recognizer<T> recognizer, GlyphFactory<T> glyphFactory,
+            Replacement.PageOps<T> page, StrokeAdapter<T> adapter,
+            Replacement.Observer<T> observer, FormulaFactory<T> formula,
+            Diagnostics diagnostics, boolean mixedEnabled, boolean formulaEnabled,
+            PageTypography<T> typography, PageTypography.KeyOf<Object> keyOf) {
         this.recognizer = recognizer;
         this.glyphFactory = glyphFactory;
         this.page = page;
@@ -117,6 +133,8 @@ public final class Converter<T> {
         this.diagnostics = diagnostics;
         this.mixedEnabled = mixedEnabled;
         this.formulaEnabled = formulaEnabled;
+        this.typography = typography;
+        this.keyOf = keyOf;
     }
 
     public Outcome convertLine(List<T> line) {
@@ -212,6 +230,7 @@ public final class Converter<T> {
                 // transaction so undo restores the whole mixed line at once.
                 ArrayList<T> runStrokes = new ArrayList<T>();
                 ArrayList<T> additions = new ArrayList<T>();
+                ArrayList<BuiltCjk<T>> builtRuns = new ArrayList<BuiltCjk<T>>();
                 StringBuilder convertedText = new StringBuilder();
                 for (MixedPlanner.Run run : runs) {
                     ArrayList<T> strokes = new ArrayList<T>();
@@ -227,11 +246,12 @@ public final class Converter<T> {
                         s[k] = rec.start[run.charStart + k] - run.strokeStart;
                         e[k] = rec.end[run.charStart + k] - run.strokeStart;
                     }
-                    ArrayList<T> built = buildCjkObjects(strokes, points, run.text, s, e,
-                            strokes.size());
+                    BuiltCjk<T> built = buildCjkRun(strokes, points, run.text, s, e,
+                            strokes.size(), false);
                     if (built == null) return Outcome.skip("mixed run not convertible; keep ink", t0);
+                    builtRuns.add(built);
                     runStrokes.addAll(strokes);
-                    additions.addAll(built);
+                    additions.addAll(built.additions);
                     if (convertedText.length() > 0) convertedText.append('/');
                     convertedText.append(run.text);
                 }
@@ -244,6 +264,7 @@ public final class Converter<T> {
                 if (!mixedResult.ok) {
                     return Outcome.fail(mixedResult.error, !mixedResult.rollbackComplete, t0);
                 }
+                for (BuiltCjk<T> built : builtRuns) recordTypography(built);
                 return Outcome.success(convertedText.toString(), mixedResult.removed.size(),
                         mixedResult.added.size(), t0);
             }
@@ -305,9 +326,23 @@ public final class Converter<T> {
         return Outcome.success(latex, result.removed.size(), result.added.size(), t0);
     }
 
+    private static final class BuiltCjk<T> {
+        final ArrayList<T> additions = new ArrayList<T>();
+        final ArrayList<Float> charCenters = new ArrayList<Float>();
+        final ArrayList<ArrayList<T>> charObjects = new ArrayList<ArrayList<T>>();
+        final float em;
+        final float centerY;
+
+        BuiltCjk(float em, float centerY) {
+            this.em = em;
+            this.centerY = centerY;
+        }
+    }
+
     /** Builds replacement objects for one CJK run, or null when unsafe. */
-    private ArrayList<T> buildCjkObjects(List<T> strokes, List<List<Geom.Point>> points,
-            String text, int[] start, int[] end, int strokeCount) throws Exception {
+    private BuiltCjk<T> buildCjkRun(List<T> strokes, List<List<Geom.Point>> points,
+            String text, int[] start, int[] end, int strokeCount,
+            boolean allowTypographyAnchor) throws Exception {
         if (start == null || end == null || start.length != text.length()
                 || end.length != text.length()) {
             return null;
@@ -333,32 +368,103 @@ public final class Converter<T> {
             charBoxes[ci] = cb;
             lastEnd = e;
         }
-        Geom.Box[] cells = Geom.layoutMappedCells(text, charBoxes);
+        Geom.LineAnchor anchor = (allowTypographyAnchor && typography != null)
+                ? typography.resolveAnchor(text, charBoxes) : null;
+        Geom.Box[] cells = Geom.layoutMappedCells(text, charBoxes, anchor);
         if (cells == null) return null;
 
+        Geom.Box refCell = null;
+        for (Geom.Box c : cells) {
+            if (c != null) { refCell = c; break; }
+        }
+        if (refCell == null) return null;
+
         int color = adapter.color(strokes.get(strokes.size() - 1));
-        ArrayList<T> additions = new ArrayList<T>();
+        float targetPenSize = resolveUserPenSize(strokes, refCell);
+        BuiltCjk<T> built = new BuiltCjk<T>(refCell.width(), refCell.centerY());
         for (int ci = 0; ci < text.length(); ci++) {
             char ch = text.charAt(ci);
             if (Character.isWhitespace(ch)) continue;
-            List<StrokeSpec> specs = glyphFactory.render(ch, cells[ci], color);
+            List<StrokeSpec> specs = glyphFactory.render(ch, cells[ci], color, targetPenSize);
             if (specs == null || specs.isEmpty()) return null;
+            ArrayList<T> perChar = new ArrayList<T>(specs.size());
             for (StrokeSpec spec : specs) {
                 T obj = glyphFactory.create(spec);
                 if (obj == null) throw new IllegalStateException("glyph factory returned null object");
-                additions.add(obj);
+                built.additions.add(obj);
+                perChar.add(obj);
+            }
+            built.charCenters.add(cells[ci].centerX());
+            built.charObjects.add(perChar);
+        }
+        return built.additions.isEmpty() ? null : built;
+    }
+
+    /**
+     * Reads median user penSize and dominant penName across the line's source
+     * strokes so every converted character shares the user's real pen thickness.
+     */
+    private float resolveUserPenSize(List<T> strokes, Geom.Box refCell) {
+        if (strokes == null || strokes.isEmpty()) return -1f;
+        ArrayList<Float> sizes = new ArrayList<Float>(strokes.size());
+        String dominantPen = null;
+        int dominantCount = 0;
+        ArrayList<String> penNames = new ArrayList<String>(strokes.size());
+        for (T s : strokes) {
+            if (s == null) continue;
+            try {
+                float ps = adapter.penSize(s);
+                if (Geom.finite(ps) && ps > 0f) sizes.add(ps);
+            } catch (Throwable ignored) {}
+            try {
+                String pn = adapter.penName(s);
+                if (pn != null && pn.length() > 0) penNames.add(pn);
+            } catch (Throwable ignored) {}
+        }
+        if (sizes.isEmpty()) return -1f;
+        for (int i = 0; i < penNames.size(); i++) {
+            String candidate = penNames.get(i);
+            int count = 0;
+            for (int j = 0; j < penNames.size(); j++) {
+                if (candidate.equals(penNames.get(j))) count++;
+            }
+            if (count >= dominantCount) {
+                dominantCount = count;
+                dominantPen = candidate;
             }
         }
-        return additions.isEmpty() ? null : additions;
+        float medianUserSize = Geom.median(sizes, -1f);
+        if (!Geom.finite(medianUserSize) || medianUserSize <= 0f) return -1f;
+        return HandStrokeBuilder.matchUserPenSize(medianUserSize, dominantPen, refCell);
+    }
+
+    private void recordTypography(BuiltCjk<T> built) {
+        if (typography == null || built == null || built.charCenters.isEmpty()) return;
+        ArrayList<PageTypography.CharSlot<T>> slots =
+                new ArrayList<PageTypography.CharSlot<T>>(built.charCenters.size());
+        for (int i = 0; i < built.charCenters.size(); i++) {
+            ArrayList<T> objs = built.charObjects.get(i);
+            ArrayList<PageTracker.ObjectKey> keys = new ArrayList<PageTracker.ObjectKey>(objs.size());
+            for (T obj : objs) {
+                PageTracker.ObjectKey k = null;
+                if (keyOf != null) {
+                    try { k = keyOf.keyOf(obj); } catch (Throwable ignored) {}
+                }
+                keys.add(k);
+            }
+            slots.add(new PageTypography.CharSlot<T>(built.charCenters.get(i), objs, keys));
+        }
+        typography.recordLine(built.em, built.centerY, slots);
     }
 
     private Outcome convertCjk(List<T> strokes, List<List<Geom.Point>> points,
             String text, int[] start, int[] end, int strokeCount,
             boolean requireMap, long t0) throws Exception {
-        ArrayList<T> additions = buildCjkObjects(strokes, points, text, start, end, strokeCount);
-        if (additions == null) return Outcome.skip("CJK run not convertible; keep ink", t0);
-        Replacement.Result<T> result = Replacement.replace(strokes, additions, page, observer);
+        BuiltCjk<T> built = buildCjkRun(strokes, points, text, start, end, strokeCount, true);
+        if (built == null) return Outcome.skip("CJK run not convertible; keep ink", t0);
+        Replacement.Result<T> result = Replacement.replace(strokes, built.additions, page, observer);
         if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
+        recordTypography(built);
         return Outcome.success(text, result.removed.size(), result.added.size(), t0);
     }
 

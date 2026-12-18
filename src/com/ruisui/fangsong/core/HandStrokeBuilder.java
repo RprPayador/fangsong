@@ -103,6 +103,15 @@ public final class HandStrokeBuilder {
      */
     public static StrokeSpec build(List<Geom.Point> placed, Geom.Box cell, int color,
             InkStyle inkStyle, HandStyle handStyle) {
+        return build(placed, cell, color, inkStyle, handStyle, -1f);
+    }
+
+    /**
+     * Builds one continuous stroke, honoring userPenSize (> 0) so generated
+     * strokes match the user's actual Samsung Notes pen thickness.
+     */
+    public static StrokeSpec build(List<Geom.Point> placed, Geom.Box cell, int color,
+            InkStyle inkStyle, HandStyle handStyle, float userPenSize) {
         if (placed == null || placed.size() < 2 || cell == null || !Geom.validBox(cell)) return null;
         InkStyle ink = inkStyle == null ? InkStyle.STANDARD : inkStyle;
         HandStyle hand = handStyle == null ? HandStyle.REGULAR : handStyle;
@@ -133,14 +142,20 @@ public final class HandStrokeBuilder {
             float vertical = dy / Math.max(0.001f, dx + dy);
             float t = k / (float) (n - 1);
             pres[k] = handPressure(ink.pressureAt(t, vertical));
-            ts[k] = k * 8;
+            // 1.75px / 3ms = 0.583 px/ms sits inside InkPen2's neutral speed
+            // band [0.5, 0.8] (inkpen2.rs:230-242), keeping radius at size/2.2
+            // without slow-speed inflation along long strokes.
+            ts[k] = k * 3;
         }
         // InkPen2 reads pressure as width; a piecewise envelope on a short stroke
         // can step too fast and show as a width break. Smooth, then slew-limit
         // the curve while keeping the tapered ends so the stroke stays continuous.
         smoothPressure(pres);
         limitSlew(pres, 0.05f);
-        float penSize = ink.penSize(basePenSize(cell), xs[n - 1] - xs[0], ys[n - 1] - ys[0]);
+        float basePen = (Geom.finite(userPenSize) && userPenSize > 0f)
+                ? Math.max(MIN_MATCHED_PEN_SIZE, Math.min(MAX_MATCHED_PEN_SIZE, userPenSize))
+                : basePenSize(cell);
+        float penSize = ink.penSize(basePen, xs[n - 1] - xs[0], ys[n - 1] - ys[0]);
         try {
             return new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, penSize,
                     xs, ys, pres, ts);
@@ -183,11 +198,68 @@ public final class HandStrokeBuilder {
     public static final float MAX_PEN_SIZE = 20f;
     public static final float MIN_PEN_SIZE = 1.1f;
     public static final float PEN_RATIO = 0.0352f;
+    public static final float MIN_MATCHED_PEN_SIZE = 0.5f;
+    public static final float MAX_MATCHED_PEN_SIZE = 40f;
 
     public static float basePenSize(Geom.Box cell) {
         if (cell == null) return MIN_PEN_SIZE;
         float size = Math.max(cell.width(), cell.height());
         return Math.max(MIN_PEN_SIZE, Math.min(MAX_PEN_SIZE, size * PEN_RATIO));
+    }
+
+    /**
+     * Maps the user's actual Samsung Notes pen size + pen type to an equivalent
+     * InkPen2 penSize so converted strokes match the visual thickness of the
+     * user's handwriting. Falls back to basePenSize(cell) when unavailable.
+     */
+    public static float matchUserPenSize(float userPenSize, String userPenName, Geom.Box cell) {
+        if (!Geom.finite(userPenSize) || userPenSize <= 0f) {
+            return basePenSize(cell);
+        }
+        float factor = penWidthCalibration(userPenName);
+        float matched = userPenSize * factor;
+        if (!Geom.finite(matched) || matched <= 0f) {
+            return basePenSize(cell);
+        }
+        if (cell != null && Geom.validBox(cell)) {
+            float cellSide = Math.max(cell.width(), cell.height());
+            if (cellSide >= Geom.MIN_CELL) {
+                float maxForCell = Math.max(MIN_MATCHED_PEN_SIZE, cellSide * 0.28f);
+                if (matched > maxForCell) matched = maxForCell;
+            }
+        }
+        return Math.max(MIN_MATCHED_PEN_SIZE, Math.min(MAX_MATCHED_PEN_SIZE, matched));
+    }
+
+    /**
+     * Visual width ratio from each Samsung pen to InkPen2's rendered diameter
+     * (radius = size / 2.2 at neutral speed), from the decompiled pen physics.
+     */
+    public static float penWidthCalibration(String penName) {
+        if (penName == null || penName.isEmpty()) return 1.00f;
+        String shortName = penName;
+        int dot = penName.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < penName.length()) {
+            shortName = penName.substring(dot + 1);
+        }
+        if ("FountainPen".equals(shortName) || "MontblancFountainPen".equals(shortName)) {
+            return 0.58f;
+        }
+        if ("ChineseBrush".equals(shortName)) {
+            return 0.62f;
+        }
+        if ("Calligraphy".equals(shortName) || "MontblancCalligraphyPen".equals(shortName)
+                || "ObliquePen".equals(shortName)) {
+            return 0.75f;
+        }
+        if ("BrushPen".equals(shortName)) {
+            return 0.85f;
+        }
+        if ("Pencil".equals(shortName) || "Pencil2".equals(shortName)
+                || "Pencil3".equals(shortName) || "ColoredPencil".equals(shortName)) {
+            return 0.90f;
+        }
+        return 1.00f;
     }
 
     /** Longest gap between consecutive output points, for validation/tests. */

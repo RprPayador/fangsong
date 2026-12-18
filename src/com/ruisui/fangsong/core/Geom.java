@@ -10,6 +10,28 @@ public final class Geom {
     public static final int MAX_PATH_POINTS = 4096;
     public static final float MIN_CELL = 18f;
     public static final float DEFAULT_LINE_GAP = 80f;
+    public static final float CARRIAGE_RETURN_MIN_GAP = 24f;
+    /** Center-to-center pitch for contiguous CJK cells (glyph fills 0.80 em). */
+    public static final float CHAR_PITCH_RATIO = 0.96f;
+    /** Horizontal center gap beyond which consecutive chars start a new run. */
+    public static final float RUN_BREAK_RATIO = 1.85f;
+    /** Minimum center spacing across an explicit space or intentional break. */
+    public static final float SPACE_GAP_RATIO = 1.45f;
+
+    /** Optional page/line typography hint for uniform multi-batch layout. */
+    public static final class LineAnchor {
+        public final float em;
+        public final float centerY;
+        public final float startCenterX;
+        public final float minCenterX;
+
+        public LineAnchor(float em, float centerY, float startCenterX, float minCenterX) {
+            this.em = em;
+            this.centerY = centerY;
+            this.startCenterX = startCenterX;
+            this.minCenterX = minCenterX;
+        }
+    }
 
     private Geom() {}
 
@@ -187,7 +209,9 @@ public final class Geom {
         if (values == null || values.isEmpty()) return fallback;
         ArrayList<Float> sorted = new ArrayList<Float>(values);
         Collections.sort(sorted);
-        return sorted.get(sorted.size() / 2);
+        int mid = sorted.size() / 2;
+        if (sorted.size() % 2 == 1) return sorted.get(mid);
+        return (sorted.get(mid - 1) + sorted.get(mid)) * 0.5f;
     }
 
     public static <T> List<List<T>> splitSpatialGroups(List<T> items, BoxOf<T> boxOf) {
@@ -199,59 +223,107 @@ public final class Geom {
         if (items == null || items.isEmpty() || boxOf == null) return groups;
         ArrayList<T> current = new ArrayList<T>();
         Box currentBox = null;
+        Box prevStrokeBox = null;
         for (T item : items) {
             Box b = boxOf.boxOf(item);
             if (b == null || !validBox(b)) continue;
             if (!current.isEmpty() && currentBox != null) {
                 float gap = Math.max(b.top - currentBox.bottom, currentBox.top - b.bottom);
                 float height = Math.max(20f, Math.max(currentBox.height(), b.height()));
-                if (gap > Math.max(minGap, height * 0.3f)) {
+                boolean bigVerticalGap = gap > Math.max(minGap, height * 0.3f);
+                // Detect tight multi-line carriage return (stroke moved strictly
+                // below the current line AND jumped back left from the previous
+                // stroke) without splitting top-bottom components of one char.
+                boolean carriageReturn = b.top > currentBox.bottom
+                        && (b.top - currentBox.bottom) > Math.max(CARRIAGE_RETURN_MIN_GAP, height * 0.25f)
+                        && currentBox.width() > height * 1.5f
+                        && prevStrokeBox != null
+                        && b.right < prevStrokeBox.left;
+                if (bigVerticalGap || carriageReturn) {
                     groups.add(current);
                     current = new ArrayList<T>();
                     currentBox = null;
+                    prevStrokeBox = null;
                 }
             }
             current.add(item);
             if (currentBox == null) currentBox = b.copy();
             else currentBox.include(b);
+            prevStrokeBox = b;
         }
         if (!current.isEmpty()) groups.add(current);
         return groups;
     }
 
     /**
-     * Build one square glyph cell per non-whitespace character from each
-     * character's original ink box, sharing one em size and one baseline.
+     * Build one uniform square glyph cell per non-whitespace character from
+     * each character's original ink box, sharing one uniform em size, one
+     * horizontal center line, and even character spacing within contiguous runs.
      * Returns null when the mapping is incomplete or geometrically unsafe.
      */
     public static Box[] layoutMappedCells(String text, Box[] charBoxes) {
+        return layoutMappedCells(text, charBoxes, null);
+    }
+
+    public static Box[] layoutMappedCells(String text, Box[] charBoxes, LineAnchor anchor) {
         if (text == null || text.length() == 0 || charBoxes == null
                 || charBoxes.length != text.length()) return null;
-        ArrayList<Float> heights = new ArrayList<Float>();
-        ArrayList<Float> bottoms = new ArrayList<Float>();
+        ArrayList<Integer> indices = new ArrayList<Integer>();
+        ArrayList<Float> sizes = new ArrayList<Float>();
+        ArrayList<Float> centerYs = new ArrayList<Float>();
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
             if (Character.isWhitespace(ch)) continue;
             Box cb = charBoxes[i];
             if (!validBox(cb)) return null;
             if (cb.width() <= 0f && cb.height() <= 0f) return null;
-            heights.add(Math.max(cb.width(), cb.height()));
-            bottoms.add(cb.bottom);
+            indices.add(i);
+            sizes.add(Math.max(cb.width(), cb.height()));
+            centerYs.add(cb.centerY());
         }
-        if (heights.isEmpty()) return null;
-        float em = Math.max(MIN_CELL, median(heights, MIN_CELL));
-        float baseline = median(bottoms, 0f);
-        if (!finite(em) || !finite(baseline)) return null;
+        if (indices.isEmpty()) return null;
+        float rawEm = Math.max(MIN_CELL, median(sizes, MIN_CELL));
+        float em = (anchor != null && finite(anchor.em) && anchor.em >= MIN_CELL)
+                ? anchor.em : rawEm;
+        float rawCy = median(centerYs, 0f);
+        float lineCy = (anchor != null && finite(anchor.centerY)) ? anchor.centerY : rawCy;
+        if (!finite(em) || !finite(lineCy)) return null;
+        float half = em * 0.5f;
+        float top = lineCy - half;
+        float bottom = lineCy + half;
+        float pitch = em * CHAR_PITCH_RATIO;
+
         Box[] cells = new Box[text.length()];
-        for (int i = 0; i < text.length(); i++) {
-            if (Character.isWhitespace(text.charAt(i))) continue;
-            Box cb = charBoxes[i];
-            float side = Math.max(MIN_CELL,
-                    Math.min(em * 1.15f, Math.max(em * 0.85f, Math.max(cb.width(), cb.height()))));
-            float cx = cb.centerX();
-            Box cell = new Box(cx - side / 2f, baseline - side, cx + side / 2f, baseline);
+        float prevPlacedCx = Float.NaN;
+        float prevRawCx = Float.NaN;
+        int prevTextIdx = -1;
+        for (int k = 0; k < indices.size(); k++) {
+            int ti = indices.get(k);
+            Box cb = charBoxes[ti];
+            float rawCx = cb.centerX();
+            float cx;
+            if (k == 0) {
+                cx = (anchor != null && finite(anchor.startCenterX)) ? anchor.startCenterX : rawCx;
+                if (anchor != null && finite(anchor.minCenterX) && cx < anchor.minCenterX) {
+                    cx = anchor.minCenterX;
+                }
+            } else {
+                boolean hadSpace = (ti - prevTextIdx) > 1;
+                float rawDx = rawCx - prevRawCx;
+                if (!hadSpace && rawDx >= -em * 0.35f && rawDx <= em * RUN_BREAK_RATIO) {
+                    cx = prevPlacedCx + pitch;
+                } else if (hadSpace || rawDx > em * RUN_BREAK_RATIO) {
+                    cx = Math.max(rawCx, prevPlacedCx + em * SPACE_GAP_RATIO);
+                } else {
+                    cx = rawCx;
+                }
+            }
+            Box cell = new Box(cx - half, top, cx + half, bottom);
             if (!validBox(cell)) return null;
-            cells[i] = cell;
+            cells[ti] = cell;
+            prevPlacedCx = cx;
+            prevRawCx = rawCx;
+            prevTextIdx = ti;
         }
         return cells;
     }

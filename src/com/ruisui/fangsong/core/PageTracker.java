@@ -274,8 +274,50 @@ public final class PageTracker {
         if (addedCount <= 0 || afterCount < addedCount) {
             return ignored("object-added-count-unusable");
         }
-        return onUserAppend(wrapper, pageId, runtimeHandle,
-                afterCount - addedCount, afterCount, autoEnabled);
+        int before = afterCount - addedCount;
+        String id = (pageId != null && pageId.length() > 0) ? pageId : null;
+        if (hasGroup && sameIdentity(wrapper, id, runtimeHandle) && baseline > before) {
+            // The live page now has fewer objects than the stored baseline
+            // (for example after an eraser or page edit whose removal preceded
+            // this stroke, or an old-page snapshot mismatch). Re-anchor at the
+            // true pre-add count so newly written strokes are never stranded.
+            baseline = before;
+            lastSeen = before;
+            contentKeys.clear();
+        }
+        return onUserAppend(wrapper, pageId, runtimeHandle, before, afterCount, autoEnabled);
+    }
+
+    /**
+     * Authoritative removal update from SpenWNote.ObjectEventListener
+     * onObjectRemoved (for example stroke/area eraser or delete). Keeps the
+     * baseline aligned with the shrunk page so subsequent strokes convert
+     * normally instead of stalling behind a stale oversized baseline.
+     */
+    public Decision onObjectRemovedEvent(Object wrapper, String pageId, int runtimeHandle,
+            int removedCount, int afterCount, int remainingPendingCount) {
+        if (wrapper == null) throw new IllegalArgumentException("wrapper required");
+        if (afterCount < 0) return ignored("object-removed-count-unusable");
+        if (!hasGroup) return ignored("object-removed-no-group");
+        String id = (pageId != null && pageId.length() > 0) ? pageId : null;
+        if (!sameIdentity(wrapper, id, runtimeHandle)) {
+            return ignored("object-removed-other-page");
+        }
+        int pending = Math.max(0, Math.min(remainingPendingCount, afterCount));
+        if (pending == 0) {
+            baseline = afterCount;
+            lastSeen = afterCount;
+        } else {
+            int maxBaseline = afterCount - pending;
+            if (baseline < 0 || baseline > maxBaseline) baseline = maxBaseline;
+            lastSeen = afterCount;
+        }
+        authoritative = true;
+        activePage = wrapper;
+        addAlias(wrapper, id, runtimeHandle);
+        contentKeys.clear();
+        return new Decision(true, false, false, false, baseline, lastSeen,
+                currentGroupId, activePage, "object-removed-" + Math.max(0, removedCount));
     }
 
     private boolean sameIdentity(Object wrapper, String id, int handle) {

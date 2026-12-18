@@ -451,5 +451,25 @@ assert "字迹：" in activity
 # The old per-fragment glyph renderer must no longer be the write-back path.
 assert "GlyphRenderer.render(glyphs.getGlyph(ch)" not in module_n
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in (source/static only)")
+# 6e. v114: eraser/removal sync, exact pending stroke tracking, uniform typography, user pen width match.
+assert "onObjectRemoved" in module_n and "onObjectRemovedEvent(" in module_n, \
+    "v114: ObjectEventListener must handle onObjectRemoved for eraser"
+assert "pageTracker.onObjectRemovedEvent(" in module_n, \
+    "v114: PageTracker must update baseline on object removal"
+assert "onObjectRemovedEvent(" in tracker_src, \
+    "v114: PageTracker.onObjectRemovedEvent missing"
+assert "pendingAdded" in module_n and "prunePendingAgainstLastListLocked(" in module_n, \
+    "v114: exact pending stroke tracking missing"
+assert "refreshLastListForceLocked(" in module_n, \
+    "v114: unconditional list refresh after erasure missing"
+assert "SamsungBridge.penSize(" in module_n and "SamsungBridge.penName(" in module_n, \
+    "v114: module must read user stroke penSize and penName"
+assert "matchUserPenSize(" in builder_n and "penWidthCalibration(" in builder_n, \
+    "v114: HandStrokeBuilder must calibrate user pen width"
+assert "PageTypography" in module_n and "PageTypography" in converter_n, \
+    "v114: per-page uniform typography must be wired"
+typo_src = read("src/com/ruisui/fangsong/core/PageTypography.java")
+assert "resolveAnchor(" in typo_src and "onObjectsRemoved(" in typo_src and "pruneMissing(" in typo_src
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match (source/static only)")
 PY

@@ -24,6 +24,7 @@ import com.ruisui.fangsong.core.HandWrittenGlyphs;
 import com.ruisui.fangsong.core.HistoryGuard;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.PageTracker;
+import com.ruisui.fangsong.core.PageTypography;
 import com.ruisui.fangsong.core.Replacement;
 import com.ruisui.fangsong.core.StrokeSpec;
 import com.ruisui.fangsong.core.UndoReconcile;
@@ -45,7 +46,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 112;
+    static final int VERSION = 114;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -93,6 +94,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Method recRecognize;
 
     static final ArrayList<UndoEntry> undoStack = new ArrayList<UndoEntry>();
+    static final ArrayList<Object> pendingAdded = new ArrayList<Object>();
+    static final ArrayList<PageTracker.ObjectKey> pendingKeys = new ArrayList<PageTracker.ObjectKey>();
+    static long pendingGroupId = 0L;
+    static final PageTypography<Object> pageTypography = new PageTypography<Object>();
+    static final PageTypography.KeyOf<Object> OBJECT_KEY_OF = new PageTypography.KeyOf<Object>() {
+        @Override public PageTracker.ObjectKey keyOf(Object obj) {
+            return SamsungBridge.objectKey(obj);
+        }
+    };
 
     static final class UndoEntry {
         final ArrayList<SamsungBridge.StrokeData> originals;
@@ -257,6 +267,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             try {
                                 if ("onObjectAdded".equals(m.getName())) {
                                     onObjectAddedEvent(note, args);
+                                } else if ("onObjectRemoved".equals(m.getName())) {
+                                    onObjectRemovedEvent(note, args);
                                 }
                                 return null;
                             } catch (Throwable t) {
@@ -340,6 +352,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 // count as the new baseline, and suppress auto conversion until a
                 // genuine user addition arrives.
                 cancelPendingLocked();
+                clearPendingAddedLocked();
                 historyGuard.onHistoryEvent(historyType, pageTracker.currentGroupId());
                 int restored = publicObjectCount(pageObj);
                 if (restored < 0) restored = lastSeenSize;
@@ -350,7 +363,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         pageRuntimeHandleOf(pageObj), restored, "history-" + historyType);
                 autoBaseline = adopted.baseline;
                 lastSeenSize = adopted.lastSeen;
-                refreshLastListLocked();
+                refreshLastListForceLocked();
+                pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
                 reconcileUndoAfterHistoryLocked(historyType);
                 log("history: type=" + historyType + " restored=" + restored
                         + " baseline=" + adopted.baseline + " auto suppressed"
@@ -379,14 +393,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (id != null || decision.pageChanged) lastPageId = id;
             autoBaseline = decision.baseline;
             lastSeenSize = decision.lastSeen;
-            // Cache the new objects so a cold-start list that never included
-            // them still has the exact conversion range.
-            ArrayList<Object> fresh = new ArrayList<Object>();
-            if (lastList != null) fresh.addAll(lastList);
-            while (fresh.size() < decision.baseline) fresh.add(null);
-            for (Object o : (List<?>) listObj) fresh.add(o);
-            lastList = fresh;
-            if (lastList.size() < after) refreshLastListLocked();
+            if (decision.pageChanged) {
+                clearPendingAddedLocked();
+                pageTypography.ensureGroup(decision.groupId);
+            }
+            recordPendingAddedLocked(decision.groupId, (List<?>) listObj);
+            refreshLastListForceLocked();
             if (decision.clearUndo && !undoStack.isEmpty()) {
                 undoStack.clear();
                 log("object listener: page group changed; cleared in-memory undo");
@@ -394,13 +406,174 @@ public class FangSongModule implements IXposedHookLoadPackage {
             log("object added: wrapper=@" + Integer.toHexString(
                             System.identityHashCode(pageObj))
                     + " id=" + id + " added=" + added + " after=" + after
-                    + " baseline=" + decision.baseline + " reason=" + decision.reason);
+                    + " baseline=" + decision.baseline + " pending=" + pendingAdded.size()
+                    + " reason=" + decision.reason);
             if (decision.scheduleAuto) {
                 log("auto: object added " + decision.baseline + "->" + decision.lastSeen
                         + ", wait " + AUTO_DEBOUNCE_MS + " ms");
                 scheduleAutoLocked(AUTO_DEBOUNCE_MS);
             }
         }
+    }
+
+    private static void onObjectRemovedEvent(Object note, Object[] args) {
+        if (args == null || args.length < 3) return;
+        Object pageObj = args[0];
+        Object listObj = args[1];
+        int historyType = args[2] instanceof Integer ? (Integer) args[2] : -1;
+        if (pageObj == null || !(listObj instanceof List)) return;
+        List<?> removedList = (List<?>) listObj;
+        int removed = removedList.size();
+        synchronized (lock) {
+            if (modifying) {
+                log("object listener: module remove ignored (modifying)");
+                return;
+            }
+            String id = pageIdOf(pageObj);
+            int runtimeHandle = pageRuntimeHandleOf(pageObj);
+            if (!pageTracker.matchesActivePage(pageObj, id, runtimeHandle)) {
+                log("object removed ignored (non-active page): removed=" + removed
+                        + " historyType=" + historyType);
+                return;
+            }
+            page = pageObj;
+            if (id != null) lastPageId = id;
+            refreshLastListForceLocked();
+            int after = publicObjectCount(pageObj);
+            if (after < 0 && lastList != null) after = lastList.size();
+            if (after < 0) after = Math.max(0, lastSeenSize - removed);
+
+            removePendingObjectsLocked(removedList);
+            pageTypography.onObjectsRemoved(removedList, OBJECT_KEY_OF);
+            if (after == 0) {
+                clearPendingAddedLocked();
+                pageTypography.clear();
+            } else {
+                prunePendingAgainstLastListLocked();
+                pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
+            }
+
+            if (HistoryGuard.isHistoryEvent(historyType)) {
+                cancelPendingLocked();
+                clearPendingAddedLocked();
+                historyGuard.onHistoryEvent(historyType, pageTracker.currentGroupId());
+                PageTracker.Decision adopted = pageTracker.forceBaseline(pageObj, id,
+                        runtimeHandle, after, "remove-history-" + historyType);
+                autoBaseline = adopted.baseline;
+                lastSeenSize = adopted.lastSeen;
+                reconcileUndoAfterHistoryLocked(historyType);
+                log("object removed (history): type=" + historyType + " removed=" + removed
+                        + " after=" + after + " baseline=" + adopted.baseline
+                        + " undoDepth=" + undoStack.size());
+                return;
+            }
+
+            int remainingPending = (pendingGroupId == pageTracker.currentGroupId())
+                    ? pendingAdded.size() : 0;
+            PageTracker.Decision decision = pageTracker.onObjectRemovedEvent(
+                    pageObj, id, runtimeHandle, removed, after, remainingPending);
+            if (!decision.accepted) {
+                log("object removed ignored: removed=" + removed + " after=" + after
+                        + " reason=" + decision.reason);
+                return;
+            }
+            autoBaseline = decision.baseline;
+            lastSeenSize = decision.lastSeen;
+            if (remainingPending == 0 || decision.lastSeen <= decision.baseline) {
+                cancelPendingLocked();
+                clearPendingAddedLocked();
+            } else if (autoEnabled) {
+                scheduleAutoLocked(AUTO_DEBOUNCE_MS);
+            }
+            log("object removed: removed=" + removed + " after=" + after
+                    + " baseline=" + decision.baseline + " pending=" + remainingPending
+                    + " historyType=" + historyType);
+        }
+    }
+
+    private static void clearPendingAddedLocked() {
+        pendingAdded.clear();
+        pendingKeys.clear();
+        pendingGroupId = 0L;
+    }
+
+    private static void recordPendingAddedLocked(long groupId, List<?> objects) {
+        if (objects == null || objects.isEmpty()) return;
+        if (pendingGroupId != 0L && pendingGroupId != groupId) {
+            clearPendingAddedLocked();
+        }
+        pendingGroupId = groupId;
+        for (Object o : objects) {
+            if (o == null) continue;
+            PageTracker.ObjectKey key = SamsungBridge.objectKey(o);
+            boolean dup = false;
+            for (int i = 0; i < pendingAdded.size(); i++) {
+                if (pendingAdded.get(i) == o
+                        || (key.valid() && pendingKeys.get(i).sameAs(key))) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                pendingAdded.add(o);
+                pendingKeys.add(key);
+            }
+        }
+    }
+
+    private static void removePendingObjectsLocked(List<?> removed) {
+        if (removed == null || removed.isEmpty() || pendingAdded.isEmpty()) return;
+        for (Object rem : removed) {
+            if (rem == null) continue;
+            PageTracker.ObjectKey rKey = SamsungBridge.objectKey(rem);
+            for (int i = pendingAdded.size() - 1; i >= 0; i--) {
+                if (pendingAdded.get(i) == rem
+                        || (rKey.valid() && pendingKeys.get(i).sameAs(rKey))) {
+                    pendingAdded.remove(i);
+                    pendingKeys.remove(i);
+                }
+            }
+        }
+    }
+
+    private static void prunePendingAgainstLastListLocked() {
+        if (pendingAdded.isEmpty() || lastList == null) return;
+        if (lastList.isEmpty()) {
+            clearPendingAddedLocked();
+            return;
+        }
+        ArrayList<PageTracker.ObjectKey> liveKeys =
+                new ArrayList<PageTracker.ObjectKey>(lastList.size());
+        boolean anyValidLiveKey = false;
+        for (Object live : lastList) {
+            PageTracker.ObjectKey lk = SamsungBridge.objectKey(live);
+            liveKeys.add(lk);
+            if (lk.valid()) anyValidLiveKey = true;
+        }
+        for (int i = pendingAdded.size() - 1; i >= 0; i--) {
+            Object p = pendingAdded.get(i);
+            PageTracker.ObjectKey pk = pendingKeys.get(i);
+            Object matchedLive = null;
+            for (int j = 0; j < lastList.size(); j++) {
+                Object live = lastList.get(j);
+                if (live == p || (pk.valid() && pk.sameAs(liveKeys.get(j)))) {
+                    matchedLive = live;
+                    break;
+                }
+            }
+            if (matchedLive != null) {
+                pendingAdded.set(i, matchedLive);
+            } else if (anyValidLiveKey || !pk.valid()) {
+                pendingAdded.remove(i);
+                pendingKeys.remove(i);
+            }
+        }
+    }
+
+    private static int livePageCountLocked() {
+        int count = publicObjectCount(page);
+        if (count >= 0) return count;
+        return lastList == null ? 0 : lastList.size();
     }
 
     /**
@@ -490,6 +663,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (id != null || decision.pageChanged) lastPageId = id;
         autoBaseline = decision.baseline;
         lastSeenSize = decision.lastSeen;
+        if (decision.pageChanged) {
+            clearPendingAddedLocked();
+            pageTypography.ensureGroup(decision.groupId);
+        }
         if (decision.clearUndo && !undoStack.isEmpty()) {
             undoStack.clear();
             log("append: page group changed; cleared in-memory undo");
@@ -621,6 +798,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             if (decision.pageChanged) {
                 cancelPendingLocked();
+                clearPendingAddedLocked();
+                pageTypography.ensureGroup(decision.groupId);
                 log("page changed; wrapper=" + wrapperTag + " id=" + id
                         + " runtime=" + runtimeHandle + " baseline=" + decision.baseline
                         + (list.isEmpty() ? " (empty page)" : "")
@@ -641,6 +820,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     // history; keep the restored content as baseline instead of
                     // converting it again.
                     cancelPendingLocked();
+                    clearPendingAddedLocked();
                     pageTracker.forceBaseline(page, lastPageId,
                             pageRuntimeHandleOf(page), list.size(), "history-restored-baseline");
                     autoBaseline = list.size();
@@ -805,48 +985,85 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void processNewGroupLocked() throws Exception {
-        if (!autoEnabled || !bridgeReady || page == null || lastList == null || modifying) return;
-        if (historyGuard.isSuppressedFor(pageTracker.currentGroupId())) {
+        if (!autoEnabled || !bridgeReady || page == null || modifying) return;
+        long currentGroup = pageTracker.currentGroupId();
+        if (historyGuard.isSuppressedFor(currentGroup)) {
+            refreshLastListForceLocked();
+            int cur = livePageCountLocked();
             log("auto: skipped; history restore suppression active (baseline="
-                    + autoBaseline + " list=" + lastList.size() + ")");
-            autoBaseline = lastList.size();
-            lastSeenSize = lastList.size();
+                    + autoBaseline + " list=" + cur + ")");
+            clearPendingAddedLocked();
+            autoBaseline = cur;
+            lastSeenSize = cur;
             pageTracker.updateBaseline(autoBaseline, lastSeenSize);
             return;
         }
-        if (lastList.size() < lastSeenSize) refreshLastListLocked();
-        int n = lastList.size();
-        if (autoBaseline < 0) {
-            autoBaseline = n;
-            lastSeenSize = n;
-            pageTracker.updateBaseline(n, n);
-            return;
-        }
-        if (n <= autoBaseline || n != lastSeenSize) return;
-        int base = autoBaseline;
+        refreshLastListForceLocked();
         ArrayList<Object> newObjects = new ArrayList<Object>();
-        for (int i = base; i < n; i++) {
-            Object o = lastList.get(i);
-            if (!SamsungBridge.isStroke(o)) {
-                log("auto: new range contains non-stroke; keep page");
+        boolean usedPending = false;
+        if (!pendingAdded.isEmpty() && pendingGroupId == currentGroup) {
+            usedPending = true;
+            prunePendingAgainstLastListLocked();
+            if (pendingAdded.isEmpty()) {
+                int cur = livePageCountLocked();
+                autoBaseline = cur;
+                lastSeenSize = cur;
+                pageTracker.updateBaseline(cur, cur);
+                log("auto: pending strokes already removed; baseline=" + cur);
+                return;
+            }
+            for (Object o : pendingAdded) {
+                if (!SamsungBridge.isStroke(o)) {
+                    int cur = livePageCountLocked();
+                    log("auto: new range contains non-stroke; keep page");
+                    clearPendingAddedLocked();
+                    autoBaseline = cur;
+                    lastSeenSize = cur;
+                    pageTracker.updateBaseline(cur, cur);
+                    return;
+                }
+                newObjects.add(o);
+            }
+            clearPendingAddedLocked();
+        } else {
+            if (lastList == null) return;
+            int n = lastList.size();
+            if (autoBaseline < 0) {
                 autoBaseline = n;
                 lastSeenSize = n;
                 pageTracker.updateBaseline(n, n);
                 return;
             }
-            newObjects.add(o);
+            if (n <= autoBaseline || n != lastSeenSize) return;
+            int base = autoBaseline;
+            for (int i = base; i < n; i++) {
+                Object o = lastList.get(i);
+                if (!SamsungBridge.isStroke(o)) {
+                    log("auto: new range contains non-stroke; keep page");
+                    autoBaseline = n;
+                    lastSeenSize = n;
+                    pageTracker.updateBaseline(n, n);
+                    return;
+                }
+                newObjects.add(o);
+            }
         }
         if (newObjects.isEmpty()) {
-            autoBaseline = n;
-            lastSeenSize = n;
-            pageTracker.updateBaseline(n, n);
+            int cur = livePageCountLocked();
+            autoBaseline = cur;
+            lastSeenSize = cur;
+            pageTracker.updateBaseline(cur, cur);
             return;
         }
         modifying = true;
         int delta = 0;
         boolean rebaseline = false;
+        int preCount = usedPending ? livePageCountLocked()
+                : (lastList != null ? lastList.size() : livePageCountLocked());
         try {
             ensureGlyphsLocked();
+            pageTypography.ensureGroup(currentGroup);
+            pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
             List<List<Object>> lines = Geom.splitSpatialGroups(newObjects, new Geom.BoxOf<Object>() {
                 @Override public Geom.Box boxOf(Object o) {
                     List<Geom.Point> pts = SamsungBridge.points(o);
@@ -870,30 +1087,32 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 autoBaseline = -1;
                 lastSeenSize = -1;
             } else {
-                autoBaseline = n + delta;
+                refreshLastListForceLocked();
+                int postCount = usedPending ? livePageCountLocked()
+                        : (lastList != null ? lastList.size() : preCount + delta);
+                autoBaseline = postCount >= 0 ? postCount : (preCount + delta);
                 lastSeenSize = autoBaseline;
             }
             modifying = false;
             pageTracker.updateBaseline(autoBaseline, lastSeenSize);
-            log("auto: baseline=" + autoBaseline);
+            log("auto: baseline=" + autoBaseline
+                    + (usedPending ? " (exact-pending)" : " (snapshot-range)"));
         }
     }
 
     /**
-     * Re-reads the public object list before converting. The appendObject hook
-     * knows the exact new-object range but the cached list may still be the
-     * previous snapshot; the read is done with modifying=true so the module's
-     * own call cannot re-enter the snapshot hook.
+     * Re-reads the public object list unconditionally (including after erasures
+     * that shrink the page). Runs with modifying=true so the module's own read
+     * cannot re-enter the snapshot hook.
      */
-    private static void refreshLastListLocked() {
+    private static void refreshLastListForceLocked() {
         if (page == null) return;
         boolean previous = modifying;
         modifying = true;
         try {
             Object v = page.getClass().getMethod("getObjectList").invoke(page);
             if (v instanceof List) {
-                List<?> fresh = (List<?>) v;
-                if (fresh.size() >= lastList.size()) lastList = fresh;
+                lastList = (List<?>) v;
             }
         } catch (Throwable t) {
             logT("refreshLastList", t);
@@ -907,7 +1126,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
      * characters keep their real stroke order; other characters still use the
      * font skeleton but each skeleton fragment stays a single continuous path.
      */
-    private static List<StrokeSpec> renderGlyphLocked(char ch, Geom.Box cell, int color) {
+    private static List<StrokeSpec> renderGlyphLocked(char ch, Geom.Box cell, int color,
+            float penSize) {
         if (glyphs == null) throw new IllegalStateException("glyph repository not loaded");
         List<List<Geom.Point>> strokes = glyphs.getGlyph(ch);
         ArrayList<StrokeSpec> out = new ArrayList<StrokeSpec>();
@@ -915,7 +1135,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         for (List<Geom.Point> logical : strokes) {
             if (logical == null || logical.size() < 2) continue;
             List<Geom.Point> placed = placeSkeletonStroke(logical, cell);
-            StrokeSpec spec = HandStrokeBuilder.build(placed, cell, color, inkStyle, handStyle);
+            StrokeSpec spec = HandStrokeBuilder.build(placed, cell, color, inkStyle, handStyle,
+                    penSize);
             if (spec == null) return new ArrayList<StrokeSpec>();
             out.add(spec);
         }
@@ -944,6 +1165,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static Converter.Outcome convertLineLocked(final List<Object> line) {
         final ArrayList<SamsungBridge.StrokeData> snapshot = new ArrayList<SamsungBridge.StrokeData>();
+        final float[] lastLayout = new float[]{-1f, -1f, -1f};
+        final String[] lastPenName = new String[]{null};
         Converter.StrokeAdapter<Object> adapter = new Converter.StrokeAdapter<Object>() {
             @Override public List<Geom.Point> points(Object stroke) {
                 return SamsungBridge.points(stroke);
@@ -955,14 +1178,30 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     throw new IllegalStateException("color read failed", t);
                 }
             }
+            @Override public float penSize(Object stroke) {
+                float ps = SamsungBridge.penSize(stroke);
+                if (ps > 0f) lastLayout[2] = ps;
+                return ps;
+            }
+            @Override public String penName(Object stroke) {
+                String pn = SamsungBridge.penName(stroke);
+                if (pn != null) lastPenName[0] = pn;
+                return pn;
+            }
         };
         Converter.GlyphFactory<Object> factory = new Converter.GlyphFactory<Object>() {
             @Override public boolean hasGlyph(char ch) {
                 return glyphs != null && glyphs.hasGlyph(ch);
             }
             @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) throws Exception {
+                return render(ch, cell, color, -1f);
+            }
+            @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color, float penSize)
+                    throws Exception {
                 if (glyphs == null) throw new IllegalStateException("glyph repository not loaded");
-                return renderGlyphLocked(ch, cell, color);
+                lastLayout[0] = cell != null ? Math.max(cell.width(), cell.height()) : -1f;
+                lastLayout[1] = penSize;
+                return renderGlyphLocked(ch, cell, color, penSize);
             }
             @Override public Object create(StrokeSpec spec) throws Exception {
                 return SamsungBridge.createStroke(spec);
@@ -1000,8 +1239,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
         };
         Converter<Object> converter = new Converter<Object>(
                 recognizerAdapter, factory, PAGE_OPS, adapter, observer,
-                formulaFactory, diagnostics, mixedEnabled, formulaEnabled);
-        return converter.convertLine(line);
+                formulaFactory, diagnostics, mixedEnabled, formulaEnabled,
+                pageTypography, OBJECT_KEY_OF);
+        Converter.Outcome outcome = converter.convertLine(line);
+        if (outcome.converted && lastLayout[0] > 0f) {
+            String pn = lastPenName[0];
+            if (pn != null) {
+                int dot = pn.lastIndexOf('.');
+                if (dot >= 0 && dot + 1 < pn.length()) pn = pn.substring(dot + 1);
+            }
+            log("auto: layout em=" + Math.round(lastLayout[0])
+                    + " pen=" + (pn == null ? "?" : pn)
+                    + " userSize=" + lastLayout[2] + " outSize=" + lastLayout[1]
+                    + " linesTracked=" + pageTypography.lineCount());
+        }
+        return outcome;
     }
 
     private static void pushUndo(ArrayList<SamsungBridge.StrokeData> snapshot, List<Object> additions) {
@@ -1232,10 +1484,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 Replacement.Result<Object> r = Replacement.replace(entry.added, restored, PAGE_OPS, null);
                 if (r.ok) {
                     undoStack.remove(undoStack.size() - 1);
+                    clearPendingAddedLocked();
+                    refreshLastListForceLocked();
+                    pageTypography.onObjectsRemoved(entry.added, OBJECT_KEY_OF);
                     // Restored originals are existing ink: adopt them as the new
                     // baseline and suppress auto conversion until a real user
                     // addition arrives, so our own undo is not re-converted.
-                    int restoredSize = lastList == null ? restored.size() : lastList.size();
+                    int restoredSize = livePageCountLocked();
                     if (restoredSize < restored.size()) restoredSize = restored.size();
                     autoBaseline = restoredSize;
                     lastSeenSize = restoredSize;
@@ -1338,8 +1593,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     boolean enable = ControlProtocol.OP_ON.equals(op);
                     autoEnabled = enable;
                     saveAutoLocked(enable);
+                    clearPendingAddedLocked();
                     if (enable) {
-                        int n = lastList == null ? 0 : lastList.size();
+                        refreshLastListForceLocked();
+                        int n = livePageCountLocked();
                         autoBaseline = n;
                         lastSeenSize = n;
                         pageTracker.updateBaseline(n, n);

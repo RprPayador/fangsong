@@ -38,6 +38,9 @@ public final class CoreTests {
         testHandWrittenGlyphs();
         testHandStyles();
         testHandStrokeContinuity();
+        testEraserAndRemovedEvents();
+        testUniformLayoutAndTypography();
+        testPenWidthMatching();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -223,8 +226,12 @@ public final class CoreTests {
         Geom.Box[] cells = Geom.layoutMappedCells("工工", charBoxes);
         check(cells != null && cells.length == 2, "layout produced cells");
         if (cells != null) {
-            checkEq(cells[0].bottom, 610f, "shared baseline cell 0");
-            checkEq(cells[1].bottom, 610f, "shared baseline cell 1");
+            checkEq(cells[0].width(), 95f, "uniform em cell 0 width");
+            checkEq(cells[1].width(), 95f, "uniform em cell 1 width");
+            checkEq(cells[0].height(), 95f, "uniform em cell 0 height");
+            checkEq(cells[1].height(), 95f, "uniform em cell 1 height");
+            checkEq(cells[0].bottom, cells[1].bottom, "shared baseline across line");
+            checkEq(cells[0].top, cells[1].top, "shared top across line");
             checkEq(cells[0].centerX(), 150f, "cell 0 center x");
             checkEq(cells[1].centerX(), 340f, "cell 1 center x");
             check(cells[0].width() >= Geom.MIN_CELL, "cell min width");
@@ -2036,5 +2043,327 @@ public final class CoreTests {
         }
         checkEq(HandWrittenGlyphs.sampleStrokes("八").size(), 2, "八 sample has 2 strokes");
         checkEq(HandWrittenGlyphs.sampleStrokes("中").size(), 4, "中 sample has 4 strokes");
+    }
+
+    private static void testEraserAndRemovedEvents() {
+        // Real bug repro (2026-12-18): page had 62 strokes -> converted to 89
+        // -> user erased 27 strokes back to 62 -> wrote new strokes 63..75.
+        PageTracker t = new PageTracker();
+        Object page = new Object();
+        t.forceBaseline(page, "note-1", 101, 89, "post-convert");
+        PageTracker.Decision rem = t.onObjectRemovedEvent(page, "note-1", 101, 27, 62, 0);
+        check(rem.accepted && !rem.scheduleAuto, "eraser: removal accepted without scheduling");
+        checkEq(rem.baseline, 62, "eraser: baseline lowered to 62 after erasing converted strokes");
+        checkEq(rem.lastSeen, 62, "eraser: lastSeen lowered to 62");
+        PageTracker.Decision next1 = t.onObjectAddedEvent(
+                page, "note-1", 101, 1, 63, PageTracker.HISTORY_COMMIT, true);
+        check(next1.accepted && next1.scheduleAuto, "eraser: first new stroke after erase schedules");
+        checkEq(next1.baseline, 62, "eraser: baseline stays 62 on new stroke");
+        checkEq(next1.lastSeen, 63, "eraser: lastSeen advances to 63");
+        PageTracker.Decision next2 = t.onObjectAddedEvent(
+                page, "note-1", 101, 1, 64, PageTracker.HISTORY_COMMIT, true);
+        check(next2.accepted && next2.scheduleAuto && next2.baseline == 62 && next2.lastSeen == 64,
+                "eraser: second new stroke keeps baseline 62");
+
+        // Mid-word partial erase: baseline=62, 5 pending strokes (after=67), user
+        // erases 2 pending strokes -> 3 pending remain, after=65, baseline stays 62.
+        PageTracker t2 = new PageTracker();
+        Object p2 = new Object();
+        t2.forceBaseline(p2, "note-2", 102, 62, "init");
+        for (int i = 1; i <= 5; i++) {
+            t2.onObjectAddedEvent(p2, "note-2", 102, 1, 62 + i, PageTracker.HISTORY_COMMIT, true);
+        }
+        PageTracker.Decision midErase = t2.onObjectRemovedEvent(p2, "note-2", 102, 2, 65, 3);
+        check(midErase.accepted && midErase.baseline == 62 && midErase.lastSeen == 65,
+                "eraser: partial pending erase keeps baseline 62 and shrinks lastSeen to 65");
+
+        // Old stroke erased while 5 pending strokes remain -> baseline shifts down to 60.
+        PageTracker.Decision oldErase = t2.onObjectRemovedEvent(p2, "note-2", 102, 2, 63, 5);
+        check(oldErase.accepted && oldErase.baseline == 58 && oldErase.lastSeen == 63,
+                "eraser: erasing older ink shifts baseline down while keeping 5 pending");
+
+        // Belt-and-suspenders self-healing: even if removal event was missed (or
+        // an old page snapshot had baseline=206 while live count is 42), the
+        // first real user stroke re-anchors baseline to before=after-added.
+        PageTracker t3 = new PageTracker();
+        Object p3 = new Object();
+        t3.forceBaseline(p3, "old-page", 103, 206, "existing-page-baseline");
+        PageTracker.Decision healed1 = t3.onObjectAddedEvent(
+                p3, "old-page", 103, 1, 42, PageTracker.HISTORY_COMMIT, true);
+        check(healed1.accepted && healed1.scheduleAuto,
+                "self-heal: old-page oversized baseline re-anchors on user add");
+        checkEq(healed1.baseline, 41, "self-heal: baseline re-anchored to 41");
+        checkEq(healed1.lastSeen, 42, "self-heal: lastSeen is 42");
+        PageTracker.Decision healed2 = t3.onObjectAddedEvent(
+                p3, "old-page", 103, 1, 43, PageTracker.HISTORY_COMMIT, true);
+        check(healed2.accepted && healed2.scheduleAuto && healed2.baseline == 41
+                && healed2.lastSeen == 43,
+                "self-heal: subsequent stroke preserves re-anchored baseline 41");
+
+        // Non-active page / unusable counts fail closed.
+        check(!t.onObjectRemovedEvent(new Object(), "other", 999, 1, 10, 0).accepted,
+                "eraser: non-active page removal ignored");
+        check(!t.onObjectRemovedEvent(page, "note-1", 101, 1, -1, 0).accepted,
+                "eraser: negative afterCount ignored");
+        check(!new PageTracker().onObjectRemovedEvent(page, "note-1", 101, 1, 0, 0).accepted,
+                "eraser: removal before any group ignored");
+    }
+
+    private static void testUniformLayoutAndTypography() {
+        // 1. Mixed-size uneven handwriting -> 100% uniform em, level centerY, even pitch.
+        Geom.Box[] uneven = new Geom.Box[]{
+                new Geom.Box(100, 305, 195, 395), // 95x90, cx=147.5, cy=350
+                new Geom.Box(200, 290, 315, 420), // 115x130, cx=257.5, cy=355
+                new Geom.Box(350, 315, 440, 405)  // 90x90, cx=395.0, cy=360
+        };
+        Geom.Box[] cells = Geom.layoutMappedCells("艾周围", uneven);
+        check(cells != null && cells.length == 3, "uniform layout: 3 cells built");
+        if (cells != null) {
+            check(Math.abs(cells[0].width() - 95f) < 0.01f, "uniform layout: char 0 exact em 95");
+            check(Math.abs(cells[1].width() - 95f) < 0.01f, "uniform layout: char 1 exact em 95 (no 1.15x blowup)");
+            check(Math.abs(cells[2].width() - 95f) < 0.01f, "uniform layout: char 2 exact em 95 (no 0.85x shrink)");
+            check(Math.abs(cells[0].height() - 95f) < 0.01f, "uniform layout: square height 95");
+            check(Math.abs(cells[0].centerY() - 355f) < 0.01f, "uniform layout: shared median centerY");
+            check(Math.abs(cells[1].centerY() - 355f) < 0.01f, "uniform layout: char 1 level centerY");
+            check(Math.abs(cells[2].centerY() - 355f) < 0.01f, "uniform layout: char 2 level centerY");
+            float pitch = 95f * Geom.CHAR_PITCH_RATIO;
+            check(Math.abs((cells[1].centerX() - cells[0].centerX()) - pitch) < 0.01f,
+                    "uniform layout: even spacing between char 0 and 1");
+            check(Math.abs((cells[2].centerX() - cells[1].centerX()) - pitch) < 0.01f,
+                    "uniform layout: even spacing between char 1 and 2");
+        }
+
+        // 2. Cramped overlapping chars get cleanly separated to uniform pitch.
+        Geom.Box[] cramped = new Geom.Box[]{
+                new Geom.Box(100, 200, 200, 300), // cx=150
+                new Geom.Box(140, 200, 240, 300)  // cx=190 (overlaps!)
+        };
+        Geom.Box[] uncramped = Geom.layoutMappedCells("你好", cramped);
+        check(uncramped != null && Math.abs((uncramped[1].centerX() - uncramped[0].centerX())
+                - 100f * Geom.CHAR_PITCH_RATIO) < 0.01f,
+                "uniform layout: overlapping chars un-overlapped to even pitch");
+
+        // 3. Flat single char '一' stays centered at its actual Y (no upward jump).
+        Geom.Box[] flat = new Geom.Box[]{new Geom.Box(100, 495, 200, 505)};
+        Geom.Box[] flatCells = Geom.layoutMappedCells("一", flat);
+        check(flatCells != null && Math.abs(flatCells[0].centerY() - 500f) < 0.01f
+                && flatCells[0].width() == 100f && flatCells[0].height() == 100f,
+                "uniform layout: flat char '一' stays centered at written Y");
+
+        // 4. Explicit whitespace keeps generous gap without collision.
+        Geom.Box[] spaced = new Geom.Box[]{
+                new Geom.Box(100, 200, 200, 300), null, new Geom.Box(210, 200, 310, 300)};
+        Geom.Box[] spacedCells = Geom.layoutMappedCells("你 好", spaced);
+        check(spacedCells != null && spacedCells[1] == null
+                && (spacedCells[2].centerX() - spacedCells[0].centerX())
+                        >= 100f * Geom.SPACE_GAP_RATIO - 0.01f,
+                "uniform layout: explicit whitespace prevents collision");
+
+        // 5. Tight carriage-return splits 2 lines without splitting top-bottom char.
+        List<Geom.Box> twoTightLines = Arrays.asList(
+                new Geom.Box(100, 100, 180, 180),
+                new Geom.Box(220, 100, 300, 180),
+                new Geom.Box(340, 100, 420, 180),
+                new Geom.Box(100, 225, 180, 305)); // gap=45 < 80, jumped back left
+        List<List<Geom.Box>> splitTight = Geom.splitSpatialGroups(twoTightLines,
+                new Geom.BoxOf<Geom.Box>() { public Geom.Box boxOf(Geom.Box b) { return b; } });
+        checkEq(splitTight.size(), 2, "spatial split: tight carriage return starts new line");
+
+        List<Geom.Box> topBottomChar = Arrays.asList(
+                new Geom.Box(100, 100, 180, 130),
+                new Geom.Box(100, 165, 180, 200)); // gap=35, same X column
+        List<List<Geom.Box>> keptOneChar = Geom.splitSpatialGroups(topBottomChar,
+                new Geom.BoxOf<Geom.Box>() { public Geom.Box boxOf(Geom.Box b) { return b; } });
+        checkEq(keptOneChar.size(), 1, "spatial split: top-bottom single char stays together");
+
+        // 6. PageTypography: same-line continuation, multi-line body unify, big heading,
+        //    left-margin snap, and erase-last-char slot recovery.
+        PageTypography<String> typo = new PageTypography<String>();
+        typo.ensureGroup(1L);
+        PageTypography.KeyOf<Object> strKey = new PageTypography.KeyOf<Object>() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey(String.valueOf(o), 0);
+            }
+        };
+        List<PageTypography.CharSlot<String>> line1Slots = Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("l1c0"),
+                        Arrays.asList(strKey.keyOf("l1c0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("l1c1"),
+                        Arrays.asList(strKey.keyOf("l1c1"))));
+        typo.recordLine(100f, 300f, line1Slots);
+
+        // Same-line continuation written bigger (120) and slightly low (315).
+        Geom.Box[] contBoxes = new Geom.Box[]{new Geom.Box(300, 255, 420, 375)};
+        Geom.LineAnchor contAnchor = typo.resolveAnchor("好", contBoxes);
+        check(contAnchor != null && Math.abs(contAnchor.em - 100f) < 0.01f
+                && Math.abs(contAnchor.centerY - 300f) < 0.01f
+                && Math.abs(contAnchor.startCenterX - (246f + 100f * Geom.CHAR_PITCH_RATIO)) < 0.01f,
+                "typography: same-line continuation snaps em, centerY, and pitch");
+
+        // New line below with slight size wobble (115) and slight X wobble (162 vs 150).
+        Geom.Box[] line2Boxes = new Geom.Box[]{
+                new Geom.Box(105, 410, 220, 525),
+                new Geom.Box(230, 410, 345, 525)};
+        Geom.LineAnchor line2Anchor = typo.resolveAnchor("今天", line2Boxes);
+        check(line2Anchor != null && Math.abs(line2Anchor.em - 100f) < 0.01f
+                && Math.abs(line2Anchor.startCenterX - 150f) < 0.01f,
+                "typography: new line adopts page body em and snaps left margin");
+
+        // Intentional large heading (210 > 1.5*100) is NOT shrunk to body em.
+        Geom.Box[] headingBoxes = new Geom.Box[]{
+                new Geom.Box(100, 600, 310, 810),
+                new Geom.Box(320, 600, 530, 810),
+                new Geom.Box(540, 600, 750, 810)};
+        Geom.LineAnchor headingAnchor = typo.resolveAnchor("大标题", headingBoxes);
+        check(headingAnchor != null && Math.abs(headingAnchor.em - 210f) < 0.01f,
+                "typography: intentional large heading keeps its own em");
+
+        // Erase last character of line 1 ('l1c1') -> continuation snaps right into its slot!
+        typo.onObjectsRemoved(Arrays.asList("l1c1"), strKey);
+        checkEq(typo.lineCount(), 1, "typography: partial erase keeps remaining line");
+        Geom.LineAnchor refill = typo.resolveAnchor("好", new Geom.Box[]{
+                new Geom.Box(200, 250, 300, 350)});
+        check(refill != null && Math.abs(refill.startCenterX - (150f + 100f * Geom.CHAR_PITCH_RATIO)) < 0.01f,
+                "typography: erasing last char frees its slot for next rewrite");
+
+        // Erasing remaining char removes the line completely.
+        typo.onObjectsRemoved(Arrays.asList("l1c0"), strKey);
+        checkEq(typo.lineCount(), 0, "typography: erasing whole line removes record");
+
+        // Page group change clears records.
+        typo.recordLine(100f, 300f, line1Slots);
+        typo.ensureGroup(2L);
+        checkEq(typo.lineCount(), 0, "typography: switching page clears line memory");
+    }
+
+    private static void testPenWidthMatching() {
+        Geom.Box cell = new Geom.Box(100, 100, 220, 220); // 120x120
+        // InkPen2 / DefaultPen: direct 1:1 match.
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(7.5f,
+                GlyphRenderer.FIXED_PEN_NAME, cell) - 7.5f) < 0.001f,
+                "pen match: InkPen2 preserves exact user penSize 7.5");
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(2.0f,
+                "com.samsung.android.sdk.pen.pen.preload.InkPen2", cell) - 2.0f) < 0.001f,
+                "pen match: fine InkPen2 2.0 preserved");
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(10f,
+                "com.samsung.android.sdk.pen.pen.preload.DefaultPen", cell) - 10f) < 0.001f,
+                "pen match: DefaultPen 1:1 matched");
+        // FountainPen / ChineseBrush / BrushPen / Pencil2 / Calligraphy calibration.
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(10f,
+                "com.samsung.android.sdk.pen.pen.preload.FountainPen", cell) - 5.8f) < 0.001f,
+                "pen match: FountainPen calibrated to 0.58x");
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(10f,
+                "com.samsung.android.sdk.pen.pen.preload.ChineseBrush", cell) - 6.2f) < 0.001f,
+                "pen match: ChineseBrush calibrated to 0.62x");
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(10f,
+                "com.samsung.android.sdk.pen.pen.preload.BrushPen", cell) - 8.5f) < 0.001f,
+                "pen match: BrushPen calibrated to 0.85x");
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(10f,
+                "com.samsung.android.sdk.pen.pen.preload.Pencil2", cell) - 9.0f) < 0.001f,
+                "pen match: Pencil2 calibrated to 0.90x");
+        check(Math.abs(HandStrokeBuilder.matchUserPenSize(10f,
+                "com.samsung.android.sdk.pen.pen.preload.ObliquePen", cell) - 7.5f) < 0.001f,
+                "pen match: ObliquePen calibrated to 0.75x");
+        // Missing/invalid user penSize falls back to basePenSize(cell).
+        checkEq(HandStrokeBuilder.matchUserPenSize(-1f, null, cell),
+                HandStrokeBuilder.basePenSize(cell),
+                "pen match: missing user penSize falls back to cell ratio");
+        checkEq(HandStrokeBuilder.matchUserPenSize(Float.NaN, null, cell),
+                HandStrokeBuilder.basePenSize(cell),
+                "pen match: NaN user penSize falls back to cell ratio");
+
+        // HandStrokeBuilder.build honors userPenSize and uses neutral-speed dt=3.
+        List<Geom.Point> stroke = Arrays.asList(
+                new Geom.Point(120, 160), new Geom.Point(200, 160));
+        StrokeSpec matched = HandStrokeBuilder.build(stroke, cell, 0xFF000000,
+                InkStyle.STANDARD, HandStyle.REGULAR, 8.25f);
+        check(matched != null && Math.abs(matched.penSize - 8.25f) < 0.001f,
+                "pen match: HandStrokeBuilder emits exact user penSize");
+        check(matched != null && matched.timestamps.length >= 2
+                && (matched.timestamps[1] - matched.timestamps[0]) == 3,
+                "pen match: InkPen2 neutral speed timestamp step dt=3");
+
+        // End-to-end Converter propagation of user penSize + PageTypography continuity.
+        final List<Float> renderedPens = new ArrayList<Float>();
+        final List<Geom.Box> renderedCells = new ArrayList<Geom.Box>();
+        PageTypography<Stroke> pageTypo = new PageTypography<Stroke>();
+        pageTypo.ensureGroup(42L);
+        PageTypography.KeyOf<Object> keyOf = new PageTypography.KeyOf<Object>() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return o instanceof Stroke
+                        ? new PageTracker.ObjectKey(((Stroke) o).id, 0)
+                        : new PageTracker.ObjectKey(null, 0);
+            }
+        };
+        Converter.StrokeAdapter<Stroke> penAdapter = new Converter.StrokeAdapter<Stroke>() {
+            @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+            @Override public int color(Stroke s) { return s.color; }
+            @Override public float penSize(Stroke s) { return 7.5f; }
+            @Override public String penName(Stroke s) { return GlyphRenderer.FIXED_PEN_NAME; }
+        };
+        Converter.GlyphFactory<Stroke> captureFactory = new Converter.GlyphFactory<Stroke>() {
+            int seq = 0;
+            @Override public boolean hasGlyph(char ch) { return true; }
+            @Override public List<StrokeSpec> render(char ch, Geom.Box c, int color) {
+                return render(ch, c, color, -1f);
+            }
+            @Override public List<StrokeSpec> render(char ch, Geom.Box c, int color, float pen) {
+                renderedPens.add(pen);
+                renderedCells.add(c.copy());
+                return Arrays.asList(new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color,
+                        pen > 0 ? pen : 2f,
+                        new float[]{c.left, c.right}, new float[]{c.centerY(), c.centerY()},
+                        new float[]{1f, 1f}, new int[]{0, 3}));
+            }
+            @Override public Stroke create(StrokeSpec spec) {
+                return new Stroke("out-" + (++seq), Arrays.asList(
+                        new Geom.Point(spec.xs[0], spec.ys[0]),
+                        new Geom.Point(spec.xs[1], spec.ys[1])), spec.color);
+            }
+        };
+        FakePage fp = new FakePage();
+        List<Stroke> batch1 = Arrays.asList(
+                line("u1", 100, 200, 200, 300, 0xFF000000),
+                line("u2", 210, 200, 330, 320, 0xFF000000));
+        fp.objects.addAll(batch1);
+        Converter<Stroke> conv1 = new Converter<Stroke>(
+                new Converter.Recognizer<Stroke>() {
+                    @Override public Converter.Recognition recognize(List<Stroke> s) {
+                        Converter.Recognition r = new Converter.Recognition();
+                        r.text = "你好";
+                        r.start = new int[]{0, 1};
+                        r.end = new int[]{0, 1};
+                        return r;
+                    }
+                }, captureFactory, fp, penAdapter, null, null, null, false, false, pageTypo, keyOf);
+        Converter.Outcome r1 = conv1.convertLine(batch1);
+        check(r1.converted, "e2e typography+pen: batch 1 converted");
+        checkEq(renderedPens.size(), 2, "e2e typography+pen: 2 chars rendered");
+        check(Math.abs(renderedPens.get(0) - 7.5f) < 0.001f
+                && Math.abs(renderedPens.get(1) - 7.5f) < 0.001f,
+                "e2e typography+pen: both chars got user penSize 7.5");
+        check(Math.abs(renderedCells.get(0).width() - renderedCells.get(1).width()) < 0.01f,
+                "e2e typography+pen: both chars have identical uniform em");
+        checkEq(pageTypo.lineCount(), 1, "e2e typography+pen: batch 1 recorded in PageTypography");
+
+        // Batch 2 written slightly bigger right after batch 1 on same row -> inherits batch 1 em & Y.
+        List<Stroke> batch2 = Arrays.asList(line("u3", 310, 195, 450, 335, 0xFF000000));
+        fp.objects.addAll(batch2);
+        Converter<Stroke> conv2 = new Converter<Stroke>(
+                new Converter.Recognizer<Stroke>() {
+                    @Override public Converter.Recognition recognize(List<Stroke> s) {
+                        Converter.Recognition r = new Converter.Recognition();
+                        r.text = "吗";
+                        r.start = new int[]{0};
+                        r.end = new int[]{0};
+                        return r;
+                    }
+                }, captureFactory, fp, penAdapter, null, null, null, false, false, pageTypo, keyOf);
+        Converter.Outcome r2 = conv2.convertLine(batch2);
+        check(r2.converted, "e2e typography+pen: batch 2 converted");
+        check(Math.abs(renderedCells.get(2).width() - renderedCells.get(0).width()) < 0.01f,
+                "e2e typography+pen: batch 2 unified to batch 1 em");
+        check(Math.abs(renderedCells.get(2).centerY() - renderedCells.get(0).centerY()) < 0.01f,
+                "e2e typography+pen: batch 2 aligned to batch 1 centerY");
     }
 }

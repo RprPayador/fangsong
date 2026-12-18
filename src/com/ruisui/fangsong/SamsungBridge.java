@@ -80,6 +80,26 @@ final class SamsungBridge {
         return (Integer) strokeClass.getMethod("getColor").invoke(stroke);
     }
 
+    static float penSize(Object stroke) {
+        if (!isStroke(stroke)) return -1f;
+        try {
+            Object v = strokeClass.getMethod("getPenSize").invoke(stroke);
+            return v instanceof Float ? (Float) v : -1f;
+        } catch (Throwable t) {
+            return -1f;
+        }
+    }
+
+    static String penName(Object stroke) {
+        if (!isStroke(stroke)) return null;
+        try {
+            Object v = strokeClass.getMethod("getPenName").invoke(stroke);
+            return v instanceof String ? (String) v : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     static Object createStroke(StrokeSpec spec) throws Exception {
         if (!GlyphRenderer.FIXED_PEN_NAME.equals(spec.penName)) {
             throw new IllegalArgumentException("generated strokes must use InkPen2");
