@@ -2,7 +2,6 @@ package com.ruisui.fangsong;
 
 import android.content.Context;
 import com.ruisui.fangsong.core.Geom;
-import com.ruisui.fangsong.core.HandWrittenGlyphs;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -34,18 +33,16 @@ final class GlyphRepository {
     int size() { return root.length(); }
 
     boolean hasGlyph(char ch) {
-        if (HandWrittenGlyphs.has(ch)) return true;
         JSONArray a = root.optJSONArray(String.valueOf(ch));
         return a != null && a.length() > 0;
     }
 
     /**
-     * Hand-authored stroke-order centre lines when available (手写转字体八中),
-     * otherwise the font-derived skeleton. The caller must treat each returned
-     * list as ONE logical pen stroke.
+     * v113: every character comes from the P6 monoline-ballpoint glyph asset
+     * (all 9574 characters, Make Me a Hanzi stroke order + P6 skeleton design).
+     * The caller must treat each returned list as ONE logical pen stroke.
      */
     List<List<Geom.Point>> getGlyph(char ch) {
-        if (HandWrittenGlyphs.has(ch)) return HandWrittenGlyphs.strokes(ch);
         return getSkeletonGlyph(ch);
     }
 

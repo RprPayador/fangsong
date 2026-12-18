@@ -182,7 +182,7 @@ public final class HandStrokeBuilder {
      */
     public static final float MAX_PEN_SIZE = 20f;
     public static final float MIN_PEN_SIZE = 1.1f;
-    public static final float PEN_RATIO = 0.058f;
+    public static final float PEN_RATIO = 0.0352f;
 
     public static float basePenSize(Geom.Box cell) {
         if (cell == null) return MIN_PEN_SIZE;

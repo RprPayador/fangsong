@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ruisui.fangsong" android:versionCode="112" android:versionName="6.0-safety-r13">
+    package="com.ruisui.fangsong" android:versionCode="113" android:versionName="6.0-safety-r14">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
     <permission android:name="com.ruisui.fangsong.permission.CONTROL"
         android:protectionLevel="signature" />

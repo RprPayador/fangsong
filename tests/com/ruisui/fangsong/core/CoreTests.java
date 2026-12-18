@@ -2011,7 +2011,7 @@ public final class CoreTests {
 
         // Pen weight must be closer to real hand writing than the old 7.5 cap.
         checkEq(HandStrokeBuilder.basePenSize(cell), Math.min(20f,
-                Math.max(cell.width(), cell.height()) * 0.058f),
+                Math.max(cell.width(), cell.height()) * HandStrokeBuilder.PEN_RATIO),
                 "base pen size uses the reference ratio");
         Geom.Box big = new Geom.Box(0, 0, 300, 300);
         check(HandStrokeBuilder.basePenSize(big) > 7.5f,

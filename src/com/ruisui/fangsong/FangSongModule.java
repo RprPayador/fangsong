@@ -912,12 +912,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         List<List<Geom.Point>> strokes = glyphs.getGlyph(ch);
         ArrayList<StrokeSpec> out = new ArrayList<StrokeSpec>();
         if (strokes == null || strokes.isEmpty()) return out;
-        int charIndex = HandWrittenGlyphs.styleIndex(ch);
         for (List<Geom.Point> logical : strokes) {
             if (logical == null || logical.size() < 2) continue;
-            List<Geom.Point> placed = HandWrittenGlyphs.has(ch)
-                    ? handStyle.placeStroke(logical, cell, charIndex)
-                    : placeSkeletonStroke(logical, cell);
+            List<Geom.Point> placed = placeSkeletonStroke(logical, cell);
             StrokeSpec spec = HandStrokeBuilder.build(placed, cell, color, inkStyle, handStyle);
             if (spec == null) return new ArrayList<StrokeSpec>();
             out.add(spec);

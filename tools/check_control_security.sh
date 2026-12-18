@@ -429,13 +429,16 @@ assert 'setCurveEnabled' in read("src/com/ruisui/fangsong/SamsungBridge.java"), 
     "generated strokes must enable Samsung curve rendering"
 assert "HandStrokeBuilder.build(" in module_n, \
     "the Notes write-back path must use the shared hand stroke builder"
-assert "handStyle.placeStroke(logical, cell, charIndex)" in module_n
-assert "HandWrittenGlyphs.has(ch)" in read("src/com/ruisui/fangsong/GlyphRepository.java")
-assert "getSkeletonGlyph(" in read("src/com/ruisui/fangsong/GlyphRepository.java")
-assert "if (HandWrittenGlyphs.has(ch)) return true;" in read("src/com/ruisui/fangsong/GlyphRepository.java"), \
-    "hand-authored glyphs must be convertible even if absent from the font asset"
-assert "HandWrittenGlyphs.styleIndex(ch)" in module_n, \
-    "candidate placement must be derived from the character, not a session counter"
+repo_src = read("src/com/ruisui/fangsong/GlyphRepository.java")
+assert "getSkeletonGlyph(" in repo_src
+assert "root.optJSONArray(String.valueOf(ch))" in repo_src, \
+    "glyph asset must be the single source of glyph shapes"
+assert "HandWrittenGlyphs" not in repo_src, \
+    "v113: hand-authored glyphs must not override the asset"
+assert "placeSkeletonStroke(logical, cell)" in module_n, \
+    "v113: every glyph stroke is placed by the shared skeleton placement"
+assert "HandWrittenGlyphs.has(" not in module_n, \
+    "v113: no separate hand-authored placement path"
 assert "charIndexCounter" not in module_n, "per-character index must not leak across conversions"
 assert 'OP_HAND_STYLE = "handstyle"' in protocol_n
 assert 'EXTRA_HAND_STYLE = "handStyle"' in protocol_n
