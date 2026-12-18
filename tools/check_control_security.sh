@@ -471,5 +471,45 @@ assert "PageTypography" in module_n and "PageTypography" in converter_n, \
 typo_src = read("src/com/ruisui/fangsong/core/PageTypography.java")
 assert "resolveAnchor(" in typo_src and "onObjectsRemoved(" in typo_src and "pruneMissing(" in typo_src
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match (source/static only)")
+# 6f. v115: formula gate, long-page grouping, aspect-preserving placement, mixed formula segments.
+assert manifest.attrib.get(ANDROID + "versionCode") == "115", "v115 manifest versionCode"
+assert manifest.attrib.get(ANDROID + "versionName") == "6.0-safety-r16", "v115 manifest versionName"
+gate_src = read("src/com/ruisui/fangsong/core/FormulaGate.java")
+gate_n = norm(gate_src)
+assert "MAX_STROKES = 64" in gate_n, "v115 gate stroke cap must stay conservative"
+assert "MAX_LENGTH = 512" in gate_n
+assert "leftCount" in gate_n and "braceDepth" in gate_n
+for token in ("frac", "sqrt", "lim", "int", "sum", "left", "right", "mid", "in",
+              "leq", "geq", "lt", "gt", "varDelta", "rightarrow"):
+    assert '"%s"' % token in gate_src, "v115 gate missing LaTeX token: " + token
+placement_src = read("src/com/ruisui/fangsong/core/FormulaPlacement.java")
+placement_n = norm(placement_src)
+assert "public static Geom.Box fit(" in placement_n
+assert "public static float maxWidthFor(" in placement_n
+assert "centerY" in placement_n and "inkBox.left" in placement_n
+assert "FormulaPlacement.fit(" in norm(bridge_src), "v115 bridge must place formula by aspect"
+assert "FormulaPlacement.fit(" in module_n, "v115 module must use placement helper"
+assert "new android.graphics.RectF(target.left, target.top, target.right, target.bottom)" in norm(bridge_src)
+assert "new android.graphics.RectF(box.left, box.top, box.right, box.bottom)" not in norm(bridge_src), \
+    "v115 formula must not stretch to original ink box"
+geom_src = read("src/com/ruisui/fangsong/core/Geom.java")
+geom_n = norm(geom_src)
+assert "sortedMedian(" in geom_n and "hasLocalContinuity(" in geom_n
+assert "lineCy" in geom_n and "lineSize" in geom_n
+mixed_formula_src = read("src/com/ruisui/fangsong/core/MixedFormulaPlanner.java")
+mixed_formula_n = norm(mixed_formula_src)
+assert "MAX_FORMULA_STROKES = FormulaGate.MAX_STROKES" in mixed_formula_n
+assert "onlyWhitespace" in mixed_formula_n and "canMergeFormula" in mixed_formula_n
+assert "return null" in mixed_formula_src
+assert "MixedFormulaPlanner.plan(" in converter_n
+assert "convertMixedFormulaSegments(" in converter_n
+assert "mixed formula plan ambiguous; keep ink" in converter_src
+assert "mixed formula recognition failed; keep ink" in converter_src
+assert "mixed formula latex not plausible; keep ink" in converter_src
+assert "mixed formula build failed; keep ink" in converter_src
+assert converter_n.count("Replacement.replace(") >= 3, "mixed formula must share single-tx replacement"
+assert "SpenHmeSegment" not in src and "SpenHmeRecognizerSegment" not in src, \
+    "v115 must not call unverified hidden segmentation APIs"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115 (source/static only)")
 PY

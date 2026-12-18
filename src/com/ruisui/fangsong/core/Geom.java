@@ -218,41 +218,83 @@ public final class Geom {
         return splitSpatialGroups(items, boxOf, DEFAULT_LINE_GAP);
     }
 
+    /**
+     * Splits strokes in writing order into visual lines using robust local
+     * line geometry (median center/height) instead of the aggregate bounding
+     * box. A tall fraction or descender in the current line no longer inflates
+     * the line's height and glues following rows into one group; writing-order
+     * returns to the left margin are also detected as line breaks, while
+     * stacked components of one character stay together by column overlap.
+     */
     public static <T> List<List<T>> splitSpatialGroups(List<T> items, BoxOf<T> boxOf, float minGap) {
         ArrayList<List<T>> groups = new ArrayList<List<T>>();
         if (items == null || items.isEmpty() || boxOf == null) return groups;
         ArrayList<T> current = new ArrayList<T>();
-        Box currentBox = null;
-        Box prevStrokeBox = null;
+        ArrayList<Float> centers = new ArrayList<Float>(); // sorted, for local median
+        ArrayList<Float> sizes = new ArrayList<Float>();   // sorted, max(w,h)
+        ArrayList<Box> recent = new ArrayList<Box>();
+        Box lineBounds = null;
         for (T item : items) {
             Box b = boxOf.boxOf(item);
             if (b == null || !validBox(b)) continue;
-            if (!current.isEmpty() && currentBox != null) {
-                float gap = Math.max(b.top - currentBox.bottom, currentBox.top - b.bottom);
-                float height = Math.max(20f, Math.max(currentBox.height(), b.height()));
-                boolean bigVerticalGap = gap > Math.max(minGap, height * 0.3f);
-                // Detect tight multi-line carriage return (stroke moved strictly
-                // below the current line AND jumped back left from the previous
-                // stroke) without splitting top-bottom components of one char.
-                boolean carriageReturn = b.top > currentBox.bottom
-                        && (b.top - currentBox.bottom) > Math.max(CARRIAGE_RETURN_MIN_GAP, height * 0.25f)
-                        && currentBox.width() > height * 1.5f
-                        && prevStrokeBox != null
-                        && b.right < prevStrokeBox.left;
-                if (bigVerticalGap || carriageReturn) {
+            if (!current.isEmpty() && lineBounds != null) {
+                float lineCy = sortedMedian(centers, b.centerY());
+                float lineSize = Math.max(MIN_CELL, sortedMedian(sizes, MIN_CELL));
+                float dy = b.centerY() - lineCy;
+                float coreBottom = lineCy + lineSize * 0.5f;
+                float topGap = b.top - lineBounds.bottom;
+                float coreGap = b.top - coreBottom;
+                boolean local = hasLocalContinuity(b, recent, lineSize, minGap);
+                boolean below = dy > lineSize * 0.90f;
+                boolean startsLeft = b.centerX() < lineBounds.right - lineSize * 0.50f;
+                boolean farBelow = b.top > coreBottom + Math.max(minGap, lineSize * 0.55f);
+                boolean deepGap = topGap > Math.max(minGap, lineSize * 0.75f);
+                boolean newLine = !local && ((below && (startsLeft || farBelow))
+                        || farBelow || deepGap);
+                if (newLine) {
                     groups.add(current);
                     current = new ArrayList<T>();
-                    currentBox = null;
-                    prevStrokeBox = null;
+                    centers = new ArrayList<Float>();
+                    sizes = new ArrayList<Float>();
+                    recent = new ArrayList<Box>();
+                    lineBounds = null;
                 }
             }
             current.add(item);
-            if (currentBox == null) currentBox = b.copy();
-            else currentBox.include(b);
-            prevStrokeBox = b;
+            if (lineBounds == null) lineBounds = b.copy();
+            else lineBounds.include(b);
+            insertSorted(centers, b.centerY());
+            insertSorted(sizes, Math.max(b.width(), b.height()));
+            recent.add(b);
+            if (recent.size() > 2) recent.remove(0);
         }
         if (!current.isEmpty()) groups.add(current);
         return groups;
+    }
+
+    private static boolean hasLocalContinuity(Box b, List<Box> recent, float lineSize, float minGap) {
+        float maxGap = Math.max(minGap * 0.75f, lineSize * 0.90f);
+        for (int i = recent.size() - 1; i >= 0; i--) {
+            Box r = recent.get(i);
+            float hOverlap = Math.min(b.right, r.right) - Math.max(b.left, r.left);
+            if (hOverlap <= 0f) continue;
+            float vGap = Math.max(b.top - r.bottom, r.top - b.bottom);
+            if (vGap <= maxGap) return true;
+        }
+        return false;
+    }
+
+    private static void insertSorted(ArrayList<Float> list, float v) {
+        int idx = Collections.binarySearch(list, v);
+        if (idx < 0) idx = -(idx + 1);
+        list.add(idx, v);
+    }
+
+    private static float sortedMedian(ArrayList<Float> sorted, float fallback) {
+        if (sorted == null || sorted.isEmpty()) return fallback;
+        int mid = sorted.size() / 2;
+        if ((sorted.size() & 1) == 1) return sorted.get(mid);
+        return (sorted.get(mid - 1) + sorted.get(mid)) * 0.5f;
     }
 
     /**

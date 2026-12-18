@@ -1333,7 +1333,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static List<Object> buildFormulaObjectsLocked(String latex, Geom.Box box, int color)
             throws Exception {
         Bitmap bitmap = renderFormulaBitmapLocked(latex, color, box);
-        Object image = SamsungBridge.createFormulaImage(bitmap, box, color, latex);
+        Geom.Box target = com.ruisui.fangsong.core.FormulaPlacement.fit(
+                bitmap.getWidth(), bitmap.getHeight(), box,
+                com.ruisui.fangsong.core.FormulaPlacement.maxWidthFor(box),
+                com.ruisui.fangsong.core.FormulaPlacement.MAX_HEIGHT);
+        if (target == null) {
+            try { bitmap.recycle(); } catch (Throwable ignored) {}
+            throw new IllegalStateException("unsafe formula placement");
+        }
+        log("formula: place ink=" + Math.round(box.width()) + "x" + Math.round(box.height())
+                + " target=" + Math.round(target.width()) + "x" + Math.round(target.height())
+                + " bitmap=" + bitmap.getWidth() + "x" + bitmap.getHeight());
+        Object image;
+        try {
+            image = SamsungBridge.createFormulaImage(bitmap, box, color, latex,
+                    com.ruisui.fangsong.core.FormulaPlacement.maxWidthFor(box));
+        } catch (Throwable t) {
+            try { bitmap.recycle(); } catch (Throwable ignored) {}
+            throw t;
+        }
         ArrayList<Object> out = new ArrayList<Object>();
         out.add(image);
         return out;

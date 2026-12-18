@@ -217,6 +217,29 @@ public final class Converter<T> {
             }
 
             if (hasCjk && mixedEnabled && mapped) {
+                if (formulaEnabled && formula != null) {
+                    List<MixedFormulaPlanner.Segment> segments = MixedFormulaPlanner.plan(
+                            text, rec.start, rec.end, candidates.size(),
+                            new MixedFormulaPlanner.GlyphLookup() {
+                                @Override public boolean hasGlyph(char ch) {
+                                    return glyphFactory.hasGlyph(ch);
+                                }
+                            }, boxLookup(candidatePoints));
+                    if (segments == null) {
+                        return Outcome.skip("mixed formula plan ambiguous; keep ink", t0);
+                    }
+                    boolean hasFormulaSegment = false;
+                    for (MixedFormulaPlanner.Segment seg : segments) {
+                        if (seg.kind == MixedFormulaPlanner.Kind.FORMULA) {
+                            hasFormulaSegment = true;
+                            break;
+                        }
+                    }
+                    if (hasFormulaSegment) {
+                        return convertMixedFormulaSegments(candidates, candidatePoints,
+                                rec, segments, t0);
+                    }
+                }
                 List<MixedPlanner.Run> runs = MixedPlanner.plan(text, rec.start, rec.end,
                         candidates.size(), new MixedPlanner.GlyphLookup() {
                             @Override public boolean hasGlyph(char ch) {
@@ -324,6 +347,114 @@ public final class Converter<T> {
         Replacement.Result<T> result = Replacement.replace(candidates, objects, page, observer);
         if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
         return Outcome.success(latex, result.removed.size(), result.added.size(), t0);
+    }
+
+    /**
+     * Mixed CJK + formula line: build every CJK glyph run and every formula
+     * image first, then replace all proven source strokes in one transaction
+     * so undo restores the whole line. Unmapped/other ink is never removed.
+     * Any formula failure keeps all original ink (nothing is appended).
+     */
+    private Outcome convertMixedFormulaSegments(List<T> candidates,
+            List<List<Geom.Point>> points, Recognition rec,
+            List<MixedFormulaPlanner.Segment> segments, long t0) throws Exception {
+        ArrayList<T> runStrokes = new ArrayList<T>();
+        ArrayList<T> additions = new ArrayList<T>();
+        ArrayList<BuiltCjk<T>> builtRuns = new ArrayList<BuiltCjk<T>>();
+        StringBuilder convertedText = new StringBuilder();
+        for (MixedFormulaPlanner.Segment seg : segments) {
+            ArrayList<T> strokes = new ArrayList<T>();
+            ArrayList<List<Geom.Point>> segPoints = new ArrayList<List<Geom.Point>>();
+            for (int k = seg.strokeStart; k <= seg.strokeEnd; k++) {
+                strokes.add(candidates.get(k));
+                segPoints.add(points.get(k));
+            }
+            if (seg.kind == MixedFormulaPlanner.Kind.CJK) {
+                int len = seg.text.length();
+                int[] s = new int[len];
+                int[] e = new int[len];
+                for (int k = 0; k < len; k++) {
+                    s[k] = rec.start[seg.charStart + k] - seg.strokeStart;
+                    e[k] = rec.end[seg.charStart + k] - seg.strokeStart;
+                }
+                BuiltCjk<T> built = buildCjkRun(strokes, segPoints, seg.text, s, e,
+                        strokes.size(), false);
+                if (built == null) {
+                    return Outcome.skip("mixed segment not convertible; keep ink", t0);
+                }
+                builtRuns.add(built);
+                runStrokes.addAll(strokes);
+                additions.addAll(built.additions);
+                if (convertedText.length() > 0) convertedText.append('/');
+                convertedText.append(seg.text);
+            } else {
+                if (seg.strokeCount() > MixedFormulaPlanner.MAX_FORMULA_STROKES) {
+                    return Outcome.skip("mixed formula segment over stroke limit; keep ink", t0);
+                }
+                String latex;
+                try {
+                    latex = formula.recognizeLatex(strokes);
+                } catch (Throwable t) {
+                    report("recognize", t);
+                    return Outcome.skip("mixed formula recognition failed; keep ink", t0);
+                }
+                if (!FormulaGate.isPlausible(latex, strokes.size())) {
+                    return Outcome.skip("mixed formula latex not plausible; keep ink", t0);
+                }
+                Geom.Box box;
+                try {
+                    box = Geom.bbox(segPoints.get(0));
+                    for (int k = 1; k < segPoints.size(); k++) {
+                        box.include(Geom.bbox(segPoints.get(k)));
+                    }
+                } catch (IllegalArgumentException bad) {
+                    report("box", bad);
+                    return Outcome.skip("invalid mixed formula box; keep ink", t0);
+                }
+                int color;
+                List<T> objects;
+                try {
+                    color = adapter.color(strokes.get(strokes.size() - 1));
+                    objects = formula.buildObjects(latex, box, color);
+                } catch (Throwable t) {
+                    report("build", t);
+                    return Outcome.skip("mixed formula build failed; keep ink", t0);
+                }
+                if (objects == null || objects.isEmpty()) {
+                    report("build", new IllegalStateException("mixed formula produced no objects"));
+                    return Outcome.skip("mixed formula produced no objects; keep ink", t0);
+                }
+                runStrokes.addAll(strokes);
+                additions.addAll(objects);
+                if (convertedText.length() > 0) convertedText.append('/');
+                convertedText.append(latex);
+            }
+        }
+        if (runStrokes.isEmpty() || additions.isEmpty()) {
+            return Outcome.skip("no mixed replacement objects", t0);
+        }
+        Replacement.Result<T> result = Replacement.replace(runStrokes, additions, page, observer);
+        if (!result.ok) {
+            return Outcome.fail(result.error, !result.rollbackComplete, t0);
+        }
+        for (BuiltCjk<T> built : builtRuns) recordTypography(built);
+        return Outcome.success(convertedText.toString(), result.removed.size(),
+                result.added.size(), t0);
+    }
+
+    private static MixedFormulaPlanner.BoxLookup boxLookup(final List<List<Geom.Point>> points) {
+        return new MixedFormulaPlanner.BoxLookup() {
+            @Override public Geom.Box boxOf(int strokeIndex) {
+                if (strokeIndex < 0 || strokeIndex >= points.size()) return null;
+                List<Geom.Point> pts = points.get(strokeIndex);
+                if (Geom.shapeOf(pts) == null) return null;
+                try {
+                    return Geom.bbox(pts);
+                } catch (IllegalArgumentException e) {
+                    return null;
+                }
+            }
+        };
     }
 
     private static final class BuiltCjk<T> {

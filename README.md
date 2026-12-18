@@ -23,6 +23,7 @@
 - v107 起精确基线：在同一个 `SpenWPage` 上定点 hook 公开 `appendObject`/`appendObjectList`，用追加前公开对象数作为 baseline（新页首笔 0、旧笔记首次补笔=已有对象数），模块自身写回时 `modifying` 重入忽略；`getObjectList` 快照/alias/undo 逻辑保留，`authoritative` 基线不再被"空→多笔"保护覆盖。
 - v107 公式门槛顺序：`formula=true` 且 HWR 文本不含 CJK 时直接调用 HME（HWR 把 `1+1=2` 识别成 `I` 不再阻断），HME 的 LaTeX 仍必须通过门槛与模型/布局/渲染校验，失败保留原笔迹。
 - v107 映射覆盖保护：纯 CJK 整行替换必须证明映射完整覆盖全部候选笔画；覆盖不完整时 `mixed=false` 整行保留，`mixed=true` 只替换映射可靠的 CJK run，未映射/拉丁笔画不删。
+- v115：公式门禁、长页分组、公式落位与混排公式分段修复（默认仍 opt-in）。`FormulaGate` 结构化检查 LaTeX（支持下标/上标/花括号/`\left`/`\right`/`\mid`/`\in`/`\leq` 等，`MAX_STROKES` 提到 64，136 笔大段仍拒绝，`MAX_LENGTH` 收紧到 512）；`Geom.splitSpatialGroups` 改用局部中位行几何 + 书写顺序，12 条含高分式的真实尺度行不再黏成 1 组；新增 `FormulaPlacement` 按渲染 bitmap 原宽高比落位（等比缩放到上限、垂直居中、保持左起点），`SamsungBridge.createFormulaImage` 不再拉伸；`mixedEnabled && formulaEnabled` 时 `MixedFormulaPlanner` 按 HWR 映射拆出 CJK 段与公式段（单段上限 64 笔，空白相邻段几何合并重试），未映射/标点/其他文字不删，全部对象构建后单事务替换，任何歧义/超限/HME/门禁/布局失败整行保留。详见 `docs/FEATURES_V115.md`。
 - v106 起可选：安全混排（默认关闭，只替换映射可靠且字形齐全的连续 CJK 段，英文/数字/标点保持原笔迹，整行一次事务）、可选公式（默认关闭，仅非中文行、HME 模型存在且 LaTeX 通过门槛时用公开 `SpenObjectImage` 呈现，失败保留原笔迹）、三种可切换笔形（`standard` 默认与 v105 一致，另有旧版 `bold`/`pressure`）。详见 `docs/FEATURES_V106.md`。
 - 字形来自模块内只读 `assets/glyphs.txt`；输出固定 `InkPen2`，颜色使用当前行原笔画颜色，按映射后的字格统一基线与字高渲染；沿用旧版中线平滑、加密采样、压力包络与时间戳逻辑。
 - 写回使用 `SpenWPage` 公开 `appendObject` / `removeObject`；先完整构造并追加全部新笔画，再删除原笔画；任何一步失败都回滚（删除已追加对象、恢复已删除原对象），不调用隐藏 native 方法。
@@ -40,7 +41,7 @@ bash test.sh    # 纯 Java 核心测试 + 控制面静态检查
 bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，不安装
 ```
 
-`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 112，versionName `6.0-safety-r13`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
+`build.sh` 产物：`build/fangsong-p0.apk`（package `com.ruisui.fangsong`，versionCode 115，versionName `6.0-safety-r16`）。测试与构建都不触碰 `/dev`、`/proc`、`/sys`、挂载、binder、系统字体/框架/启动脚本，也不安装/卸载 APK 或重启设备。
 
 ## 控制（不用 adb）
 
@@ -52,7 +53,7 @@ bash build.sh   # 生成 build/fangsong-p0.apk；只读使用本机工具链，�
 
 - 无 `WPage_GetObjectList` hook 与隐藏 native `WPage_AppendObject`/`WPage_RemoveObject` 兜底。
 - 无候选回退（如 `I`→`工`）、无笔画数重打分、无候选替换；候选零不确定时直接保留。
-- 混排为可选（默认关闭）；映射不可靠时仍整行保留。真机目前只取得"安全保留"负例（两笔中文+三笔 A 被 HWR 识别为 MA/H A/-A 并原样保留），尚未取得混排正例，不能宣称混排或识别准确率已验收。
+- 混排为可选（默认关闭）；映射不可靠时仍整行保留。真机目前只取得"安全保留"负例（两笔中文+三笔 A 被 HWR 识别为 MA/H A/-A 并原样保留），尚未取得混排正例，不能宣称混排或识别准确率已验收。v115 的混排公式自动分段仅通过主机 JVM 单元测试，**不是 12/12 保证**，也未真机验证。
 - 无公式编辑 UI（v106 仅提供可选、默认关闭的公开 Image 呈现；`SpenObjectFormula`/`SpenObjectMath` 仍未使用）。
 - 无 `autoFormula` / `preferHanzi` 开关，只保留 `auto`。
 - 无映射缺失时的整行等分兜底布局。

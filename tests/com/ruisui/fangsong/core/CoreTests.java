@@ -41,6 +41,11 @@ public final class CoreTests {
         testEraserAndRemovedEvents();
         testUniformLayoutAndTypography();
         testPenWidthMatching();
+        testFormulaGateV115();
+        testSpatialGroupsLongPageV115();
+        testFormulaPlacementV115();
+        testMixedFormulaPlannerV115();
+        testConverterMixedFormulaV115();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -2365,5 +2370,452 @@ public final class CoreTests {
                 "e2e typography+pen: batch 2 unified to batch 1 em");
         check(Math.abs(renderedCells.get(2).centerY() - renderedCells.get(0).centerY()) < 0.01f,
                 "e2e typography+pen: batch 2 aligned to batch 1 centerY");
+    }
+
+    // ---------- v115: formula gate, long-page grouping, placement, mixed formula ----------
+
+    private static void testFormulaGateV115() {
+        String f01 = "\\lim_{\\varDelta x\\rightarrow 0}\\frac{f\\left(x_{0}+\\varDelta x,y_{0}\\right)-f\\left(x_{0},y_{0}\\right)}{\\varDelta x}";
+        String f03 = "z_{x}\\mid \\left(x_{0},y_{0}\\right)";
+        String f05 = "f_{x}\\left(x_{0},y_{0}\\right)";
+        String f12 = "\\left|f\\left(P\\right)\\right|\\leq K,P\\in D;";
+        check(FormulaGate.isPlausible(f01, 40), "v115 gate: F01 (40 strokes) plausible");
+        check(FormulaGate.isPlausible(f01, 46), "v115 gate: F01/F07/F13 46-stroke range plausible");
+        check(FormulaGate.isPlausible(f03, 12), "v115 gate: F03 (12 strokes) plausible");
+        check(FormulaGate.isPlausible(f05, 12), "v115 gate: F05 (12 strokes) plausible");
+        check(FormulaGate.isPlausible(f12, 21), "v115 gate: F12 (21 strokes) plausible");
+        check(FormulaGate.MAX_STROKES > 46 && FormulaGate.MAX_STROKES < 136,
+                "v115 gate: stroke cap above real formulas and below 136-stroke block");
+        check(!FormulaGate.isPlausible(f01, 136), "v115 gate: 136-stroke block rejected");
+        check(!FormulaGate.isPlausible(f01, FormulaGate.MAX_STROKES + 1),
+                "v115 gate: over stroke cap rejected");
+        check(FormulaGate.isPlausible("\\sqrt{x}", 4), "v115 gate: sqrt plausible");
+        check(FormulaGate.isPlausible("\\int_{0}^{1} x dx", 5), "v115 gate: integral plausible");
+        check(FormulaGate.isPlausible("\\sum_{i=1}^{n} i", 5), "v115 gate: sum plausible");
+        check(FormulaGate.isPlausible("|x|\\leq 1", 5), "v115 gate: abs/relation plausible");
+        check(FormulaGate.isPlausible("\\frac{a}{b}", 4), "v115 gate: frac plausible");
+
+        check(!FormulaGate.isPlausible("ab", 3), "v115 gate: plain word rejected");
+        check(!FormulaGate.isPlausible("abc def", 3), "v115 gate: plain words rejected");
+        check(!FormulaGate.isPlausible("中文", 3), "v115 gate: CJK rejected");
+        check(!FormulaGate.isPlausible("", 3), "v115 gate: empty rejected");
+        check(!FormulaGate.isPlausible("x+1\uFFFD", 3), "v115 gate: replacement char rejected");
+        check(!FormulaGate.isPlausible("x+1\uE000", 3), "v115 gate: private-use char rejected");
+        check(!FormulaGate.isPlausible("x+1\u4E2D", 3), "v115 gate: mixed CJK rejected");
+        check(!FormulaGate.isPlausible("\\frac{1}{2", 5), "v115 gate: unbalanced braces rejected");
+        check(!FormulaGate.isPlausible("\\frac{1}", 5), "v115 gate: missing frac arg rejected");
+        check(!FormulaGate.isPlausible("\\left(x+1", 5), "v115 gate: unbalanced left/right rejected");
+        check(!FormulaGate.isPlausible("x+1\\", 3), "v115 gate: dangling backslash rejected");
+        check(!FormulaGate.isPlausible("\\unknowncmd{x}", 3), "v115 gate: unknown command rejected");
+        check(!FormulaGate.isPlausible("x+", 3), "v115 gate: trailing operator rejected");
+        check(!FormulaGate.isPlausible("x^^2", 3), "v115 gate: doubled superscript rejected");
+        check(!FormulaGate.isPlausible("x+1", 0), "v115 gate: zero strokes rejected");
+        check(!FormulaGate.isPlausible(null, 3), "v115 gate: null rejected");
+        StringBuilder huge = new StringBuilder();
+        for (int i = 0; i < FormulaGate.MAX_LENGTH + 1; i++) huge.append('1');
+        huge.append("+1");
+        check(!FormulaGate.isPlausible(huge.toString(), 3), "v115 gate: overlong rejected");
+        check(FormulaGate.isUsableLayout(100, 40), "v115 gate: normal layout usable");
+        check(!FormulaGate.isUsableLayout(FormulaGate.MAX_BITMAP_EDGE + 1, 40),
+                "v115 gate: oversized layout rejected");
+        check(!FormulaGate.isUsableLayout(0, 40), "v115 gate: zero layout rejected");
+    }
+
+    private static void testSpatialGroupsLongPageV115() {
+        // 12 realistic rows (~77 strokes/row, 926 total) with tall fractions and
+        // descenders; the old aggregate-box splitter glued them into one group.
+        final List<Geom.Box> boxes = new ArrayList<Geom.Box>();
+        for (int line = 0; line < 12; line++) {
+            float cy = 400f + line * 260f;
+            float x = 140f;
+            // tall fraction: numerator, bar, denominator (extends ~105px above/below)
+            boxes.add(new Geom.Box(x, cy - 110f, x + 120f, cy - 55f));
+            boxes.add(new Geom.Box(x, cy - 4f, x + 140f, cy + 4f));
+            boxes.add(new Geom.Box(x + 10f, cy + 50f, x + 130f, cy + 105f));
+            float cx = x + 180f;
+            for (int c = 0; c < 6; c++) {
+                float baseX = cx + c * 190f;
+                for (int s = 0; s < 12; s++) {
+                    float sx = baseX + (s % 4) * 22f;
+                    float top = cy - 55f + (s % 3) * 20f;
+                    float bottom = top + ((s % 5 == 0) ? 150f : 55f);
+                    boxes.add(new Geom.Box(sx, top, sx + 48f, bottom));
+                }
+            }
+            boxes.add(new Geom.Box(cx + 6 * 190f + 10f, cy - 50f,
+                    cx + 6 * 190f + 90f, cy + 50f));
+            boxes.add(new Geom.Box(cx + 6 * 190f + 30f, cy + 10f,
+                    cx + 6 * 190f + 70f, cy + 120f));
+        }
+        // pad the last row to mirror the 926-stroke real page
+        float lastCy = 400f + 11 * 260f;
+        boxes.add(new Geom.Box(1600f, lastCy - 40f, 1660f, lastCy + 40f));
+        boxes.add(new Geom.Box(1680f, lastCy - 40f, 1740f, lastCy + 40f));
+        checkEq(boxes.size(), 926, "v115 grouping: synthetic page has 926 strokes");
+        List<List<Geom.Box>> groups = Geom.splitSpatialGroups(boxes,
+                new Geom.BoxOf<Geom.Box>() {
+                    public Geom.Box boxOf(Geom.Box b) { return b; }
+                });
+        checkEq(groups.size(), 12, "v115 grouping: 12 tall-formula rows split into 12 groups");
+        if (groups.size() == 12) {
+            boolean allRowSizes = true;
+            for (int i = 0; i < 11; i++) if (groups.get(i).size() != 77) allRowSizes = false;
+            if (groups.get(11).size() != 79) allRowSizes = false;
+            check(allRowSizes, "v115 grouping: every row keeps all its strokes");
+            // fraction numerator, bar and denominator stay together in row 0
+            Geom.Box firstGroupUnion = groups.get(0).get(0).copy();
+            for (Geom.Box b : groups.get(0)) firstGroupUnion.include(b);
+            check(firstGroupUnion.top <= 400f - 110f + 0.01f
+                    && firstGroupUnion.bottom >= 400f + 105f - 0.01f,
+                    "v115 grouping: tall fraction stays inside its row group");
+        }
+
+        // Anti-split: stacked components of one character and a descender stay.
+        List<Geom.Box> stacked = Arrays.asList(
+                new Geom.Box(100, 100, 150, 115),   // dot
+                new Geom.Box(85, 135, 165, 150),    // horizontal below
+                new Geom.Box(115, 150, 135, 230),   // vertical/hook below
+                new Geom.Box(110, 230, 140, 250));  // hook end
+        List<List<Geom.Box>> kept = Geom.splitSpatialGroups(stacked,
+                new Geom.BoxOf<Geom.Box>() {
+                    public Geom.Box boxOf(Geom.Box b) { return b; }
+                });
+        checkEq(kept.size(), 1, "v115 grouping: stacked single-char components stay together");
+
+        // A tall fraction row followed by a normal row still splits.
+        List<Geom.Box> fractionThenRow = Arrays.asList(
+                new Geom.Box(100, 200, 220, 250),   // numerator
+                new Geom.Box(100, 260, 240, 270),   // fraction bar
+                new Geom.Box(110, 280, 230, 330),   // denominator
+                new Geom.Box(100, 450, 200, 540),   // next row char
+                new Geom.Box(220, 450, 320, 540));
+        List<List<Geom.Box>> split = Geom.splitSpatialGroups(fractionThenRow,
+                new Geom.BoxOf<Geom.Box>() {
+                    public Geom.Box boxOf(Geom.Box b) { return b; }
+                });
+        checkEq(split.size(), 2, "v115 grouping: tall fraction row does not absorb next row");
+    }
+
+    private static void testFormulaPlacementV115() {
+        Geom.Box ink = new Geom.Box(100, 200, 700, 300); // 600x100, cy=250
+        Geom.Box wide = FormulaPlacement.fit(800, 200, ink, 1000f, 1000f);
+        check(wide != null, "v115 placement: wide bitmap placed");
+        if (wide != null) {
+            check(Math.abs(wide.width() / wide.height() - 4f) < 0.001f,
+                    "v115 placement: aspect preserved (4:1)");
+            check(Math.abs(wide.centerY() - ink.centerY()) < 0.001f,
+                    "v115 placement: vertically centered on ink box");
+            check(Math.abs(wide.left - ink.left) < 0.001f,
+                    "v115 placement: keeps original left start");
+            check(Math.abs(wide.height() - ink.height()) < 0.01f,
+                    "v115 placement: keeps original ink height");
+        }
+        Geom.Box capped = FormulaPlacement.fit(800, 200, ink, 200f, 1000f);
+        check(capped != null && Math.abs(capped.width() / capped.height() - 4f) < 0.001f,
+                "v115 placement: width cap keeps aspect ratio");
+        if (capped != null) {
+            check(Math.abs(capped.width() - 200f) < 0.01f && capped.height() <= 100f + 0.01f,
+                    "v115 placement: width cap shrinks uniformly and stays bounded");
+            check(Math.abs(capped.centerY() - ink.centerY()) < 0.001f,
+                    "v115 placement: capped formula stays centered");
+        }
+        Geom.Box tall = FormulaPlacement.fit(100, 300, ink, 1000f, 1000f);
+        check(tall != null && Math.abs(tall.width() / tall.height() - (1f / 3f)) < 0.001f,
+                "v115 placement: tall bitmap aspect preserved");
+        Geom.Box hCapped = FormulaPlacement.fit(100, 300, ink, 1000f, 30f);
+        check(hCapped != null && Math.abs(hCapped.width() / hCapped.height() - (1f / 3f)) < 0.001f
+                && hCapped.height() <= 30.01f,
+                "v115 placement: height cap keeps aspect and stays bounded");
+        Geom.Box offCenter = new Geom.Box(-50, 10, 30, 90);
+        Geom.Box t2 = FormulaPlacement.fit(600, 300, offCenter, 1000f, 1000f);
+        check(t2 != null && Math.abs(t2.centerY() - offCenter.centerY()) < 0.001f
+                && Math.abs(t2.left - offCenter.left) < 0.001f,
+                "v115 placement: different ink box aligns to its centerY and left");
+        Geom.Box tiny = FormulaPlacement.fit(4096, 100, ink, 50f, 1000f);
+        check(tiny != null && tiny.width() <= 50.01f && tiny.width() > 0f
+                && Math.abs(tiny.width() / tiny.height() - 40.96f) < 0.01f,
+                "v115 placement: extreme aspect still bounded and proportional");
+        check(FormulaPlacement.fit(0, 100, ink, 1000f, 1000f) == null,
+                "v115 placement: zero bitmap width rejected");
+        check(FormulaPlacement.fit(100, 100, null, 1000f, 1000f) == null,
+                "v115 placement: null ink box rejected");
+        check(FormulaPlacement.fit(100, 100, new Geom.Box(0, 0, 0, 0), 1000f, 1000f) == null,
+                "v115 placement: zero ink box rejected");
+        check(FormulaPlacement.fit(100, 100, new Geom.Box(Float.NaN, 0, 10, 10), 1000f, 1000f) == null,
+                "v115 placement: non-finite ink box rejected");
+        float maxW = FormulaPlacement.maxWidthFor(ink);
+        check(maxW >= ink.width() && maxW <= FormulaPlacement.MAX_WIDTH,
+                "v115 placement: default max width bounded and not below ink width");
+        check(FormulaPlacement.maxWidthFor(null) == FormulaPlacement.MAX_WIDTH,
+                "v115 placement: null ink max width falls back to edge limit");
+    }
+
+    private static void testMixedFormulaPlannerV115() {
+        final List<Geom.Box> boxes = new ArrayList<Geom.Box>();
+        boxes.add(new Geom.Box(100, 100, 200, 200));
+        boxes.add(new Geom.Box(150, 100, 150, 200));
+        boxes.add(new Geom.Box(260, 100, 340, 200));
+        boxes.add(new Geom.Box(360, 100, 360, 200));
+        boxes.add(new Geom.Box(380, 150, 460, 150));
+        MixedFormulaPlanner.BoxLookup boxLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) { return i >= 0 && i < boxes.size() ? boxes.get(i) : null; }
+        };
+        MixedFormulaPlanner.GlyphLookup glyphs = new MixedFormulaPlanner.GlyphLookup() {
+            public boolean hasGlyph(char ch) { return true; }
+        };
+        List<MixedFormulaPlanner.Segment> segs = MixedFormulaPlanner.plan(
+                "中x=1", new int[]{0, 2, 3, 4}, new int[]{1, 2, 3, 4}, 5, glyphs, boxLookup);
+        check(segs != null && segs.size() == 2, "v115 mixed planner: CJK + formula segments");
+        if (segs != null && segs.size() == 2) {
+            check(segs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                    && segs.get(0).strokeStart == 0 && segs.get(0).strokeEnd == 1,
+                    "v115 mixed planner: CJK segment range");
+            check(segs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                    && segs.get(1).strokeStart == 2 && segs.get(1).strokeEnd == 4
+                    && segs.get(1).strokeCount() == 3,
+                    "v115 mixed planner: formula segment range");
+        }
+        // whitespace-separated formula parts merge when strokes are adjacent
+        List<MixedFormulaPlanner.Segment> merged = MixedFormulaPlanner.plan(
+                "中x = 1", new int[]{0, 2, -1, 3, -1, 4}, new int[]{1, 2, -1, 3, -1, 4},
+                5, glyphs, boxLookup);
+        check(merged != null && merged.size() == 2
+                && merged.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                && merged.get(1).strokeStart == 2 && merged.get(1).strokeEnd == 4,
+                "v115 mixed planner: whitespace-separated formula parts merged");
+        // non-contiguous formula map is ambiguous
+        check(MixedFormulaPlanner.plan("中ab", new int[]{0, 2, 4}, new int[]{1, 2, 4},
+                5, glyphs, boxLookup) == null,
+                "v115 mixed planner: non-contiguous formula map rejected");
+        // overlapping char map rejected
+        check(MixedFormulaPlanner.plan("中ab", new int[]{0, 1, 2}, new int[]{1, 2, 3},
+                4, glyphs, boxLookup) == null,
+                "v115 mixed planner: overlapping map rejected");
+        // missing glyph rejects CJK
+        MixedFormulaPlanner.GlyphLookup noGlyph = new MixedFormulaPlanner.GlyphLookup() {
+            public boolean hasGlyph(char ch) { return ch != '中'; }
+        };
+        check(MixedFormulaPlanner.plan("中x=1", new int[]{0, 2, 3, 4}, new int[]{1, 2, 3, 4},
+                5, noGlyph, boxLookup) == null,
+                "v115 mixed planner: missing CJK glyph rejected");
+        // other visible text (e.g. fullwidth punctuation) is a barrier, not converted
+        List<MixedFormulaPlanner.Segment> barrier = MixedFormulaPlanner.plan(
+                "中，x", new int[]{0, 2, 4}, new int[]{1, 3, 4}, 5, glyphs, boxLookup);
+        check(barrier != null && barrier.size() == 2
+                && barrier.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                && barrier.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                && barrier.get(1).strokeStart == 4 && barrier.get(1).strokeEnd == 4,
+                "v115 mixed planner: punctuation barrier keeps its strokes out of segments");
+        // stroke cap rejects a segment above the limit
+        int over = MixedFormulaPlanner.MAX_FORMULA_STROKES + 1;
+        int[] s = new int[2 + over];
+        int[] e = new int[2 + over];
+        s[0] = 0; e[0] = 1;
+        for (int k = 0; k < over; k++) { s[2 + k] = 2 + k; e[2 + k] = 2 + k; }
+        StringBuilder sb = new StringBuilder("中");
+        for (int k = 0; k < over; k++) sb.append('a');
+        check(MixedFormulaPlanner.plan(sb.toString(), s, e, 2 + over, glyphs, null) == null,
+                "v115 mixed planner: over-limit formula segment rejected");
+    }
+
+    private static void testConverterMixedFormulaV115() {
+        // Chinese + formula mixed line; one extra unmapped stroke must be kept.
+        List<Stroke> orig = Arrays.asList(
+                line("c1", 100, 100, 200, 100, 0xFF112233),
+                line("c2", 150, 100, 150, 200, 0xFF112233),
+                line("f1", 260, 100, 340, 200, 0xFF112233),
+                line("f2", 360, 100, 360, 200, 0xFF112233),
+                line("f3", 380, 150, 460, 150, 0xFF112233),
+                line("u1", 600, 120, 660, 180, 0xFF112233));
+        Fixture ok = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        ok.recText = "中x=1";
+        ok.mixedEnabled = true;
+        ok.formulaEnabled = true;
+        ok.latex = "x=1";
+        Converter.Outcome okOut = ok.run();
+        check(okOut.converted, "v115 mixed formula: conversion succeeded");
+        checkEq(okOut.text, "中/x=1", "v115 mixed formula: outcome text has both parts");
+        checkEq(okOut.removed, 5, "v115 mixed formula: removes only proven CJK+formula strokes");
+        checkEq(okOut.added, 3, "v115 mixed formula: 2 glyph + 1 formula object added");
+        checkEq(ok.page.objects.size(), 4, "v115 mixed formula: unmapped stroke + additions remain");
+        boolean unmappedKept = false;
+        for (Stroke kept : ok.page.objects) if ("u1".equals(kept.id)) unmappedKept = true;
+        check(unmappedKept, "v115 mixed formula: unmapped stroke preserved");
+        check(!ok.page.ops.contains("remove:u1"), "v115 mixed formula: unmapped stroke never removed");
+        boolean hmeCalled = false;
+        for (String c : ok.calls) if ("latex:3".equals(c)) hmeCalled = true;
+        check(hmeCalled, "v115 mixed formula: HME called on formula segment strokes");
+        // all appends precede removals in one transaction
+        int lastAppend = -1, firstRemove = Integer.MAX_VALUE;
+        for (int i = 0; i < ok.page.ops.size(); i++) {
+            if (ok.page.ops.get(i).startsWith("append:")) lastAppend = i;
+            if (ok.page.ops.get(i).startsWith("remove:") && i < firstRemove) firstRemove = i;
+        }
+        check(lastAppend >= 0 && lastAppend < firstRemove,
+                "v115 mixed formula: single append-first transaction");
+
+        // Whitespace-separated formula chars merge into one HME call.
+        Fixture ws = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        ws.recText = "中x = 1";
+        ws.recStart = new int[]{0, 2, -1, 3, -1, 4};
+        ws.recEnd = new int[]{1, 2, -1, 3, -1, 4};
+        ws.mixedEnabled = true;
+        ws.formulaEnabled = true;
+        ws.latex = "x=1";
+        Converter.Outcome wsOut = ws.run();
+        check(wsOut.converted, "v115 mixed formula: whitespace-separated formula converted");
+        int latexCalls = 0;
+        for (String c : ws.calls) if (c.startsWith("latex:")) latexCalls++;
+        checkEq(latexCalls, 1, "v115 mixed formula: merged formula calls HME once");
+
+        // Ambiguous segmentation keeps all ink and never calls HME.
+        List<Stroke> ambigStrokes = Arrays.asList(
+                line("a1", 100, 100, 200, 100, 0xFF112233),
+                line("a2", 150, 100, 150, 200, 0xFF112233),
+                line("a3", 260, 100, 340, 200, 0xFF112233),
+                line("a4", 360, 100, 420, 200, 0xFF112233),
+                line("a5", 440, 100, 520, 200, 0xFF112233));
+        Fixture ambig = new Fixture(ambigStrokes, 0, 1, 2, 2, 4, 4);
+        ambig.recText = "中ab";
+        ambig.mixedEnabled = true;
+        ambig.formulaEnabled = true;
+        ambig.latex = "x=1";
+        Converter.Outcome ambigOut = ambig.run();
+        check(!ambigOut.converted && !ambigOut.failed, "v115 mixed formula: ambiguous segmentation skipped");
+        check(ambig.page.sameElements(ambigStrokes) && ambig.page.ops.isEmpty(),
+                "v115 mixed formula: ambiguous segmentation keeps all ink");
+        boolean ambigHme = false;
+        for (String c : ambig.calls) if (c.startsWith("latex:")) ambigHme = true;
+        check(!ambigHme, "v115 mixed formula: ambiguous segmentation never calls HME");
+
+        // Over-limit formula segment (65 strokes) is rejected before HME.
+        int over = MixedFormulaPlanner.MAX_FORMULA_STROKES + 1;
+        List<Stroke> big = new ArrayList<Stroke>();
+        big.add(line("h1", 100, 100, 200, 100, 0xFF112233));
+        big.add(line("h2", 150, 100, 150, 200, 0xFF112233));
+        for (int k = 0; k < over; k++) {
+            big.add(line("b" + k, 260 + k * 10, 100, 260 + k * 10, 200, 0xFF112233));
+        }
+        int[] bigStart = new int[2 + over];
+        int[] bigEnd = new int[2 + over];
+        bigStart[0] = 0; bigEnd[0] = 1;
+        StringBuilder bigText = new StringBuilder("中");
+        for (int k = 0; k < over; k++) {
+            bigStart[2 + k] = 2 + k;
+            bigEnd[2 + k] = 2 + k;
+            bigText.append('a');
+        }
+        Fixture overFixture = new Fixture(big, 0, 1);
+        overFixture.recText = bigText.toString();
+        overFixture.recStart = bigStart;
+        overFixture.recEnd = bigEnd;
+        overFixture.mixedEnabled = true;
+        overFixture.formulaEnabled = true;
+        overFixture.latex = "x=1";
+        Converter.Outcome overOut = overFixture.run();
+        check(!overOut.converted && !overOut.failed, "v115 mixed formula: over-limit segment skipped");
+        check(overFixture.page.sameElements(big) && overFixture.page.ops.isEmpty(),
+                "v115 mixed formula: over-limit segment keeps all ink");
+        boolean overHme = false;
+        for (String c : overFixture.calls) if (c.startsWith("latex:")) overHme = true;
+        check(!overHme, "v115 mixed formula: over-limit segment never calls HME");
+
+        // HME exception keeps all ink (no partial CJK commit).
+        Fixture hmeThrow = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        hmeThrow.recText = "中x=1";
+        hmeThrow.mixedEnabled = true;
+        hmeThrow.formulaEnabled = true;
+        hmeThrow.formulaThrow = true;
+        Converter.Outcome throwOut = hmeThrow.run();
+        check(!throwOut.converted && !throwOut.failed,
+                "v115 mixed formula: HME exception skipped safely");
+        check(hmeThrow.page.sameElements(orig) && hmeThrow.page.ops.isEmpty(),
+                "v115 mixed formula: HME exception keeps all ink");
+        check(hmeThrow.formulaFailures.contains("recognize:IllegalStateException"),
+                "v115 mixed formula: HME exception reported with stage");
+
+        // FormulaGate rejection keeps all ink.
+        Fixture gateReject = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        gateReject.recText = "中x=1";
+        gateReject.mixedEnabled = true;
+        gateReject.formulaEnabled = true;
+        gateReject.latex = "ab";
+        Converter.Outcome gateOut = gateReject.run();
+        check(!gateOut.converted && !gateOut.failed, "v115 mixed formula: gate rejection skipped");
+        check(gateReject.page.sameElements(orig) && gateReject.page.ops.isEmpty(),
+                "v115 mixed formula: gate rejection keeps all ink");
+
+        // Formula build exception keeps all ink.
+        Fixture buildThrow = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        buildThrow.recText = "中x=1";
+        buildThrow.mixedEnabled = true;
+        buildThrow.formulaEnabled = true;
+        buildThrow.latex = "x=1";
+        buildThrow.formulaBuildThrows = true;
+        Converter.Outcome buildOut = buildThrow.run();
+        check(!buildOut.converted && !buildOut.failed, "v115 mixed formula: build exception skipped");
+        check(buildThrow.page.sameElements(orig) && buildThrow.page.ops.isEmpty(),
+                "v115 mixed formula: build exception keeps all ink");
+        check(buildThrow.formulaFailures.contains("build:IllegalStateException"),
+                "v115 mixed formula: build exception reported with stage");
+
+        // Append failure rolls back completely in the single transaction.
+        Fixture appendFail = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        appendFail.recText = "中x=1";
+        appendFail.mixedEnabled = true;
+        appendFail.formulaEnabled = true;
+        appendFail.latex = "x=1";
+        appendFail.page.failAppendCall = 1;
+        Converter.Outcome appendOut = appendFail.run();
+        check(!appendOut.converted && appendOut.failed, "v115 mixed formula: append failure reported");
+        check(!appendOut.rollbackIncomplete, "v115 mixed formula: append failure rollback complete");
+        check(appendFail.page.sameElements(orig), "v115 mixed formula: append failure keeps all ink");
+
+        // Remove failure during the mixed transaction restores all originals.
+        Fixture removeFail = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        removeFail.recText = "中x=1";
+        removeFail.mixedEnabled = true;
+        removeFail.formulaEnabled = true;
+        removeFail.latex = "x=1";
+        removeFail.page.failRemove.add(orig.get(2));
+        Converter.Outcome removeOut = removeFail.run();
+        check(!removeOut.converted && removeOut.failed, "v115 mixed formula: remove failure reported");
+        check(!removeOut.rollbackIncomplete, "v115 mixed formula: remove failure rollback complete");
+        check(removeFail.page.sameElements(orig), "v115 mixed formula: remove failure restores all ink");
+
+        // Pure CJK path still converts with mixed+formula enabled.
+        Fixture pureCjk = new Fixture(gongStrokes(), 0, 2);
+        pureCjk.recText = "工";
+        pureCjk.mixedEnabled = true;
+        pureCjk.formulaEnabled = true;
+        Converter.Outcome pureCjkOut = pureCjk.run();
+        check(pureCjkOut.converted, "v115 mixed formula: pure CJK path preserved");
+        boolean cjkLatex = false;
+        for (String c : pureCjk.calls) if (c.startsWith("latex:")) cjkLatex = true;
+        check(!cjkLatex, "v115 mixed formula: pure CJK never calls HME");
+
+        // Pure formula path still works when mixed+formula are enabled.
+        List<Stroke> formulaStrokes = Arrays.asList(
+                line("p1", 100, 100, 200, 100, 0xFF334455),
+                line("p2", 120, 100, 180, 200, 0xFF334455),
+                line("p3", 210, 150, 260, 150, 0xFF334455));
+        Fixture pureFormula = new Fixture(formulaStrokes, 0, 0, 1, 1, 2, 2);
+        pureFormula.recText = "I";
+        pureFormula.latex = "1+1=2";
+        pureFormula.mixedEnabled = true;
+        pureFormula.formulaEnabled = true;
+        Converter.Outcome pureFormulaOut = pureFormula.run();
+        check(pureFormulaOut.converted, "v115 mixed formula: pure formula path preserved");
+        checkEq(pureFormulaOut.removed, 3, "v115 mixed formula: pure formula removes all strokes");
+
+        // Mixed mode off keeps everything even when formula mode is on.
+        Fixture mixedOff = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
+        mixedOff.recText = "中x=1";
+        mixedOff.formulaEnabled = true;
+        mixedOff.latex = "x=1";
+        Converter.Outcome offOut = mixedOff.run();
+        check(!offOut.converted && !offOut.failed, "v115 mixed formula: mixed off keeps line");
+        check(mixedOff.page.sameElements(orig) && mixedOff.page.ops.isEmpty(),
+                "v115 mixed formula: mixed off keeps all ink");
     }
 }
