@@ -79,6 +79,7 @@ assert 'OP_FORMULA = "formula"' in protocol_n
 for bad in ("addstroke", "tryconvert", "inktest", "redall", "shift", "methods"):
     assert '"%s"' % bad not in protocol, "dangerous op in protocol: " + bad
 assert "isAllowedOp" in protocol and "isControlPermission" in protocol
+assert "isControlTargetPackage" in protocol, "ControlProtocol 必须提供控制广播目标包名校验方法 isControlTargetPackage"
 
 # 3. Notes-process receiver registration: API 33 overload with broadcaster
 #    permission + explicit RECEIVER_EXPORTED (fail closed when absent).
@@ -333,6 +334,36 @@ assert "sendBroadcast(" not in activity_n, "all control sends must be confirmabl
 assert activity_n.count("sendOrderedBroadcast(intent, null,") >= 3, \
     "on/off/status/undo must pass null receiverPermission (Notes must not need permission)"
 assert ACTION not in activity, "activity should use shared ControlProtocol.ACTION"
+
+# 控制广播目标包名与统一构造器门禁：防止隐式有序广播被第三方应用劫持或窃听。
+control_intent_builder = norm(method_body(activity, r"private Intent newControlIntent\(String op\)"))
+assert "new Intent(ControlProtocol.ACTION)" in control_intent_builder, \
+    "统一控制广播构造器 newControlIntent 必须使用 ControlProtocol.ACTION"
+assert ".setPackage(ControlProtocol.NOTES_PACKAGE)" in control_intent_builder, \
+    "统一控制广播构造器 newControlIntent 必须通过 setPackage(ControlProtocol.NOTES_PACKAGE) 限定三星笔记目标包名"
+assert ".putExtra(ControlProtocol.EXTRA_OP, op)" in control_intent_builder, \
+    "统一控制广播构造器 newControlIntent 必须写入 ControlProtocol.EXTRA_OP"
+bare_control_intents = re.findall(r"new\s+Intent\s*\(\s*ControlProtocol\.ACTION\b", activity)
+assert len(bare_control_intents) == 1, \
+    "ControlActivity 仅允许在 newControlIntent 内构造 1 处 ControlProtocol.ACTION，禁止散落裸构造（当前数量=%d）" % len(bare_control_intents)
+control_broadcast_methods = (
+    ("setAuto", r"private void setAuto\(boolean enabled\)"),
+    ("queryStatus", r"private void queryStatus\(\)"),
+    ("setInkStyle", r"private void setInkStyle\(final String key\)"),
+    ("setHandStyle", r"private void setHandStyle\(final String key\)"),
+    ("setFeature", r"private void setFeature\(String op, final boolean enable\)"),
+    ("setSelectionMode", r"private void setSelectionMode\(final String key\)"),
+    ("undoLast", r"private void undoLast\(\)"),
+)
+for method_name, method_sig in control_broadcast_methods:
+    body_raw = method_body(activity, method_sig)
+    body_n = norm(body_raw)
+    assert "newControlIntent(" in body_n, \
+        "控制广播方法 %s 必须通过统一构造器 newControlIntent 生成 Intent" % method_name
+    assert not re.search(r"new\s+Intent\s*\(\s*ControlProtocol\.ACTION\b", body_raw), \
+        "控制广播方法 %s 禁止直接调用裸 new Intent(ControlProtocol.ACTION)" % method_name
+    assert "sendOrderedBroadcast(intent, null," in body_n, \
+        "控制广播方法 %s 必须保留 sendOrderedBroadcast(intent, null, ...) 以兼容三星笔记签名" % method_name
 
 setauto = method_body(activity, r"private void setAuto\(boolean enabled\)")
 setauto_n = norm(setauto)
@@ -816,16 +847,25 @@ assert "mainDescription(" in conversion_src and "detailDescription(" in conversi
 assert "panelRowTexts(" in conversion_src and "panelRowText(" in conversion_src, \
     "v118 r20: panel rows must expose explicit on/off and bullet state"
 assert "ToolbarLayoutSpec." in module_n, "v118 r20: module must use layout spec constants"
-for token in ("TOOLBAR_WIDTH_PX = 68", "ENTRY_HEIGHT_PX = 64", "MAIN_HEIGHT_PX = 64",
-              "DETAIL_HEIGHT_PX = 0", "TOTAL_MIN_HEIGHT_PX = 64",
-              "TOTAL_MAX_HEIGHT_PX = 68", "DETAIL_MIN_TEXT_SP = 11f",
-              "PANEL_ROW_MIN_DP = 48f"):
-    assert token in layout_spec_src, "v132: ToolbarLayoutSpec missing " + token
+for token in ("TOOLBAR_WIDTH_DP = 34f", "ENTRY_HEIGHT_DP = 32f", "MAIN_HEIGHT_DP = 32f",
+              "DETAIL_HEIGHT_DP = 0f", "TOTAL_MIN_HEIGHT_DP = 32f",
+              "TOTAL_MAX_HEIGHT_DP = 34f", "DETAIL_MIN_TEXT_SP = 11f",
+              "PANEL_ROW_MIN_DP = 48f", "dpToPx(", "resolveEntrySizePx("):
+    assert token in layout_spec_src, "toolbar dp spec: ToolbarLayoutSpec missing " + token
 assert "public static int[] position(" in panel_layout_src
 assert "fullyVisible(" in panel_layout_src
-assert "ToolbarLayoutSpec.MAIN_HEIGHT_PX" in module and \
-       "ToolbarLayoutSpec.ENTRY_HEIGHT_PX" in module, \
-    "v132: entry/main heights must come from the size contract"
+assert "ToolbarLayoutSpec.resolveEntrySizePx(" in module, \
+    "toolbar dp spec: attachToolbarEntryToOrder must resolve native/sibling/dp size"
+assert re.search(
+    r"composite\.addView\(mainArea,\s*new LinearLayout\.LayoutParams\(\s*"
+    r"ViewGroup\.LayoutParams\.MATCH_PARENT,\s*ViewGroup\.LayoutParams\.MATCH_PARENT\)\)",
+    module_n,
+) is not None, \
+    "toolbar dp spec: mainArea must use MATCH_PARENT height"
+assert "setMinHeight(120)" not in activity, \
+    "toolbar dp spec: ControlActivity must not hardcode raw 120px minHeight"
+assert "ToolbarLayoutSpec.dpToPx(" in activity, \
+    "toolbar dp spec: ControlActivity must scale layout dimensions with ToolbarLayoutSpec.dpToPx"
 assert "scheduleToolbarReattachLocked" not in module, \
     "v132: master click must never schedule delayed remove+readd on ConstraintLayout"
 assert "ToolbarChain.contains(" in module_n, \
@@ -1252,5 +1292,5 @@ on_draw_body = module[on_draw_idx:on_draw_end]
 assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body, \
     "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, toolbar_theme_sync_retry (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, toolbar_theme_sync_retry (source/static only)")
 PY
