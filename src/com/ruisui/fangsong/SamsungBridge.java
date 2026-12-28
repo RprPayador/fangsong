@@ -5,6 +5,7 @@ import com.ruisui.fangsong.core.Geom;
 import com.ruisui.fangsong.core.GlyphRenderer;
 import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.StrokeSpec;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,14 +16,49 @@ final class SamsungBridge {
     private static Class<?> baseClass;
     private static Method objectIdMethod;
     private static Method objectHandleMethod;
+    private static Method strokeGetPointsMethod;
+    private static Method strokeGetColorMethod;
+    private static Method strokeGetPenSizeMethod;
+    private static Method strokeGetPenNameMethod;
+    private static Method strokeGetPressuresMethod;
+    private static Method strokeGetTimeStampsMethod;
+    private static Method strokeSetColorMethod;
+    private static Method strokeSetPenSizeMethod;
+    private static Method strokeSetCurveEnabledMethod;
+    private static Constructor<?> strokeConstructor;
 
     private SamsungBridge() {}
 
     static void init(ClassLoader cl) throws Exception {
         strokeClass = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectStroke", false, cl);
         baseClass = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectBase", false, cl);
+        objectIdMethod = null;
+        objectHandleMethod = null;
+        strokeGetPointsMethod = null;
+        strokeGetColorMethod = null;
+        strokeGetPenSizeMethod = null;
+        strokeGetPenNameMethod = null;
+        strokeGetPressuresMethod = null;
+        strokeGetTimeStampsMethod = null;
+        strokeSetColorMethod = null;
+        strokeSetPenSizeMethod = null;
+        strokeSetCurveEnabledMethod = null;
+        strokeConstructor = null;
         try { objectIdMethod = baseClass.getMethod("getId"); } catch (Throwable ignored) {}
         try { objectHandleMethod = baseClass.getMethod("getRuntimeHandle"); } catch (Throwable ignored) {}
+        try { strokeGetPointsMethod = strokeClass.getMethod("getPoints"); } catch (Throwable ignored) {}
+        try { strokeGetColorMethod = strokeClass.getMethod("getColor"); } catch (Throwable ignored) {}
+        try { strokeGetPenSizeMethod = strokeClass.getMethod("getPenSize"); } catch (Throwable ignored) {}
+        try { strokeGetPenNameMethod = strokeClass.getMethod("getPenName"); } catch (Throwable ignored) {}
+        try { strokeGetPressuresMethod = strokeClass.getMethod("getPressures"); } catch (Throwable ignored) {}
+        try { strokeGetTimeStampsMethod = strokeClass.getMethod("getTimeStamps"); } catch (Throwable ignored) {}
+        try { strokeSetColorMethod = strokeClass.getMethod("setColor", int.class); } catch (Throwable ignored) {}
+        try { strokeSetPenSizeMethod = strokeClass.getMethod("setPenSize", float.class); } catch (Throwable ignored) {}
+        try { strokeSetCurveEnabledMethod = strokeClass.getMethod("setCurveEnabled", boolean.class); } catch (Throwable ignored) {}
+        try {
+            strokeConstructor = strokeClass.getConstructor(
+                    String.class, PointF[].class, float[].class, int[].class);
+        } catch (Throwable ignored) {}
     }
 
     /** Stable public object keys (UUID and native runtime handle), no geometry. */
@@ -61,9 +97,9 @@ final class SamsungBridge {
     }
 
     static List<Geom.Point> points(Object stroke) {
-        if (!isStroke(stroke)) return null;
+        if (!isStroke(stroke) || strokeGetPointsMethod == null) return null;
         try {
-            PointF[] pts = (PointF[]) strokeClass.getMethod("getPoints").invoke(stroke);
+            PointF[] pts = (PointF[]) strokeGetPointsMethod.invoke(stroke);
             if (pts == null) return null;
             ArrayList<Geom.Point> out = new ArrayList<Geom.Point>(pts.length);
             for (PointF p : pts) {
@@ -77,13 +113,16 @@ final class SamsungBridge {
     }
 
     static int color(Object stroke) throws Exception {
-        return (Integer) strokeClass.getMethod("getColor").invoke(stroke);
+        if (strokeClass == null) throw new IllegalStateException("bridge not initialized");
+        Method m = strokeGetColorMethod != null
+                ? strokeGetColorMethod : strokeClass.getMethod("getColor");
+        return (Integer) m.invoke(stroke);
     }
 
     static float penSize(Object stroke) {
-        if (!isStroke(stroke)) return -1f;
+        if (!isStroke(stroke) || strokeGetPenSizeMethod == null) return -1f;
         try {
-            Object v = strokeClass.getMethod("getPenSize").invoke(stroke);
+            Object v = strokeGetPenSizeMethod.invoke(stroke);
             return v instanceof Float ? (Float) v : -1f;
         } catch (Throwable t) {
             return -1f;
@@ -91,9 +130,9 @@ final class SamsungBridge {
     }
 
     static String penName(Object stroke) {
-        if (!isStroke(stroke)) return null;
+        if (!isStroke(stroke) || strokeGetPenNameMethod == null) return null;
         try {
-            Object v = strokeClass.getMethod("getPenName").invoke(stroke);
+            Object v = strokeGetPenNameMethod.invoke(stroke);
             return v instanceof String ? (String) v : null;
         } catch (Throwable t) {
             return null;
@@ -115,15 +154,23 @@ final class SamsungBridge {
         if (penName == null) penName = GlyphRenderer.FIXED_PEN_NAME;
         PointF[] pts = new PointF[xs.length];
         for (int i = 0; i < xs.length; i++) pts[i] = new PointF(xs[i], ys[i]);
-        Object stroke = strokeClass.getConstructor(String.class, PointF[].class, float[].class, int[].class)
-                .newInstance(penName, pts, pressures.clone(), timestamps.clone());
-        strokeClass.getMethod("setColor", int.class).invoke(stroke, color);
-        strokeClass.getMethod("setPenSize", float.class).invoke(stroke, penSize);
+        Constructor<?> ctor = strokeConstructor != null
+                ? strokeConstructor
+                : strokeClass.getConstructor(String.class, PointF[].class, float[].class, int[].class);
+        Object stroke = ctor.newInstance(penName, pts, pressures.clone(), timestamps.clone());
+        Method setColor = strokeSetColorMethod != null
+                ? strokeSetColorMethod : strokeClass.getMethod("setColor", int.class);
+        setColor.invoke(stroke, color);
+        Method setPenSize = strokeSetPenSizeMethod != null
+                ? strokeSetPenSizeMethod : strokeClass.getMethod("setPenSize", float.class);
+        setPenSize.invoke(stroke, penSize);
         // Samsung renders the point sequence as one smooth curve; without this
         // the densified polyline shows corner facets between segments.
-        try {
-            strokeClass.getMethod("setCurveEnabled", boolean.class).invoke(stroke, true);
-        } catch (Throwable ignored) {}
+        if (strokeSetCurveEnabledMethod != null) {
+            try {
+                strokeSetCurveEnabledMethod.invoke(stroke, true);
+            } catch (Throwable ignored) {}
+        }
         return stroke;
     }
 
@@ -156,11 +203,19 @@ final class SamsungBridge {
 
         static StrokeData from(Object stroke) throws Exception {
             if (!isStroke(stroke)) throw new IllegalArgumentException("not a stroke");
-            String pen = (String) strokeClass.getMethod("getPenName").invoke(stroke);
+            Method getPenName = strokeGetPenNameMethod != null
+                    ? strokeGetPenNameMethod : strokeClass.getMethod("getPenName");
+            String pen = (String) getPenName.invoke(stroke);
             if (pen == null) pen = GlyphRenderer.FIXED_PEN_NAME;
-            int color = (Integer) strokeClass.getMethod("getColor").invoke(stroke);
-            float size = (Float) strokeClass.getMethod("getPenSize").invoke(stroke);
-            PointF[] pts = (PointF[]) strokeClass.getMethod("getPoints").invoke(stroke);
+            Method getColor = strokeGetColorMethod != null
+                    ? strokeGetColorMethod : strokeClass.getMethod("getColor");
+            int color = (Integer) getColor.invoke(stroke);
+            Method getPenSize = strokeGetPenSizeMethod != null
+                    ? strokeGetPenSizeMethod : strokeClass.getMethod("getPenSize");
+            float size = (Float) getPenSize.invoke(stroke);
+            Method getPoints = strokeGetPointsMethod != null
+                    ? strokeGetPointsMethod : strokeClass.getMethod("getPoints");
+            PointF[] pts = (PointF[]) getPoints.invoke(stroke);
             if (pts == null || pts.length < 2) throw new IllegalStateException("invalid original stroke points");
             int n = pts.length;
             float[] xs = new float[n];
@@ -171,10 +226,14 @@ final class SamsungBridge {
             }
             float[] pres = null;
             int[] ts = null;
-            try { pres = (float[]) strokeClass.getMethod("getPressures").invoke(stroke); }
-            catch (Throwable ignored) {}
-            try { ts = (int[]) strokeClass.getMethod("getTimeStamps").invoke(stroke); }
-            catch (Throwable ignored) {}
+            if (strokeGetPressuresMethod != null) {
+                try { pres = (float[]) strokeGetPressuresMethod.invoke(stroke); }
+                catch (Throwable ignored) {}
+            }
+            if (strokeGetTimeStampsMethod != null) {
+                try { ts = (int[]) strokeGetTimeStampsMethod.invoke(stroke); }
+                catch (Throwable ignored) {}
+            }
             if (pres == null || pres.length != n) {
                 pres = new float[n];
                 for (int i = 0; i < n; i++) pres[i] = 1f;

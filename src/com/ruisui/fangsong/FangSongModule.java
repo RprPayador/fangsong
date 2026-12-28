@@ -120,8 +120,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static int autoBaseline = -1;
     static int lastSeenSize = -1;
     static final PageTracker pageTracker = new PageTracker();
+    static Class<?> pageClass;
     static Method pageGetIdMethod;
     static Method pageGetRuntimeHandleMethod;
+    static Method pageAppendObjectMethod;
+    static Method pageRemoveObjectMethod;
+    static Method pageGetObjectCountMethod;
+    static Method pageIsValidMethod;
+    static Method pageGetObjectListMethod;
     static boolean autoEnabled = false;
     static InkStyle inkStyle = InkStyle.STANDARD;
     static HandStyle handStyle = HandStyle.REGULAR;
@@ -482,7 +488,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
     };
     static final SelectionPages.PageObjects PAGE_OBJECTS_OF = new SelectionPages.PageObjects() {
         @Override public List<?> objectsOf(Object pageObj) throws Exception {
-            Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);
+            Method m = (pageClass != null && pageClass.isInstance(pageObj)
+                    && pageGetObjectListMethod != null)
+                    ? pageGetObjectListMethod
+                    : pageObj.getClass().getMethod("getObjectList");
+            Object v = m.invoke(pageObj);
             return v instanceof List ? (List<?>) v : null;
         }
     };
@@ -517,13 +527,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final Replacement.PageOps<Object> PAGE_OPS = new Replacement.PageOps<Object>() {
         @Override public boolean append(Object obj) throws Exception {
             if (page == null) throw new IllegalStateException("no captured page");
-            Object r = page.getClass().getMethod("appendObject", SamsungBridge.baseClass()).invoke(page, obj);
+            Method m = (pageClass != null && pageClass.isInstance(page)
+                    && pageAppendObjectMethod != null)
+                    ? pageAppendObjectMethod
+                    : page.getClass().getMethod("appendObject", SamsungBridge.baseClass());
+            Object r = m.invoke(page, obj);
             return !(r instanceof Boolean) || (Boolean) r;
         }
 
         @Override public boolean remove(Object obj) throws Exception {
             if (page == null) throw new IllegalStateException("no captured page");
-            Object r = page.getClass().getMethod("removeObject", SamsungBridge.baseClass()).invoke(page, obj);
+            Method m = (pageClass != null && pageClass.isInstance(page)
+                    && pageRemoveObjectMethod != null)
+                    ? pageRemoveObjectMethod
+                    : page.getClass().getMethod("removeObject", SamsungBridge.baseClass());
+            Object r = m.invoke(page, obj);
             return !(r instanceof Boolean) || (Boolean) r;
         }
     };
@@ -573,11 +591,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static void installHook(ClassLoader cl) throws Exception {
         Class<?> wp = XposedHelpers.findClass("com.samsung.android.sdk.pen.worddoc.SpenWPage", cl);
+        pageClass = wp;
+        pageGetIdMethod = null;
+        pageGetRuntimeHandleMethod = null;
+        pageAppendObjectMethod = null;
+        pageRemoveObjectMethod = null;
+        pageGetObjectCountMethod = null;
+        pageIsValidMethod = null;
+        pageGetObjectListMethod = null;
         try { pageGetIdMethod = wp.getMethod("getId"); } catch (Throwable ignored) {}
         try { pageGetRuntimeHandleMethod = wp.getMethod("getRuntimeHandle"); } catch (Throwable ignored) {}
+        try { pageAppendObjectMethod = wp.getMethod("appendObject", SamsungBridge.baseClass()); } catch (Throwable ignored) {}
+        try { pageRemoveObjectMethod = wp.getMethod("removeObject", SamsungBridge.baseClass()); } catch (Throwable ignored) {}
+        try { pageGetObjectCountMethod = wp.getMethod("getObjectCount", boolean.class); } catch (Throwable ignored) {}
+        try { pageIsValidMethod = wp.getMethod("isValid"); } catch (Throwable ignored) {}
         Method target = null;
         try {
             target = wp.getMethod("getObjectList");
+            pageGetObjectListMethod = target;
         } catch (Throwable ignored) {
             try {
                 target = wp.getDeclaredMethod("getObjectList");
@@ -993,7 +1024,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static int publicObjectCount(Object pageObj) {
         if (pageObj == null) return -1;
         try {
-            Object v = pageObj.getClass().getMethod("getObjectCount", boolean.class).invoke(pageObj, false);
+            Method m = (pageClass != null && pageClass.isInstance(pageObj)
+                    && pageGetObjectCountMethod != null)
+                    ? pageGetObjectCountMethod
+                    : pageObj.getClass().getMethod("getObjectCount", boolean.class);
+            Object v = m.invoke(pageObj, false);
             return v instanceof Integer ? (Integer) v : -1;
         } catch (Throwable t) {
             return -1;
@@ -1049,7 +1084,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static boolean pageIsValid(Object p) {
         if (p == null) return false;
         try {
-            Object v = p.getClass().getMethod("isValid").invoke(p);
+            Method m = (pageClass != null && pageClass.isInstance(p)
+                    && pageIsValidMethod != null)
+                    ? pageIsValidMethod
+                    : p.getClass().getMethod("isValid");
+            Object v = m.invoke(p);
             return !(v instanceof Boolean) || (Boolean) v;
         } catch (Throwable t) {
             return false;
@@ -1144,10 +1183,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
             List<?> list = (List<?>) result;
             String id = pageIdOf(p.thisObject);
             int runtimeHandle = pageRuntimeHandleOf(p.thisObject);
-            ArrayList<PageTracker.ObjectKey> objectKeys = new ArrayList<PageTracker.ObjectKey>(list.size());
-            for (Object o : list) objectKeys.add(SamsungBridge.objectKey(o));
-            PageTracker.Observation observation = new PageTracker.Observation(
-                    p.thisObject, id, runtimeHandle, objectKeys);
             String wrapperTag = "@" + Integer.toHexString(System.identityHashCode(p.thisObject));
             // A confirmed pending batch means the user is still writing on the
             // active page. Notes also polls other pages' object lists; such a
@@ -1163,6 +1198,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " pending=" + pending.size());
                 return;
             }
+            ArrayList<PageTracker.ObjectKey> objectKeys = new ArrayList<PageTracker.ObjectKey>(list.size());
+            for (Object o : list) objectKeys.add(SamsungBridge.objectKey(o));
+            PageTracker.Observation observation = new PageTracker.Observation(
+                    p.thisObject, id, runtimeHandle, objectKeys);
             PageTracker.Decision decision = pageTracker.onObservation(observation, autoEnabled);
             if (!decision.accepted) {
                 if (!decision.reason.contains("already-known")) {
@@ -1744,7 +1783,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean previous = modifying;
         modifying = true;
         try {
-            Object v = page.getClass().getMethod("getObjectList").invoke(page);
+            Method m = (pageClass != null && pageClass.isInstance(page)
+                    && pageGetObjectListMethod != null)
+                    ? pageGetObjectListMethod
+                    : page.getClass().getMethod("getObjectList");
+            Object v = m.invoke(page);
             if (v instanceof List) {
                 lastList = (List<?>) v;
             }
@@ -1801,25 +1844,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static String dominantPenName(List<Object> strokes) {
         if (strokes == null || strokes.isEmpty()) return null;
-        String dominant = null;
-        int dominantCount = 0;
+        ArrayList<String> names = new ArrayList<String>(strokes.size());
         for (Object stroke : strokes) {
             String candidate;
             try { candidate = SamsungBridge.penName(stroke); } catch (Throwable ignored) { candidate = null; }
-            if (candidate == null || candidate.length() == 0) continue;
-            int count = 0;
-            for (Object other : strokes) {
-                String otherName;
-                try { otherName = SamsungBridge.penName(other); }
-                catch (Throwable ignored) { otherName = null; }
-                if (candidate.equals(otherName)) count++;
-            }
-            if (count >= dominantCount) {
-                dominant = candidate;
-                dominantCount = count;
+            if (candidate != null && candidate.length() > 0) {
+                names.add(candidate);
             }
         }
-        return dominant;
+        return BrushProfile.dominantPenName(names);
     }
 
     private static Converter.Outcome convertLineLocked(final List<Object> line) {
