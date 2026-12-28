@@ -4,6 +4,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 rm -rf build/r23-preview-classes
 mkdir -p build/r23-preview-classes
+mkdir -p evidence/v118
 javac -encoding UTF-8 -source 8 -target 8 -d build/r23-preview-classes \
     $(find src/com/ruisui/fangsong/core -name '*.java' | sort) \
     tools/preview/R23Preview.java
