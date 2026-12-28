@@ -22,8 +22,14 @@ public final class SelectionMath {
     public static final int MAX_STROKES = 512;
     /** A stacked glyph is at most this fraction of the line height. */
     public static final float SMALL_RATIO = 0.78f;
-    /** Vertical offset from the line center that marks super/subscript. */
+    /** Vertical offset from the partner glyph center that marks super/subscript. */
     public static final float STACK_OFFSET_RATIO = 0.30f;
+    /** Maximum vertical gap between a super/subscript and its base glyph. */
+    public static final float MAX_STACK_GAP_RATIO = 0.55f;
+    /** Maximum vertical center distance between a stacked pair or super/subscript. */
+    public static final float MAX_STACK_CENTER_RATIO = 1.15f;
+    /** Maximum vertical gap between a fraction bar and its numerator/denominator. */
+    public static final float MAX_BAR_GAP_RATIO = 1.35f;
     /** Horizontal overlap needed to bind a small glyph to a big one. */
     public static final float OVERLAP_RATIO = 0.45f;
     /** A fraction bar is at least this many times wider than tall. */
@@ -145,7 +151,6 @@ public final class SelectionMath {
         int n = strokes.size();
         Geom.Box[] boxes = new Geom.Box[n];
         ArrayList<Float> sizes = new ArrayList<Float>();
-        ArrayList<Float> centers = new ArrayList<Float>();
         for (int i = 0; i < n; i++) {
             List<Geom.Point> pts = strokes.get(i);
             if (Geom.shapeOf(pts) == null) continue;
@@ -156,58 +161,95 @@ public final class SelectionMath {
                 continue;
             }
             sizes.add(Math.max(boxes[i].width(), boxes[i].height()));
-            centers.add(boxes[i].centerY());
         }
         if (sizes.isEmpty()) return new boolean[n];
         float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
-        float lineCenter = median(centers);
         boolean[] mask = new boolean[n];
         boolean any = false;
-        // 1. Super/subscript: clearly smaller stroke stacked above or below.
+        // 1. Super/subscript: clearly smaller stroke stacked locally above or
+        // below a larger partner glyph (never paired across distant text rows).
+        float maxStackGap = lineSize * MAX_STACK_GAP_RATIO;
+        float offsetScale = Math.max(lineSize, percentile(sizes, 0.70f));
+        float minStackOffset = offsetScale * STACK_OFFSET_RATIO;
+        float maxStackCenter = lineSize * MAX_STACK_CENTER_RATIO;
+        float[] localCenter = new float[n];
+        for (int i = 0; i < n; i++) {
+            if (boxes[i] == null) continue;
+            ArrayList<Float> nearY = new ArrayList<Float>();
+            float cy = boxes[i].centerY();
+            for (int k = 0; k < n; k++) {
+                if (boxes[k] == null) continue;
+                if (Math.abs(boxes[k].centerY() - cy) <= maxStackCenter) {
+                    nearY.add(boxes[k].centerY());
+                }
+            }
+            localCenter[i] = nearY.isEmpty() ? cy : median(nearY);
+        }
         for (int i = 0; i < n; i++) {
             Geom.Box small = boxes[i];
             if (small == null) continue;
             float smallSize = Math.max(small.width(), small.height());
             if (smallSize > lineSize * SMALL_RATIO) continue;
-            float dy = small.centerY() - lineCenter;
-            if (Math.abs(dy) < lineSize * STACK_OFFSET_RATIO) continue;
             boolean bound = false;
             for (int j = 0; j < n; j++) {
                 if (j == i || boxes[j] == null) continue;
-                float bigSize = Math.max(boxes[j].width(), boxes[j].height());
+                Geom.Box base = boxes[j];
+                float bigSize = Math.max(base.width(), base.height());
                 if (bigSize <= smallSize) continue;
-                if (!overlapsX(boxes[i], boxes[j], small.width())) continue;
-                // The partner must sit closer to the line center: the small
-                // stroke is the super/subscript, the big one the base glyph.
-                float dyj = boxes[j].centerY() - lineCenter;
-                if (Math.abs(dyj) < Math.abs(dy)) {
-                    mask[i] = true;
-                    mask[j] = true;
-                    bound = true;
-                }
+                if (!overlapsX(small, base, small.width())) continue;
+                // A super/subscript protrudes above or below its base glyph;
+                // interior strokes of a CJK character stay within base's Y span.
+                if (small.top >= base.top && small.bottom <= base.bottom) continue;
+                float gapY = Math.max(small.top - base.bottom, base.top - small.bottom);
+                if (gapY > maxStackGap) continue;
+                float centerDist = Math.abs(small.centerY() - base.centerY());
+                if (centerDist < minStackOffset || centerDist > maxStackCenter) continue;
+                // Partner must sit closer to the local row center than the
+                // super/subscript (rejects interior dots paired with a top/bottom bar).
+                float rowCy = localCenter[j];
+                float dySmall = Math.abs(small.centerY() - rowCy);
+                float dyBase = Math.abs(base.centerY() - rowCy);
+                if (dySmall < minStackOffset || dyBase >= dySmall) continue;
+                mask[i] = true;
+                mask[j] = true;
+                bound = true;
             }
             if (bound) any = true;
         }
-        // 2. Fraction bar: wide flat stroke with ink above and below it.
+        // 2. Fraction bar: wide flat stroke with local ink above and below it.
         for (int i = 0; i < n; i++) {
             Geom.Box bar = boxes[i];
             if (bar == null) continue;
             float h = Math.max(1f, bar.height());
             if (bar.width() < h * BAR_ASPECT) continue;
+            float maxBarGap = Math.min(lineSize * MAX_BAR_GAP_RATIO,
+                    Math.max(lineSize * 0.85f, bar.width() * 0.70f));
             boolean above = false;
             boolean below = false;
             for (int j = 0; j < n; j++) {
                 if (j == i || boxes[j] == null) continue;
-                if (!overlapsX(bar, boxes[j], bar.width() * 0.25f)) continue;
-                if (boxes[j].bottom <= bar.top) above = true;
-                if (boxes[j].top >= bar.bottom) below = true;
+                boolean onBarX = overlapsX(bar, boxes[j], bar.width() * 0.25f)
+                        || (boxes[j].width() < 2f
+                        && boxes[j].centerX() >= bar.left && boxes[j].centerX() <= bar.right);
+                if (!onBarX) continue;
+                if (boxes[j].bottom <= bar.top && (bar.top - boxes[j].bottom) <= maxBarGap) {
+                    above = true;
+                }
+                if (boxes[j].top >= bar.bottom && (boxes[j].top - bar.bottom) <= maxBarGap) {
+                    below = true;
+                }
             }
             if (above && below) {
                 mask[i] = true;
                 any = true;
                 for (int j = 0; j < n; j++) {
                     if (j == i || boxes[j] == null) continue;
-                    if (overlapsX(bar, boxes[j], bar.width() * 0.25f)) mask[j] = true;
+                    boolean onBarX = overlapsX(bar, boxes[j], bar.width() * 0.25f)
+                            || (boxes[j].width() < 2f
+                            && boxes[j].centerX() >= bar.left && boxes[j].centerX() <= bar.right);
+                    if (!onBarX) continue;
+                    float gapY = Math.max(boxes[j].top - bar.bottom, bar.top - boxes[j].bottom);
+                    if (gapY <= maxBarGap) mask[j] = true;
                 }
             }
         }
@@ -665,9 +707,9 @@ public final class SelectionMath {
         // A long expression (nested limits, several terms) is legitimately wider
         // than the compact cluster limit, so bound super/subscript or fraction
         // evidence (boundCount) is authoritative and never vetoed by width.
-        // Width only vetoes the weaker "stacked pair" hint, which ordinary CJK
-        // glyphs can produce (a wide numbered heading).
-        if (boundCount < 2 && !compact(grown, boxes, lineSize)) {
+        // Without bound evidence, weak stackedPairs only count within a single
+        // compact row (ordinary multi-row CJK glyphs must not be promoted).
+        if (boundCount < 2 && (spatialRows(strokes) > 1 || !compact(grown, boxes, lineSize))) {
             return new Structure(new boolean[n], false, bands, n, boundCount);
         }
         return new Structure(grown, true, bands, n, boundCount);
@@ -720,7 +762,10 @@ public final class SelectionMath {
                 Geom.Box b = boxes[j];
                 float gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
                 if (gapY < Math.max(1f, lineSize * 0.06f)) continue;
-                if (gapY > lineSize * 0.55f) continue;
+                if (gapY > lineSize * MAX_STACK_GAP_RATIO) continue;
+                if (Math.abs(a.centerY() - b.centerY()) > lineSize * MAX_STACK_CENTER_RATIO) {
+                    continue;
+                }
                 float overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
                 float need = Math.min(a.width(), b.width()) * 0.45f;
                 if (overlap < need) continue;
@@ -740,7 +785,8 @@ public final class SelectionMath {
             else cluster.include(boxes[i]);
         }
         if (cluster == null) return false;
-        return cluster.width() <= lineSize * MAX_CLUSTER_WIDTH_RATIO;
+        return cluster.width() <= lineSize * MAX_CLUSTER_WIDTH_RATIO
+                && cluster.height() <= lineSize * 2.2f;
     }
 
     private static Geom.Box[] boxes(List<List<Geom.Point>> strokes) {
@@ -820,12 +866,16 @@ public final class SelectionMath {
         float gapX = Math.max(b.left - a.right, a.left - b.right);
         if (gapX > lineSize * 0.75f) return false;
         float gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
-        if (gapY > lineSize * 0.55f) return false;
+        if (gapY > lineSize * MAX_STACK_GAP_RATIO) return false;
         float overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
         float overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
         float minH = Math.max(1f, Math.min(a.height(), b.height()));
         float minW = Math.max(1f, Math.min(a.width(), b.width()));
-        return overlapY >= minH * 0.25f || overlapX >= minW * 0.25f
+        if (overlapY >= minH * 0.25f) return true;
+        if (Math.abs(a.centerY() - b.centerY()) > lineSize * MAX_STACK_CENTER_RATIO) {
+            return false;
+        }
+        return overlapX >= minW * 0.25f
                 || (gapX <= lineSize * 0.35f && gapY <= lineSize * 0.25f);
     }
 
@@ -858,5 +908,15 @@ public final class SelectionMath {
         int n = sorted.size();
         return n % 2 == 1 ? sorted.get(n / 2)
                 : (sorted.get(n / 2 - 1) + sorted.get(n / 2)) / 2f;
+    }
+
+    private static float percentile(List<Float> values, float p) {
+        if (values.isEmpty()) return 0f;
+        ArrayList<Float> sorted = new ArrayList<Float>(values);
+        java.util.Collections.sort(sorted);
+        int idx = Math.round((sorted.size() - 1) * p);
+        if (idx < 0) idx = 0;
+        if (idx >= sorted.size()) idx = sorted.size() - 1;
+        return sorted.get(idx);
     }
 }

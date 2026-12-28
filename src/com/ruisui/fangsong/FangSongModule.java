@@ -3340,6 +3340,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
         // independent formulas and CJK rewrites of math ink are both forbidden.
         boolean mathContext = SelectionMath.hasMathContext(points);
         boolean strongMath = probe.strong && probe.boundCount >= 2;
+        int rows = SelectionMath.spatialRows(points);
+        boolean groupTextOverride = false;
+        if (mathContext && !strongMath) {
+            mathContext = false;
+        }
         // Text-first override: a mostly-CJK reading with a small math cluster is
         // a numbered CJK line, not an expression. HME must not rewrite it.
         if (mathContext) {
@@ -3358,7 +3363,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             // select fewer strokes), and no recognized text is logged.
             log("selection: group reading decision objects=" + points.size()
                     + " cjkChars=" + SelectionMath.cjkCharCount(reading)
-                    + " rows=" + SelectionMath.spatialRows(points)
+                    + " rows=" + rows
                     + " textDominant=" + textDominant
                     + " singleRowText=" + singleRowText
                     + " bound=" + probe.boundCount);
@@ -3367,6 +3372,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " strokes=" + points.size() + " bound=" + probe.boundCount
                         + " reason=" + (singleRowText ? "single-row-text" : "text-dominant"));
                 mathContext = false;
+                groupTextOverride = true;
             }
         }
         selectionGroupHasMath = mathContext;
@@ -3374,17 +3380,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
             Geom.Box cluster = SelectionMath.clusterBox(points, probe.protect);
             log("selection: group math-context strokes=" + points.size()
                     + " bound=" + probe.boundCount + " strong=" + probe.strong
-                    + " rows=" + SelectionMath.spatialRows(points)
+                    + " rows=" + rows
                     + " cluster=" + (cluster == null ? "none"
                             : Math.round(cluster.width()) + "x" + Math.round(cluster.height())));
         }
         if (!mathContext) {
             // Not a 2D math group: let per-line planning convert text.
             selectionGroupIsMath = false;
-            selectionGroupIsText = true;
+            selectionGroupIsText = groupTextOverride || rows <= 1;
             log("selection: group plan text strokes=" + points.size()
                     + " strong=" + probe.strong + " bound=" + probe.boundCount
-                    + " rows=" + SelectionMath.spatialRows(points));
+                    + " rows=" + rows);
             return null;
         }
         // Once a 2D math group is proven, sub-lines must never be converted as
@@ -3401,6 +3407,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
             activeSourcePenName = previousPen;
         }
         if (sel == null) {
+            selectionGroupIsMath = false;
+            selectionGroupHasMath = false;
             log("selection: group plan unavailable strokes=" + points.size());
             return null;
         }

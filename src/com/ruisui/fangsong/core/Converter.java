@@ -647,6 +647,7 @@ public final class Converter<T> {
             SelectionMath.Structure probe = SelectionMath.analyze(points);
             if (!SelectionMath.hasMathContext(points)) return null;
             boolean strongMath = probe.strong && probe.boundCount >= 2;
+            if (!strongMath) return null;
             // Handwriting text first: a reading with real CJK character mapping
             // is text evidence, so a math-shaped selection that reads as Chinese
             // is never sent to HME (a numbered heading and "8. 二次极限" both
@@ -699,6 +700,11 @@ public final class Converter<T> {
                     decisionSink.onCjkSplit(cjkOutside, cjkInside, cjkMapped);
                 } catch (Throwable ignored) {}
             }
+            if (textDominant) {
+                // Overwhelmingly CJK text with only a minor incidental cluster:
+                // hand back to per-line planning instead of keeping the whole group.
+                return null;
+            }
             if (outsideTextEvidence) {
                 // Genuine mixed 2D math plus independent text: keep the whole
                 // group. Converting only part of a two-row expression (or
@@ -713,7 +719,7 @@ public final class Converter<T> {
             // widened the result past the selection on device).
             boolean eligible = valid.size() <= SelectionMath.MAX_WHOLE_STROKES
                     && SelectionMath.spatialRows(points) <= 2;
-            if (strongMath && eligible && formulaEnabled && formula != null) {
+            if (eligible && formulaEnabled && formula != null) {
                 String[] reason = new String[1];
                 SelectionOutcome<T> whole = convertWholeSelectionFormula(
                         valid, points, true, false, t0, reason);
@@ -721,10 +727,9 @@ public final class Converter<T> {
                 if (whole != null) return whole;
             }
             return new SelectionOutcome<T>(
-                    Outcome.skip(strongMath
-                            ? (eligible ? "math group untrusted; keep whole group"
-                                    : "math group over whole-group bounds; keep whole group")
-                            : "weak math context; keep whole group", t0),
+                    Outcome.skip(eligible
+                            ? "math group untrusted; keep whole group"
+                            : "math group over whole-group bounds; keep whole group", t0),
                     new ArrayList<T>(valid), "math-keep");
         } catch (Throwable t) {
             return null;
