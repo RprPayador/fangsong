@@ -127,8 +127,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static int initRetryCount = 0;
     static Object appendBeforePage;
     static int appendBeforeCount = -1;
-    static final java.util.ArrayList<Object> registeredNotes = new java.util.ArrayList<Object>();
-    static final java.util.ArrayList<Object> closedNotes = new java.util.ArrayList<Object>();
+    static final ArrayList<WeakReference<Object>> registeredNotes =
+            new ArrayList<WeakReference<Object>>();
+    static final ArrayList<WeakReference<Object>> closedNotes =
+            new ArrayList<WeakReference<Object>>();
     static final int CLOSED_NOTE_LIMIT = 64;
     static final HistoryGuard historyGuard = new HistoryGuard();
     static final ClosedNoteLogPolicy closedNoteLog =
@@ -155,6 +157,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             new ArrayList<WeakReference<View>>();
     static final LinkedHashSet<Integer> ownedToolbarViewIds =
             new LinkedHashSet<Integer>();
+    static final int OWNED_TOOLBAR_ID_LIMIT = 32;
     static final String TOOLBAR_ICON_ASSET_LIGHT = "icons/toolbar_d_light.png";
     static final String TOOLBAR_ICON_ASSET_DARK = "icons/toolbar_d_dark.png";
     static volatile Bitmap toolbarIconLightBitmap;
@@ -478,15 +481,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
         final ArrayList<SamsungBridge.StrokeData> originals;
         final ArrayList<Object> added;
         final String pageId;
-        final Object pageRef;
         final long groupId;
 
         UndoEntry(ArrayList<SamsungBridge.StrokeData> originals, List<Object> added,
-                String pageId, Object pageRef, long groupId) {
+                String pageId, long groupId) {
             this.originals = originals;
             this.added = new ArrayList<Object>(added);
             this.pageId = pageId;
-            this.pageRef = pageRef;
             this.groupId = groupId;
         }
     }
@@ -613,18 +614,33 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean containsNoteLocked(ArrayList<WeakReference<Object>> list, Object note) {
+        boolean found = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            Object existing = list.get(i).get();
+            if (existing == null) {
+                list.remove(i);
+            } else if (existing == note) {
+                found = true;
+            }
+        }
+        return found;
+    }
+
     private static void registerNoteListener(final Object note, Class<?> pageClass,
             Class<?> listenerClass) {
         try {
             synchronized (lock) {
-                if (registeredNotes.contains(note)) return;
-                if (closedNotes.contains(note)) return;
+                if (containsNoteLocked(registeredNotes, note)) return;
+                if (containsNoteLocked(closedNotes, note)) return;
                 if (isNoteClosed(note)) {
                     // Samsung reuses/closes note instances during load; a closed
                     // note can never deliver events, so stop retrying it instead
                     // of throwing SpenAlreadyClosedException on every stroke.
                     // Logging is throttled: first degrade, then sparse summaries.
-                    if (closedNotes.size() < CLOSED_NOTE_LIMIT) closedNotes.add(note);
+                    if (closedNotes.size() < CLOSED_NOTE_LIMIT) {
+                        closedNotes.add(new WeakReference<Object>(note));
+                    }
                     if (closedNoteLog.shouldLog(closedNotes.size())) {
                         log("note already closed; listener skipped ("
                                 + closedNotes.size() + " closed notes known, "
@@ -653,7 +669,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
             note.getClass().getMethod("registerObjectEventListener", listenerClass)
                     .invoke(note, listener);
             synchronized (lock) {
-                registeredNotes.add(note);
+                if (!containsNoteLocked(registeredNotes, note)) {
+                    registeredNotes.add(new WeakReference<Object>(note));
+                }
             }
             log("object listener registered on note @" + Integer.toHexString(
                     System.identityHashCode(note)));
@@ -661,7 +679,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
             Throwable root = rootCause(t);
             if (isAlreadyClosed(root) || isAlreadyClosed(t)) {
                 synchronized (lock) {
-                    if (closedNotes.size() < CLOSED_NOTE_LIMIT) closedNotes.add(note);
+                    if (!containsNoteLocked(closedNotes, note)
+                            && closedNotes.size() < CLOSED_NOTE_LIMIT) {
+                        closedNotes.add(new WeakReference<Object>(note));
+                    }
                     if (closedNoteLog.shouldLog(closedNotes.size())) {
                         log("registerObjectEventListener skipped: note already closed"
                                 + " (closed notes known=" + closedNotes.size()
@@ -921,16 +942,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
 
             @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (p.thisObject == null || p.hasThrowable()) return;
                 synchronized (lock) {
-                    if (modifying) return;
-                    if (appendBeforePage != p.thisObject || appendBeforeCount < 0) return;
-                    int added = appendedCount(p);
-                    if (added <= 0) return;
-                    int before = appendBeforeCount;
-                    appendBeforePage = null;
-                    appendBeforeCount = -1;
-                    onUserAppendLocked(p.thisObject, before, before + added);
+                    try {
+                        if (p.thisObject == null || p.hasThrowable()) return;
+                        if (modifying) return;
+                        if (appendBeforePage != p.thisObject || appendBeforeCount < 0) return;
+                        int added = appendedCount(p);
+                        if (added <= 0) return;
+                        int before = appendBeforeCount;
+                        appendBeforePage = null;
+                        appendBeforeCount = -1;
+                        onUserAppendLocked(p.thisObject, before, before + added);
+                    } finally {
+                        appendBeforePage = null;
+                        appendBeforeCount = -1;
+                    }
                 }
             }
         };
@@ -1998,6 +2024,29 @@ public class FangSongModule implements IXposedHookLoadPackage {
         ownedToolbarViewIds.retainAll(liveIds);
     }
 
+    private static void recordOwnedToolbarViewIdLocked(int id) {
+        Integer boxed = Integer.valueOf(id);
+        ownedToolbarViewIds.remove(boxed);
+        ownedToolbarViewIds.add(boxed);
+        if (ownedToolbarViewIds.size() <= OWNED_TOOLBAR_ID_LIMIT) return;
+        java.util.HashSet<Integer> activeIds = new java.util.HashSet<Integer>();
+        for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+            View v = toolbarButtons.get(i).get();
+            if (v == null || v.getParent() == null) {
+                toolbarButtons.remove(i);
+            } else {
+                activeIds.add(Integer.valueOf(v.getId()));
+            }
+        }
+        java.util.Iterator<Integer> it = ownedToolbarViewIds.iterator();
+        while (it.hasNext() && ownedToolbarViewIds.size() > OWNED_TOOLBAR_ID_LIMIT) {
+            Integer candidate = it.next();
+            if (!activeIds.contains(candidate)) {
+                it.remove();
+            }
+        }
+    }
+
     /** Visual distinction for the main on/off switch and the detail button. */
     private static void applyToolbarEntryStyle(TextView main, TextView detail) {
         boolean on = conversionSettings.enabled;
@@ -2074,7 +2123,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         }
                     }
                     if (!tracked) toolbarButtons.add(new WeakReference<View>(existingEntry));
-                    if (existingId > 0) ownedToolbarViewIds.add(existingId);
+                    if (existingId > 0) recordOwnedToolbarViewIdLocked(existingId);
                     recordToolbarPresenterLocked(existingEntry, manager);
                     updateToolbarButtonTextsLocked();
                 }
@@ -2118,7 +2167,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         }
                     }
                     if (!tracked) toolbarButtons.add(new WeakReference<View>(existingEntry));
-                    ownedToolbarViewIds.add(existingId);
+                    recordOwnedToolbarViewIdLocked(existingId);
                     recordToolbarPresenterLocked(existingEntry, manager);
                     updateToolbarButtonTextsLocked();
                     log("toolbar: entry rechained container="
@@ -2336,7 +2385,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         synchronized (lock) {
             pruneToolbarButtonsLocked();
             toolbarButtons.add(new WeakReference<View>(entry));
-            ownedToolbarViewIds.add(id);
+            recordOwnedToolbarViewIdLocked(id);
             recordToolbarPresenterLocked(entry, manager);
             if (ocrClient == null) ensureEnvironmentLocked();
             warmOcrForAreaLocked();
@@ -2355,9 +2404,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
         LinkedHashSet<Integer> ownedSnapshot;
         synchronized (lock) {
             ownedSnapshot = new LinkedHashSet<Integer>(ownedToolbarViewIds);
-            for (WeakReference<View> ref : toolbarButtons) {
-                View old = ref.get();
-                if (old != null && old.getId() > 0
+            for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+                View old = toolbarButtons.get(i).get();
+                if (old == null) {
+                    toolbarButtons.remove(i);
+                } else if (old.getId() > 0
                         && TOOLBAR_ENTRY_TAG.equals(old.getTag())) {
                     ownedSnapshot.add(old.getId());
                 }
@@ -3645,7 +3696,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void pushUndo(ArrayList<SamsungBridge.StrokeData> snapshot, List<Object> additions) {
         if (snapshot == null || snapshot.isEmpty() || additions == null || additions.isEmpty()) return;
         undoStack.add(new UndoEntry(new ArrayList<SamsungBridge.StrokeData>(snapshot),
-                additions, lastPageId, page, pageTracker.currentGroupId()));
+                additions, lastPageId, pageTracker.currentGroupId()));
         while (undoStack.size() > UNDO_LIMIT) undoStack.remove(0);
         log("undo: saved originals=" + snapshot.size() + " added=" + additions.size()
                 + " depth=" + undoStack.size());
