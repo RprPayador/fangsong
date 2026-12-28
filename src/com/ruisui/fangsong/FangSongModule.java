@@ -22,10 +22,12 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
@@ -81,6 +83,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.WeakHashMap;
 
 /**
  * Safe minimal rebuild. Scope is strictly limited to the Samsung Notes
@@ -162,6 +165,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final String TOOLBAR_DETAIL_TAG = "fangsong_entry_detail";
     static final String TOOLBAR_ICON_TAG = "fangsong_entry_icon";
     static final String PANEL_TITLE_TAG = "fangsong_panel_title";
+    static final String PANEL_CONTENT_TAG = "fangsong_panel_content";
     static final String PREF_RECT_TAG = "fangsong_pref_rect";
     static final String PREF_LASSO_TAG = "fangsong_pref_lasso";
 
@@ -402,11 +406,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final ConversionSettings conversionSettings = new ConversionSettings();
     static final ToolbarEntryModel toolbarEntryModel = new ToolbarEntryModel();
     static WeakReference<android.widget.PopupWindow> detailPopupRef;
+    static WeakReference<View> detailPopupAnchorRef;
+    static View.OnAttachStateChangeListener detailPopupAttachListener;
+    static WeakReference<View> activeToolbarEntryRef;
     static long SELECTION_SETTLE_MS = 350L;
     static volatile int nativeSelectionType = -1;
     static volatile String nativeSelectionTypeName = "";
-    static WeakReference<Object> hostToolbarPresenterRef;
-    static WeakReference<Object> hostToolbarManagerRef;
+    static final WeakHashMap<View, WeakReference<Object>> hostToolbarPresenters =
+            new WeakHashMap<View, WeakReference<Object>>();
+    static WeakReference<Object> fallbackToolbarPresenterRef;
     static final ArrayList<Object> pendingSelectionPages = new ArrayList<Object>();
     static final ArrayList<Object> pendingSelectionObjects = new ArrayList<Object>();
     static String pendingSelectionType = "";
@@ -1799,9 +1807,38 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return m.invoke(target);
     }
 
+    private static void recordToolbarPresenterLocked(View entry, Object manager) {
+        if (manager == null) return;
+        try {
+            Object presenter = XposedHelpers.getObjectField(manager, "mHwToolbarPresenter");
+            if (presenter != null) {
+                WeakReference<Object> ref = new WeakReference<Object>(presenter);
+                if (entry != null) {
+                    hostToolbarPresenters.put(entry, ref);
+                }
+                fallbackToolbarPresenterRef = ref;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object resolveActiveToolbarPresenterLocked() {
+        View activeEntry = activeToolbarEntryRef == null ? null : activeToolbarEntryRef.get();
+        if (activeEntry != null) {
+            WeakReference<Object> ref = hostToolbarPresenters.get(activeEntry);
+            Object presenter = ref == null ? null : ref.get();
+            if (presenter != null) return presenter;
+        }
+        View popupAnchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
+        if (popupAnchor != null && popupAnchor != activeEntry) {
+            WeakReference<Object> ref = hostToolbarPresenters.get(popupAnchor);
+            Object presenter = ref == null ? null : ref.get();
+            if (presenter != null) return presenter;
+        }
+        return fallbackToolbarPresenterRef == null ? null : fallbackToolbarPresenterRef.get();
+    }
+
     private static void refreshNativeSelectionTypeLocked() {
-        Object presenter = hostToolbarPresenterRef == null
-                ? null : hostToolbarPresenterRef.get();
+        Object presenter = resolveActiveToolbarPresenterLocked();
         if (presenter == null) return;
         try {
             Object setting = invokePublicNoArg(presenter, "getSettingInstance");
@@ -1961,7 +1998,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void attachToolbarEntryToOrder(Object manager) {
-        hostToolbarManagerRef = new WeakReference<Object>(manager);
         ViewGroup container = null;
         try {
             Object v = XposedHelpers.getObjectField(manager, "mItemContainer");
@@ -2011,6 +2047,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
                 if (!tracked) toolbarButtons.add(new WeakReference<View>(existingEntry));
                 ownedToolbarViewIds.add(existingEntry.getId());
+                recordToolbarPresenterLocked(existingEntry, manager);
                 updateToolbarButtonTextsLocked();
             }
             return;
@@ -2021,6 +2058,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
         for (int i = container.getChildCount() - 1; i >= 0; i--) {
             View child = container.getChildAt(i);
             if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                synchronized (lock) {
+                    hostToolbarPresenters.remove(child);
+                    if (detailPopupRef != null) {
+                        View popupAnchor = detailPopupAnchorRef == null
+                                ? null : detailPopupAnchorRef.get();
+                        if (popupAnchor == child || !isValidPopupAnchor(popupAnchor)) {
+                            dismissDetailPanelLocked();
+                        }
+                    }
+                }
                 container.removeViewAt(i);
                 replacedStale = true;
             }
@@ -2118,10 +2165,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
         detail.setContentDescription(conversionSettings.detailDescription());
         applyToolbarEntryStyle(main, detail);
         main.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onToolbarMasterClick(); }
+            @Override public void onClick(View v) { onToolbarMasterClick(v); }
         });
         detail.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onToolbarDetailClick(); }
+            @Override public void onClick(View v) { onToolbarDetailClick(v); }
         });
         FrameLayout mainArea = new FrameLayout(entryCtx);
         mainArea.setClipChildren(false);
@@ -2136,7 +2183,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         iconView.setEnabledState(conversionSettings.enabled);
         iconView.setContentDescription(conversionSettings.mainDescription());
         iconView.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onToolbarMasterClick(); }
+            @Override public void onClick(View v) { onToolbarMasterClick(v); }
         });
         composite.addView(mainArea, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ToolbarLayoutSpec.MAIN_HEIGHT_PX));
@@ -2150,7 +2197,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     ViewGroup.LayoutParams.MATCH_PARENT));
         }
         entry.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onToolbarMasterClick(); }
+            @Override public void onClick(View v) { onToolbarMasterClick(v); }
         });
         final ViewGroup parentContainer = container;
         entry.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -2175,12 +2222,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " enabled=" + conversionSettings.enabled);
             }
         });
-        try {
-            Object presenter = XposedHelpers.getObjectField(manager, "mHwToolbarPresenter");
-            if (presenter != null) {
-                hostToolbarPresenterRef = new WeakReference<Object>(presenter);
-            }
-        } catch (Throwable ignored) {}
         container.addView(entry, lp);
         if (!verticalList) {
             XposedHelpers.setObjectField(manager, "mChainViewIds", extended);
@@ -2198,6 +2239,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             toolbarButtons.add(new WeakReference<View>(entry));
             ownedToolbarViewIds.add(id);
+            recordToolbarPresenterLocked(entry, manager);
             if (ocrClient == null) ensureEnvironmentLocked();
             warmOcrForAreaLocked();
             log("toolbar: entry added container="
@@ -2259,10 +2301,62 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static View resolveToolbarEntryView(View clickedView) {
+        View cur = clickedView;
+        while (cur != null) {
+            if (TOOLBAR_ENTRY_TAG.equals(cur.getTag())) {
+                return cur;
+            }
+            ViewParent parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        return null;
+    }
+
+    private static boolean isValidPopupAnchor(View v) {
+        return v != null
+                && v.getParent() != null
+                && v.isAttachedToWindow()
+                && v.getWindowToken() != null
+                && v.isShown();
+    }
+
+    private static boolean isHorizontalToolbarAnchor(View anchor) {
+        if (anchor == null) return false;
+        ViewParent parent = anchor.getParent();
+        if (parent instanceof LinearLayout) {
+            return ((LinearLayout) parent).getOrientation() == LinearLayout.HORIZONTAL;
+        }
+        if (parent instanceof View) {
+            View pv = (View) parent;
+            int pw = pv.getWidth();
+            int ph = pv.getHeight();
+            if (pw > 0 && ph > 0) {
+                return pw > ph;
+            }
+        }
+        return false;
+    }
+
+    private static void markActiveToolbarEntryLocked(View entry) {
+        if (entry == null) return;
+        activeToolbarEntryRef = new WeakReference<View>(entry);
+        WeakReference<Object> ref = hostToolbarPresenters.get(entry);
+        if (ref != null && ref.get() != null) {
+            fallbackToolbarPresenterRef = ref;
+        }
+    }
+
     /** Main area tap: toggles the master switch in-place without rebuilding the ConstraintLayout chain. */
     private static void onToolbarMasterClick() {
+        onToolbarMasterClick(null);
+    }
+
+    private static void onToolbarMasterClick(View clickedView) {
         synchronized (lock) {
             if (appCtx == null) ensureEnvironmentLocked();
+            View entry = resolveToolbarEntryView(clickedView);
+            markActiveToolbarEntryLocked(entry);
             ToolbarEntryModel.Action action = toolbarEntryModel.onMainClick(conversionSettings);
             if (action == ToolbarEntryModel.Action.NONE) {
                 dismissDetailPanelLocked();
@@ -2272,7 +2366,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
             applyConversionSettingsLocked("master");
             if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
-                showDetailPanelLocked();
+                showDetailPanelLocked(entry);
             } else {
                 dismissDetailPanelLocked();
             }
@@ -2284,11 +2378,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     /** Detail button tap: expands/collapses the anchored settings panel. */
     private static void onToolbarDetailClick() {
+        onToolbarDetailClick(null);
+    }
+
+    private static void onToolbarDetailClick(View clickedView) {
         synchronized (lock) {
             if (appCtx == null) ensureEnvironmentLocked();
+            View entry = resolveToolbarEntryView(clickedView);
+            markActiveToolbarEntryLocked(entry);
             ToolbarEntryModel.Action action = toolbarEntryModel.onDetailClick();
             if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
-                showDetailPanelLocked();
+                showDetailPanelLocked(entry);
             } else {
                 dismissDetailPanelLocked();
             }
@@ -2344,7 +2444,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
      * user's choice in the detail panel.
      */
     private static void applyPreferredSelectionToolLocked() {
-        Object presenter = hostToolbarPresenterRef == null ? null : hostToolbarPresenterRef.get();
+        Object presenter = resolveActiveToolbarPresenterLocked();
         if (presenter == null) return;
         try {
             Object setting = invokePublicNoArg(presenter, "getSettingInstance");
@@ -2370,20 +2470,40 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     /** Settings panel anchored to the real toolbar item. */
     private static void showDetailPanelLocked() {
+        showDetailPanelLocked(null);
+    }
+
+    private static void showDetailPanelLocked(View preferredAnchor) {
         View anchor = null;
-        for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
-            View v = toolbarButtons.get(i).get();
-            if (v != null && v.getParent() != null) { anchor = v; break; }
+        View resolvedPreferred = resolveToolbarEntryView(preferredAnchor);
+        if (isValidPopupAnchor(resolvedPreferred)) {
+            anchor = resolvedPreferred;
+        } else if (isValidPopupAnchor(preferredAnchor)) {
+            anchor = preferredAnchor;
+        } else {
+            for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+                View v = toolbarButtons.get(i).get();
+                if (isValidPopupAnchor(v)) {
+                    anchor = v;
+                    break;
+                }
+            }
         }
         if (anchor == null) {
+            dismissDetailPanelLocked();
             logToolbarUnavailableOnce("detail panel has no anchored toolbar item");
             return;
         }
+        markActiveToolbarEntryLocked(anchor);
+        // Always dismiss any previous popup instance before constructing a new one.
+        dismissDetailPanelLocked(false);
+
         Context ctx = anchor.getContext();
         float density = ctx.getResources().getDisplayMetrics().density;
         int margin = Math.round(8f * density);
         int gap = Math.round(8f * density);
         LinearLayout panel = new LinearLayout(ctx);
+        panel.setTag(PANEL_CONTENT_TAG);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(0xFFFFFFFF);
         panel.setClickable(true);
@@ -2407,9 +2527,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
         addPanelToggleRow(panel, ConversionSettings.KEY_SELECTION, "\u9009\u533a\u8f6c\u6362");
         addPanelToolRow(panel);
 
+        ScrollView scrollView = new ScrollView(ctx);
+        scrollView.setFillViewport(true);
+        scrollView.setVerticalScrollBarEnabled(true);
+        scrollView.setBackgroundColor(0xFFFFFFFF);
+        scrollView.addView(panel, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         // Measure the visible window first, then clamp the panel position so
-        // it is always fully on screen even when the vertical toolbar entry is
-        // near the bottom edge (never blind showAsDropDown off-screen).
+        // it is always fully on screen even when the toolbar entry is near a
+        // screen edge or docked horizontally (never blind showAsDropDown).
         Rect area = new Rect();
         try { anchor.getWindowVisibleDisplayFrame(area); } catch (Throwable ignored) {}
         if (area.width() <= 0 || area.height() <= 0) {
@@ -2420,17 +2547,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
         int maxH = Math.max(1, area.height() - 2 * margin);
         int wSpec = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST);
         int hSpec = View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST);
-        panel.measure(wSpec, hSpec);
-        int panelW = Math.max(1, Math.min(panel.getMeasuredWidth(), maxW));
-        int panelH = Math.max(1, Math.min(panel.getMeasuredHeight(), maxH));
+        scrollView.measure(wSpec, hSpec);
+        int panelW = Math.max(1, Math.min(scrollView.getMeasuredWidth(), maxW));
+        int panelH = Math.max(1, Math.min(scrollView.getMeasuredHeight(), maxH));
         int[] loc = new int[2];
         anchor.getLocationOnScreen(loc);
+        boolean horizontalToolbar = isHorizontalToolbarAnchor(anchor);
         int[] pos = PanelLayout.position(loc[0], loc[1],
                 loc[0] + anchor.getWidth(), loc[1] + anchor.getHeight(),
-                panelW, panelH, area.left, area.top, area.right, area.bottom, gap, margin);
-        PopupWindow popup;
+                panelW, panelH, area.left, area.top, area.right, area.bottom,
+                gap, margin, horizontalToolbar);
+        final PopupWindow popup;
+        final View anchoredView = anchor;
         try {
-            popup = new PopupWindow(panel, panelW, panelH, true);
+            popup = new PopupWindow(scrollView, panelW, panelH, true);
             popup.setFocusable(true);
             popup.setOutsideTouchable(true);
             popup.setTouchable(true);
@@ -2439,24 +2569,49 @@ public class FangSongModule implements IXposedHookLoadPackage {
             popup.setOnDismissListener(new PopupWindow.OnDismissListener() {
                 @Override public void onDismiss() {
                     synchronized (lock) {
-                        detailPopupRef = null;
-                        toolbarEntryModel.closeDetails();
-                        log("settings: panel dismissed");
+                        PopupWindow current = detailPopupRef == null ? null : detailPopupRef.get();
+                        if (current == popup) {
+                            detachDetailPopupAnchorListenerLocked();
+                            detailPopupRef = null;
+                            toolbarEntryModel.closeDetails();
+                            log("settings: panel dismissed");
+                        }
                     }
                 }
             });
-            popup.showAtLocation(anchor, Gravity.NO_GRAVITY, pos[0], pos[1]);
+            View.OnAttachStateChangeListener attachListener =
+                    new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View v) {}
+                @Override public void onViewDetachedFromWindow(View v) {
+                    synchronized (lock) {
+                        PopupWindow current = detailPopupRef == null ? null : detailPopupRef.get();
+                        if (current == popup) {
+                            dismissDetailPanelLocked();
+                        } else if (v == anchoredView) {
+                            try { v.removeOnAttachStateChangeListener(this); }
+                            catch (Throwable ignored) {}
+                        }
+                    }
+                }
+            };
+            detailPopupRef = new WeakReference<PopupWindow>(popup);
+            detailPopupAnchorRef = new WeakReference<View>(anchoredView);
+            detailPopupAttachListener = attachListener;
+            anchoredView.addOnAttachStateChangeListener(attachListener);
+            popup.showAtLocation(anchoredView, Gravity.NO_GRAVITY, pos[0], pos[1]);
         } catch (Throwable t) {
             logT("detail panel", t);
+            detachDetailPopupAnchorListenerLocked();
+            detailPopupRef = null;
             toolbarEntryModel.closeDetails();
             return;
         }
-        detailPopupRef = new WeakReference<PopupWindow>(popup);
         log("settings: panel shown title=" + ConversionSettings.PANEL_TITLE
                 + " rows=5 size=" + panelW + "x" + panelH
                 + " pos=" + pos[0] + "," + pos[1]
                 + " area=" + area.left + "," + area.top + "," + area.right + "," + area.bottom
-                + " anchor=" + anchor.getWidth() + "x" + anchor.getHeight());
+                + " anchor=" + anchor.getWidth() + "x" + anchor.getHeight()
+                + " horizontal=" + horizontalToolbar);
     }
 
     private static void addPanelToggleRow(LinearLayout panel, final String key, String label) {
@@ -2576,8 +2731,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return;
         }
         View content = popup.getContentView();
-        if (content instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) content;
+        View panelView = content == null ? null : content.findViewWithTag(PANEL_CONTENT_TAG);
+        if (panelView == null && content instanceof ScrollView
+                && ((ScrollView) content).getChildCount() > 0) {
+            panelView = ((ScrollView) content).getChildAt(0);
+        }
+        if (panelView == null) panelView = content;
+        if (panelView instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) panelView;
             for (int i = 0; i < group.getChildCount(); i++) {
                 View child = group.getChildAt(i);
                 Object tag = child.getTag();
@@ -2609,13 +2770,31 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 + " preferred=" + conversionSettings.preferred);
     }
 
+    private static void detachDetailPopupAnchorListenerLocked() {
+        View prevAnchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
+        View.OnAttachStateChangeListener prevListener = detailPopupAttachListener;
+        detailPopupAnchorRef = null;
+        detailPopupAttachListener = null;
+        if (prevAnchor != null && prevListener != null) {
+            try { prevAnchor.removeOnAttachStateChangeListener(prevListener); }
+            catch (Throwable ignored) {}
+        }
+    }
+
     private static void dismissDetailPanelLocked() {
+        dismissDetailPanelLocked(true);
+    }
+
+    private static void dismissDetailPanelLocked(boolean closeModel) {
+        detachDetailPopupAnchorListenerLocked();
         PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+        detailPopupRef = null;
         if (popup != null && popup.isShowing()) {
             try { popup.dismiss(); } catch (Throwable ignored) {}
         }
-        detailPopupRef = null;
-        toolbarEntryModel.closeDetails();
+        if (closeModel) {
+            toolbarEntryModel.closeDetails();
+        }
     }
 
     private static void refreshToolbarButtonsLocked() {
