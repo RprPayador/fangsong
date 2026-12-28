@@ -88,6 +88,7 @@ public final class CoreTests {
         testHandwrittenGlyphsR23();
         testHandwrittenFormulaRendererR23();
         testHandwrittenFormulaR24();
+        testOcrPrefetchPolicy();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -7671,5 +7672,150 @@ public final class CoreTests {
         Replacement.Result<Stroke> undone = Replacement.replace(added, orig, f.page, null);
         check(undone.ok && f.page.sameElements(orig),
                 "v118 converter formula: undo restores originals");
+    }
+
+    private static void testOcrPrefetchPolicy() {
+        checkEq(OcrPrefetchPolicy.DEFAULT_DEBOUNCE_MS, 450L,
+                "ocr prefetch policy: default debounce is 450ms");
+
+        // Build deterministic stroke point lists.
+        List<Geom.Point> s1 = Arrays.asList(new Geom.Point(10f, 20f), new Geom.Point(40f, 20f));
+        List<Geom.Point> s2 = Arrays.asList(new Geom.Point(50f, 20f), new Geom.Point(80f, 20f));
+        List<Geom.Point> s2Moved = Arrays.asList(new Geom.Point(50f, 25f), new Geom.Point(80f, 25f));
+        List<Geom.Point> singlePt = Arrays.asList(new Geom.Point(100f, 100f));
+
+        List<List<Geom.Point>> oneStroke = Arrays.asList(s1);
+        List<List<Geom.Point>> oneStrokePlusInvalid = Arrays.asList(s1, singlePt, null);
+        List<List<Geom.Point>> twoStrokes = Arrays.asList(s1, s2);
+        List<List<Geom.Point>> twoStrokesMoved = Arrays.asList(s1, s2Moved);
+
+        // 1. Signature determinism and sensitivity.
+        OcrPrefetchPolicy.Signature sig1 = OcrPrefetchPolicy.Signature.of(0, oneStroke);
+        OcrPrefetchPolicy.Signature sig1WithInvalid = OcrPrefetchPolicy.Signature.of(0, oneStrokePlusInvalid);
+        OcrPrefetchPolicy.Signature sig1DiffBase = OcrPrefetchPolicy.Signature.of(3, oneStroke);
+        OcrPrefetchPolicy.Signature sig2 = OcrPrefetchPolicy.Signature.of(0, twoStrokes);
+        OcrPrefetchPolicy.Signature sig2Moved = OcrPrefetchPolicy.Signature.of(0, twoStrokesMoved);
+        OcrPrefetchPolicy.Signature sigEmpty = OcrPrefetchPolicy.Signature.of(0, Arrays.asList(singlePt));
+
+        checkEq(sig1.strokeCount, 1, "ocr prefetch sig: valid stroke count");
+        checkEq(sig1, sig1WithInvalid, "ocr prefetch sig: invalid <2pt/null strokes ignored");
+        checkEq(sig1.hashCode(), sig1WithInvalid.hashCode(), "ocr prefetch sig: equal hashCode");
+        check(!sig1.equals(sig1DiffBase), "ocr prefetch sig: baseline change alters signature");
+        check(!sig1.equals(sig2), "ocr prefetch sig: stroke count change alters signature");
+        check(!sig2.equals(sig2Moved), "ocr prefetch sig: point coordinate change alters signature");
+        checkEq(sigEmpty.strokeCount, 0, "ocr prefetch sig: empty when no >=2pt strokes");
+
+        // 2. Continuous rapid strokes reset debounce and advance monotonic generation.
+        OcrPrefetchPolicy policy = new OcrPrefetchPolicy();
+        checkEq(policy.currentGeneration(), 0L, "ocr prefetch policy: initial generation 0");
+        check(!policy.isScheduled(), "ocr prefetch policy: initially not scheduled");
+        long prevGen = 0L;
+        for (int i = 0; i < 20; i++) {
+            long g = policy.scheduleDebounce();
+            check(g > prevGen, "ocr prefetch policy: generation strictly monotonic");
+            prevGen = g;
+        }
+        checkEq(policy.currentGeneration(), 20L, "ocr prefetch policy: 20 strokes -> gen 20");
+        check(policy.isScheduled(), "ocr prefetch policy: scheduled after strokes");
+        // Earlier timer generations must be rejected.
+        check(!policy.shouldDispatchDebounced(1L, sig1),
+                "ocr prefetch policy: stale timer gen 1 rejected");
+        check(!policy.shouldDispatchDebounced(19L, sig2),
+                "ocr prefetch policy: stale timer gen 19 rejected");
+        check(policy.isScheduled(), "ocr prefetch policy: rejected stale timer keeps scheduled");
+        // Latest generation dispatches once and clears scheduled.
+        check(policy.shouldDispatchDebounced(20L, sig2),
+                "ocr prefetch policy: latest gen 20 accepted");
+        check(!policy.isScheduled(), "ocr prefetch policy: scheduled cleared after dispatch");
+        check(!policy.shouldDispatchDebounced(20L, sig2),
+                "ocr prefetch policy: double-fire of same timer rejected");
+        check(policy.isGenerationCurrent(20L), "ocr prefetch policy: gen 20 current during render");
+        check(policy.markCommittedIfCurrent(20L, sig2),
+                "ocr prefetch policy: gen 20 commits cleanly");
+        checkEq(policy.lastCompletedSignature(), sig2,
+                "ocr prefetch policy: completed signature recorded");
+
+        // 3. Duplicate signature skip on redundant callback with unchanged strokes.
+        long gen21 = policy.scheduleDebounce();
+        checkEq(gen21, 21L, "ocr prefetch policy: redundant schedule advances gen");
+        check(!policy.shouldDispatchDebounced(gen21, sig2),
+                "ocr prefetch policy: duplicate completed signature skipped");
+        // New stroke content with different signature dispatches normally.
+        long gen22 = policy.scheduleDebounce();
+        check(policy.shouldDispatchDebounced(gen22, sig2Moved),
+                "ocr prefetch policy: changed signature dispatches");
+
+        // 4. Stale generation discarded if new stroke arrives while background render runs.
+        long gen23 = policy.scheduleDebounce();
+        check(!policy.isGenerationCurrent(gen22),
+                "ocr prefetch policy: in-flight gen22 invalidated by new stroke");
+        check(!policy.markCommittedIfCurrent(gen22, sig2Moved),
+                "ocr prefetch policy: stale gen22 commit rejected");
+        // Stale rejection must NOT have recorded sig2Moved as completed.
+        checkEq(policy.lastCompletedSignature(), sig2,
+                "ocr prefetch policy: stale reject does not poison completedSignature");
+        // Now gen23 with sig2Moved still dispatches and commits cleanly.
+        check(policy.shouldDispatchDebounced(gen23, sig2Moved),
+                "ocr prefetch policy: gen23 dispatches after stale gen22 discard");
+        check(policy.markCommittedIfCurrent(gen23, sig2Moved),
+                "ocr prefetch policy: gen23 commits cleanly");
+        checkEq(policy.lastCompletedSignature(), sig2Moved,
+                "ocr prefetch policy: completedSignature updated to sig2Moved");
+
+        // 5. Cancel / invalidate cleanup (conversion start, erase, undo, page switch).
+        long gen24 = policy.scheduleDebounce();
+        long genAfterCancel = policy.invalidate();
+        check(genAfterCancel > gen24, "ocr prefetch policy: invalidate advances generation");
+        check(!policy.isScheduled(), "ocr prefetch policy: invalidate clears scheduled");
+        check(!policy.isGenerationCurrent(gen24), "ocr prefetch policy: invalidate expires pending gen");
+        check(!policy.shouldDispatchDebounced(gen24, sig2Moved),
+                "ocr prefetch policy: cancelled timer cannot dispatch");
+        checkEq(policy.lastCompletedSignature(), null,
+                "ocr prefetch policy: invalidate clears completedSignature");
+        // After invalidate, identical signature can be prefetched again.
+        long gen26 = policy.scheduleDebounce();
+        check(policy.shouldDispatchDebounced(gen26, sig2Moved),
+                "ocr prefetch policy: identical signature dispatches again after invalidate");
+        check(policy.markCommittedIfCurrent(gen26, sig2Moved),
+                "ocr prefetch policy: post-invalidate gen commits");
+
+        // 6. Empty snapshot rejected cleanly.
+        long gen27 = policy.scheduleDebounce();
+        check(!policy.shouldDispatchDebounced(gen27, sigEmpty),
+                "ocr prefetch policy: empty signature rejected");
+        check(!policy.isScheduled(), "ocr prefetch policy: empty snapshot clears scheduled");
+
+        // 7. Immediate selection prefetch path (tryBeginImmediate + dedupe + abort + invalidate).
+        OcrPrefetchPolicy.Signature selSig1 = OcrPrefetchPolicy.Signature.of(
+                OcrPrefetchPolicy.SELECTION_BASELINE, oneStroke);
+        OcrPrefetchPolicy.Signature selSig2 = OcrPrefetchPolicy.Signature.of(
+                OcrPrefetchPolicy.SELECTION_BASELINE, twoStrokes);
+        checkEq(policy.tryBeginImmediate(null), -1L, "ocr prefetch selection: null rejected");
+        checkEq(policy.tryBeginImmediate(sigEmpty), -1L, "ocr prefetch selection: empty rejected");
+        long selGen1 = policy.tryBeginImmediate(selSig1);
+        check(selGen1 > gen27, "ocr prefetch selection: immediate begins new gen");
+        // Duplicate while in-flight is skipped.
+        checkEq(policy.tryBeginImmediate(selSig1), -1L,
+                "ocr prefetch selection: duplicate in-flight skipped");
+        // Aborted render clears in-flight so retry succeeds.
+        policy.onRenderAborted(selGen1);
+        long selGen2 = policy.tryBeginImmediate(selSig1);
+        check(selGen2 > selGen1, "ocr prefetch selection: retry after abort succeeds");
+        check(policy.markCommittedIfCurrent(selGen2, selSig1),
+                "ocr prefetch selection: commit succeeds");
+        // Duplicate after completion is skipped.
+        checkEq(policy.tryBeginImmediate(selSig1), -1L,
+                "ocr prefetch selection: duplicate completed skipped");
+        // Different selection supersedes generation.
+        long selGen3 = policy.tryBeginImmediate(selSig2);
+        check(selGen3 > selGen2, "ocr prefetch selection: new selection advances gen");
+        check(!policy.isGenerationCurrent(selGen2),
+                "ocr prefetch selection: old selection gen expired");
+        // Cancel selection invalidates in-flight selection render.
+        policy.invalidate();
+        check(!policy.isGenerationCurrent(selGen3),
+                "ocr prefetch selection: invalidate expires in-flight selection");
+        check(!policy.markCommittedIfCurrent(selGen3, selSig2),
+                "ocr prefetch selection: invalidated selection cannot commit");
     }
 }
