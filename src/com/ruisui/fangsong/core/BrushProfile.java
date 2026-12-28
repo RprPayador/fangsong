@@ -1,6 +1,7 @@
 package com.ruisui.fangsong.core;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 
 /** Deterministic geometry and pressure profile for each Samsung Notes pen family. */
@@ -26,6 +27,24 @@ public final class BrushProfile {
         this.shear = shear;
         this.rotation = rotation;
         this.pressureScale = pressureScale;
+    }
+
+    public static String dominantPenName(List<String> names) {
+        if (names == null || names.isEmpty()) return null;
+        HashMap<String, Integer> counts = new HashMap<String, Integer>();
+        String dominant = null;
+        int dominantCount = 0;
+        for (String name : names) {
+            if (name == null || name.length() == 0) continue;
+            Integer prev = counts.get(name);
+            int count = prev == null ? 1 : prev + 1;
+            counts.put(name, count);
+            if (count >= dominantCount) {
+                dominant = name;
+                dominantCount = count;
+            }
+        }
+        return dominant;
     }
 
     public static BrushProfile forPenName(String penName) {

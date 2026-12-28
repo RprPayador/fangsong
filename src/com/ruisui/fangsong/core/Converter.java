@@ -234,7 +234,7 @@ public final class Converter<T> {
             // example a trailing Latin stroke). Only a map that covers every
             // candidate stroke exactly once may drive a whole-line replacement.
             boolean fullCoverage = mapped && MappingCoverage.fullCoverage(
-                    rec.start, rec.end, text.length(), candidates.size());
+                    text, rec.start, rec.end, candidates.size());
             if (pureCjkCovered && hasCjk && fullCoverage) {
                 return convertCjk(candidates, candidatePoints, text, rec.start, rec.end,
                         candidates.size(), true, t0);
@@ -248,6 +248,7 @@ public final class Converter<T> {
             }
 
             if (hasCjk && mixedEnabled && mapped) {
+                boolean formulaPlanAmbiguous = false;
                 if (formulaEnabled && formula != null) {
                     List<MixedFormulaPlanner.Segment> segments = MixedFormulaPlanner.plan(
                             text, rec.start, rec.end, candidates.size(),
@@ -257,18 +258,19 @@ public final class Converter<T> {
                                 }
                             }, boxLookup(candidatePoints));
                     if (segments == null) {
-                        return Outcome.skip("mixed formula plan ambiguous; keep ink", t0);
-                    }
-                    boolean hasFormulaSegment = false;
-                    for (MixedFormulaPlanner.Segment seg : segments) {
-                        if (seg.kind == MixedFormulaPlanner.Kind.FORMULA) {
-                            hasFormulaSegment = true;
-                            break;
+                        formulaPlanAmbiguous = true;
+                    } else {
+                        boolean hasFormulaSegment = false;
+                        for (MixedFormulaPlanner.Segment seg : segments) {
+                            if (seg.kind == MixedFormulaPlanner.Kind.FORMULA) {
+                                hasFormulaSegment = true;
+                                break;
+                            }
                         }
-                    }
-                    if (hasFormulaSegment) {
-                        return convertMixedFormulaSegments(candidates, candidatePoints,
-                                rec, segments, t0);
+                        if (hasFormulaSegment) {
+                            return convertMixedFormulaSegments(candidates, candidatePoints,
+                                    rec, segments, t0);
+                        }
                     }
                 }
                 List<MixedPlanner.Run> runs = MixedPlanner.plan(text, rec.start, rec.end,
@@ -278,7 +280,9 @@ public final class Converter<T> {
                             }
                         });
                 if (runs == null || runs.isEmpty()) {
-                    return Outcome.skip("mixed plan unsafe; keep ink", t0);
+                    return Outcome.skip(formulaPlanAmbiguous
+                            ? "mixed formula plan ambiguous; keep ink"
+                            : "mixed plan unsafe; keep ink", t0);
                 }
                 // Build every run first, then replace all CJK ink in one
                 // transaction so undo restores the whole mixed line at once.
@@ -1251,7 +1255,8 @@ public final class Converter<T> {
      * Mixed CJK + formula line: build every CJK glyph run and every formula
      * image first, then replace all proven source strokes in one transaction
      * so undo restores the whole line. Unmapped/other ink is never removed.
-     * Any formula failure keeps all original ink (nothing is appended).
+     * When a formula segment fails limit/recognition/gate/build checks, that
+     * segment keeps its original ink while validated CJK runs still convert.
      */
     private Outcome convertMixedFormulaSegments(List<T> candidates,
             List<List<Geom.Point>> points, Recognition rec,
@@ -1260,6 +1265,7 @@ public final class Converter<T> {
         ArrayList<T> additions = new ArrayList<T>();
         ArrayList<BuiltCjk<T>> builtRuns = new ArrayList<BuiltCjk<T>>();
         StringBuilder convertedText = new StringBuilder();
+        String lastFormulaSkipReason = null;
         for (MixedFormulaPlanner.Segment seg : segments) {
             ArrayList<T> strokes = new ArrayList<T>();
             ArrayList<List<Geom.Point>> segPoints = new ArrayList<List<Geom.Point>>();
@@ -1287,17 +1293,20 @@ public final class Converter<T> {
                 convertedText.append(seg.text);
             } else {
                 if (seg.strokeCount() > MixedFormulaPlanner.MAX_FORMULA_STROKES) {
-                    return Outcome.skip("mixed formula segment over stroke limit; keep ink", t0);
+                    lastFormulaSkipReason = "mixed formula segment over stroke limit; keep ink";
+                    continue;
                 }
                 String latex;
                 try {
                     latex = formula.recognizeLatex(strokes);
                 } catch (Throwable t) {
                     report("recognize", t);
-                    return Outcome.skip("mixed formula recognition failed; keep ink", t0);
+                    lastFormulaSkipReason = "mixed formula recognition failed; keep ink";
+                    continue;
                 }
                 if (!FormulaGate.isPlausible(latex, strokes.size())) {
-                    return Outcome.skip("mixed formula latex not plausible; keep ink", t0);
+                    lastFormulaSkipReason = "mixed formula latex not plausible; keep ink";
+                    continue;
                 }
                 Geom.Box box;
                 try {
@@ -1307,7 +1316,8 @@ public final class Converter<T> {
                     }
                 } catch (IllegalArgumentException bad) {
                     report("box", bad);
-                    return Outcome.skip("invalid mixed formula box; keep ink", t0);
+                    lastFormulaSkipReason = "invalid mixed formula box; keep ink";
+                    continue;
                 }
                 int color;
                 List<T> objects;
@@ -1316,11 +1326,13 @@ public final class Converter<T> {
                     objects = formula.buildObjects(latex, box, color);
                 } catch (Throwable t) {
                     report("build", t);
-                    return Outcome.skip("mixed formula build failed; keep ink", t0);
+                    lastFormulaSkipReason = "mixed formula build failed; keep ink";
+                    continue;
                 }
                 if (objects == null || objects.isEmpty()) {
                     report("build", new IllegalStateException("mixed formula produced no objects"));
-                    return Outcome.skip("mixed formula produced no objects; keep ink", t0);
+                    lastFormulaSkipReason = "mixed formula produced no objects; keep ink";
+                    continue;
                 }
                 runStrokes.addAll(strokes);
                 additions.addAll(objects);
@@ -1329,7 +1341,8 @@ public final class Converter<T> {
             }
         }
         if (runStrokes.isEmpty() || additions.isEmpty()) {
-            return Outcome.skip("no mixed replacement objects", t0);
+            return Outcome.skip(lastFormulaSkipReason != null
+                    ? lastFormulaSkipReason : "no mixed replacement objects", t0);
         }
         Replacement.Result<T> result = Replacement.replace(runStrokes, additions, page, observer);
         if (!result.ok) {

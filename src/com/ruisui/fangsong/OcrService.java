@@ -162,19 +162,14 @@ public class OcrService extends Service {
         int width = data.readInt();
         int height = data.readInt();
         int declared = data.readInt();
+        long expectedBytes = (long) width * (long) height;
         if (width <= 0 || height <= 0
                 || width > OcrProtocol.MAX_IMAGE_WIDTH
                 || height > OcrProtocol.MAX_IMAGE_HEIGHT
-                || declared != width * height
-                || declared <= 0 || declared > OcrProtocol.MAX_IMAGE_BYTES) {
+                || declared <= 0 || declared > OcrProtocol.MAX_IMAGE_BYTES
+                || declared != expectedBytes) {
             reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
             reply.writeString("dimensions");
-            return true;
-        }
-        byte[] gray = data.createByteArray();
-        if (gray == null || gray.length != declared) {
-            reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
-            reply.writeString("payload");
             return true;
         }
         if (!inFlight.compareAndSet(false, true)) {
@@ -184,6 +179,12 @@ public class OcrService extends Service {
         }
         long t0 = SystemClock.elapsedRealtime();
         try {
+            byte[] gray = data.createByteArray();
+            if (gray == null || gray.length != declared) {
+                reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
+                reply.writeString("payload");
+                return true;
+            }
             OcrResult result = engine.recognize(gray, width, height);
             if (result == null || result.text == null
                     || result.text.length() > OcrProtocol.MAX_TEXT_CHARS
