@@ -46,6 +46,48 @@ public final class CoreTests {
         testFormulaPlacementV115();
         testMixedFormulaPlannerV115();
         testConverterMixedFormulaV115();
+        testOcrProtocolAndMetadataV116();
+        testOcrDictionaryAndDecoderV116();
+        testOcrLineRendererV116();
+        testOcrTextAlignerV116();
+        testOcrTextRefinerV116();
+        testConverterOcrIntegrationV116();
+        testPendingBatchV116();
+        testPartialErasureThenContinueV116();
+        testOcrGeometryAndPerCharGateV116();
+        testOcrShapeContractV117();
+        testFormulaTracerV118();
+        testSelectionModeAndPolicyV118();
+        testSelectionBatchV118();
+        testSelectionMathV118();
+        testSelectionMathConversionV118();
+        testSelectionBatchGroupAndMixedPlannerV118();
+        testSelectionHeadingAndBoundsV118();
+        testSelectionSimpleFormulaV118();
+        testSelectionGroupContractV118();
+        testSelectionMathContextV118();
+        testTextRunGuardV118();
+        testSelectionMixedAndTextV118();
+        testSelectionDeviceCasesV118();
+        testSelectionSingleRowTextV118();
+        testSelectionEvidenceRulesV118();
+        testToolbarMasterAndPanelV118();
+        testToolbarVisibilityV118();
+        testConversionPreferencePersistenceR20();
+        testSelectionTextLineMaskV118();
+        testSelectionClusterFakeCjkV118();
+        testSelectionRegressionSetV118();
+        testSelectionAnchorAndLongLineV118();
+        testSelectionAnnotationLineV118();
+        testSelectionAnnotatedLineKeepV118();
+        testConverterFormulaVectorV118();
+        testSelectionOcrFallbackR21();
+        testSelectionFormulaFallbackR21();
+        testHandwrittenMathGlyphsR22();
+        testHandwrittenFormulaRendererR22();
+        testHandwrittenGlyphsR23();
+        testHandwrittenFormulaRendererR23();
+        testHandwrittenFormulaR24();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -120,6 +162,18 @@ public final class CoreTests {
                 }
             }
             return false;
+        }
+
+        List<Stroke> removedRefs() {
+            ArrayList<Stroke> out = new ArrayList<Stroke>();
+            for (String op : ops) {
+                if (!op.startsWith("remove:")) continue;
+                String id = op.substring("remove:".length());
+                for (Stroke s : objects) {
+                    if (s.id.equals(id)) { out.add(s); break; }
+                }
+            }
+            return out;
         }
 
         boolean sameElements(List<Stroke> expected) {
@@ -398,13 +452,19 @@ public final class CoreTests {
         int renderCount = 0;
         boolean mixedEnabled = false;
         boolean formulaEnabled = false;
+        final HashSet<Character> missingGlyphs = new HashSet<Character>();
+        Converter.TextRefiner<Stroke> textRefiner;
         String latex = "";
         boolean formulaBuildNull = false;
         boolean formulaBuildThrows = false;
+        List<Stroke> formulaOverride = null;
         boolean formulaThrow = false;
         final List<String> formulaFailures = new ArrayList<String>();
         final List<Integer> formulaColors = new ArrayList<Integer>();
         final List<String> formulaBoxes = new ArrayList<String>();
+        final List<String> selectionObserverEvents = new ArrayList<String>();
+        final List<String> selectionDecisions = new ArrayList<String>();
+        final List<String> formulaDecisions = new ArrayList<String>();
         Converter.Outcome outcome;
 
         Fixture(List<Stroke> strokes, int... startsEnds) {
@@ -442,6 +502,7 @@ public final class CoreTests {
             Converter.GlyphFactory<Stroke> glyph = new Converter.GlyphFactory<Stroke>() {
                 @Override public boolean hasGlyph(char ch) {
                     calls.add("hasGlyph:" + ch);
+                    if (missingGlyphs.contains(ch)) return false;
                     return hasGlyph;
                 }
                 @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) throws Exception {
@@ -502,6 +563,7 @@ public final class CoreTests {
                     formulaColors.add(color);
                     formulaBoxes.add(Math.round(box.width()) + "x" + Math.round(box.height()));
                     if (formulaBuildNull) return null;
+                    if (formulaOverride != null) return new ArrayList<Stroke>(formulaOverride);
                     ArrayList<Stroke> list = new ArrayList<Stroke>();
                     list.add(new Stroke("formula-image", Arrays.asList(
                             new Geom.Point(box.left, box.top),
@@ -510,10 +572,164 @@ public final class CoreTests {
                 }
             };
             Converter<Stroke> converter = new Converter<Stroke>(rec, glyph, page, adapter, obs,
-                    formulaFactory, formulaDiagnostics, mixedEnabled, formulaEnabled);
+                    formulaFactory, formulaDiagnostics, mixedEnabled, formulaEnabled,
+                    null, null, textRefiner);
             outcome = converter.convertLine(strokes);
             calls.add("pageOps:" + page.ops.size());
             return outcome;
+        }
+
+        Converter.SelectionOutcome<Stroke> runSelection() {
+            return runSelection(true);
+        }
+
+        Converter.SelectionOutcome<Stroke> runSelection(final boolean allowFormula) {
+            return runSelection(allowFormula, false);
+        }
+
+        Converter.SelectionOutcome<Stroke> runSelection(final boolean allowFormula,
+                final boolean ignoreMathMask) {
+            Converter.StrokeAdapter<Stroke> adapter = new Converter.StrokeAdapter<Stroke>() {
+                @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                @Override public int color(Stroke s) { return s.color; }
+            };
+            Converter.Recognizer<Stroke> rec = new Converter.Recognizer<Stroke>() {
+                @Override public Converter.Recognition recognize(List<Stroke> candidates) {
+                    calls.add("recognize:" + candidates.size());
+                    Converter.Recognition r = new Converter.Recognition();
+                    r.text = recText;
+                    r.candidates = new String[]{recText};
+                    r.start = recStart.clone();
+                    r.end = recEnd.clone();
+                    return r;
+                }
+            };
+            Converter.GlyphFactory<Stroke> glyph = new Converter.GlyphFactory<Stroke>() {
+                @Override public boolean hasGlyph(char ch) { return true; }
+                @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) {
+                    renderCount++;
+                    calls.add("render:" + ch);
+                    ArrayList<StrokeSpec> list = new ArrayList<StrokeSpec>();
+                    list.add(new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, 2f,
+                            new float[]{cell.centerX() - 5f, cell.centerX() + 5f},
+                            new float[]{cell.centerY(), cell.centerY()},
+                            new float[]{0.9f, 0.9f}, new int[]{0, 8}));
+                    return list;
+                }
+                @Override public Stroke create(StrokeSpec spec) {
+                    calls.add("create");
+                    List<Geom.Point> pts = new ArrayList<Geom.Point>();
+                    for (int i = 0; i < spec.xs.length; i++) {
+                        pts.add(new Geom.Point(spec.xs[i], spec.ys[i]));
+                    }
+                    return new Stroke("g" + calls.size(), pts, spec.color);
+                }
+            };
+            Converter.FormulaFactory<Stroke> formulaFactory =
+                    new Converter.FormulaFactory<Stroke>() {
+                @Override public String recognizeLatex(List<Stroke> strokes) {
+                    calls.add("latex:" + strokes.size());
+                    return latex;
+                }
+                @Override public List<Stroke> buildObjects(String value, Geom.Box box, int color) {
+                    calls.add("buildFormula:" + value);
+                    if (formulaOverride != null) return new ArrayList<Stroke>(formulaOverride);
+                    ArrayList<Stroke> list = new ArrayList<Stroke>();
+                    list.add(new Stroke("formula-object", Arrays.asList(
+                            new Geom.Point(box.left, box.top),
+                            new Geom.Point(box.right, box.bottom)), color));
+                    return list;
+                }
+            };
+            Replacement.Observer<Stroke> selectionObserver = new Replacement.Observer<Stroke>() {
+                @Override public void beforeRemove(List<Stroke> originals, List<Stroke> additions) {
+                    selectionObserverEvents.add("before:" + originals.size() + "->" + additions.size());
+                }
+                @Override public void onCommitted(List<Stroke> originals, List<Stroke> additions) {
+                    selectionObserverEvents.add("committed");
+                }
+                @Override public void onRolledBack(List<Stroke> originals, List<Stroke> additions,
+                        boolean complete) {
+                    selectionObserverEvents.add("rolledBack:" + complete);
+                }
+            };
+            Converter<Stroke> converter = new Converter<Stroke>(rec, glyph, page, adapter,
+                    selectionObserver, formulaFactory, null, true, true, null, null, textRefiner);
+            converter.setDecisionSink(new Converter.DecisionSink() {
+                @Override public void onSelectionDecision(String scope, int cjkChars,
+                        int cjkMapped, boolean textEvidence, boolean singleRowText) {
+                    selectionDecisions.add(scope + ":cjk=" + cjkChars + ":mapped=" + cjkMapped
+                            + ":evidence=" + textEvidence + ":single=" + singleRowText);
+                }
+                @Override public void onFormulaDecision(String scope, boolean accepted,
+                        String reason) {
+                    formulaDecisions.add(scope + ":" + accepted + ":" + reason);
+                }
+            });
+            Converter.SelectionOutcome<Stroke> out =
+                    converter.convertSelectionLine(strokes, allowFormula, ignoreMathMask);
+            outcome = out.outcome;
+            return out;
+        }
+
+        Converter.SelectionOutcome<Stroke> runSelectionGroup() {
+            Converter.StrokeAdapter<Stroke> adapter = new Converter.StrokeAdapter<Stroke>() {
+                @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                @Override public int color(Stroke s) { return s.color; }
+            };
+            Converter.Recognizer<Stroke> rec = new Converter.Recognizer<Stroke>() {
+                @Override public Converter.Recognition recognize(List<Stroke> candidates) {
+                    calls.add("recognize:" + candidates.size());
+                    Converter.Recognition r = new Converter.Recognition();
+                    r.text = recText;
+                    r.candidates = new String[]{recText};
+                    r.start = recStart.clone();
+                    r.end = recEnd.clone();
+                    return r;
+                }
+            };
+            Converter.GlyphFactory<Stroke> glyph = new Converter.GlyphFactory<Stroke>() {
+                @Override public boolean hasGlyph(char ch) { return true; }
+                @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) {
+                    renderCount++;
+                    calls.add("render:" + ch);
+                    ArrayList<StrokeSpec> list = new ArrayList<StrokeSpec>();
+                    list.add(new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, 2f,
+                            new float[]{cell.centerX() - 5f, cell.centerX() + 5f},
+                            new float[]{cell.centerY(), cell.centerY()},
+                            new float[]{0.9f, 0.9f}, new int[]{0, 8}));
+                    return list;
+                }
+                @Override public Stroke create(StrokeSpec spec) {
+                    calls.add("create");
+                    List<Geom.Point> pts = new ArrayList<Geom.Point>();
+                    for (int i = 0; i < spec.xs.length; i++) {
+                        pts.add(new Geom.Point(spec.xs[i], spec.ys[i]));
+                    }
+                    return new Stroke("g" + calls.size(), pts, spec.color);
+                }
+            };
+            Converter.FormulaFactory<Stroke> formulaFactory =
+                    new Converter.FormulaFactory<Stroke>() {
+                @Override public String recognizeLatex(List<Stroke> strokes) {
+                    calls.add("latex:" + strokes.size());
+                    return latex;
+                }
+                @Override public List<Stroke> buildObjects(String value, Geom.Box box, int color) {
+                    calls.add("buildFormula:" + value);
+                    if (formulaOverride != null) return new ArrayList<Stroke>(formulaOverride);
+                    ArrayList<Stroke> list = new ArrayList<Stroke>();
+                    list.add(new Stroke("formula-object", Arrays.asList(
+                            new Geom.Point(box.left, box.top),
+                            new Geom.Point(box.right, box.bottom)), color));
+                    return list;
+                }
+            };
+            Converter<Stroke> converter = new Converter<Stroke>(rec, glyph, page, adapter, null,
+                    formulaFactory, null, true, true, null, null, textRefiner);
+            Converter.SelectionOutcome<Stroke> out = converter.convertSelectionGroup(strokes);
+            outcome = out == null ? null : out.outcome;
+            return out;
         }
     }
 
@@ -695,6 +911,12 @@ public final class CoreTests {
                 "formula toggle op allowed (gated, default off)");
         check(ControlProtocol.isAllowedOp(ControlProtocol.OP_INK_STYLE), "ink style op allowed");
         check(ControlProtocol.isAllowedOp(ControlProtocol.OP_MIXED), "mixed toggle op allowed");
+        check(ControlProtocol.isAllowedOp(ControlProtocol.OP_SELECTION_MODE),
+                "v118: selection mode op allowed");
+        check("selectionmode".equals(ControlProtocol.OP_SELECTION_MODE),
+                "v118: selection mode op name");
+        check("selectionMode".equals(ControlProtocol.EXTRA_SELECTION_MODE),
+                "v118: selection mode extra name");
         check(!ControlProtocol.isAllowedOp("addstroke2"), "unknown op rejected");
         check(!ControlProtocol.isAllowedOp("redall"), "legacy page mutation op rejected");
         checkEq(ControlProtocol.EXTRA_OP, "op", "op extra key");
@@ -2817,5 +3039,4637 @@ public final class CoreTests {
         check(!offOut.converted && !offOut.failed, "v115 mixed formula: mixed off keeps line");
         check(mixedOff.page.sameElements(orig) && mixedOff.page.ops.isEmpty(),
                 "v115 mixed formula: mixed off keeps all ink");
+    }
+
+    // ---------- v116: offline PP-OCRv5 text refinement ----------
+
+    private static final class FakeOcrClient implements OcrClient {
+        OcrResponse response;
+        boolean throwsError;
+        int calls;
+        LineImage lastImage;
+
+        @Override public OcrResponse recognize(LineImage image, long timeoutMs) {
+            calls++;
+            lastImage = image;
+            if (throwsError) throw new RuntimeException("ocr failed");
+            return response;
+        }
+    }
+
+    private static List<List<Geom.Point>> threeCharPoints() {
+        ArrayList<List<Geom.Point>> pts = new ArrayList<List<Geom.Point>>();
+        float[] centers = new float[]{100f, 300f, 500f};
+        for (int i = 0; i < 3; i++) {
+            float cx = centers[i];
+            pts.add(Arrays.asList(new Geom.Point(cx - 30f, 20f),
+                    new Geom.Point(cx + 30f, 20f),
+                    new Geom.Point(cx, 110f)));
+        }
+        return pts;
+    }
+
+    private static OcrResult ocrForCenters(String text, float lineConf,
+            List<List<Geom.Point>> points, float[] charSteady, float charConf) {
+        LineImage image = OcrLineRenderer.render(points);
+        check(image != null, "ocr test: line image renders");
+        float[] centers = new float[points.size()];
+        for (int i = 0; i < points.size(); i++) {
+            Geom.Box b = Geom.bbox(points.get(i));
+            centers[i] = image.projectX(b.centerX());
+        }
+        float[] cc = new float[text.length()];
+        float[] cs = new float[text.length()];
+        float[] ce = new float[text.length()];
+        for (int i = 0; i < text.length(); i++) {
+            cc[i] = charConf;
+            float c = (charSteady != null && i < charSteady.length) ? charSteady[i] : centers[i];
+            cs[i] = c - 0.03f;
+            ce[i] = c + 0.03f;
+        }
+        float[] cm = new float[text.length()];
+        for (int i = 0; i < cm.length; i++) cm[i] = charConf * 0.9f;
+        return new OcrResult(text, lineConf, cc, cm, cs, ce);
+    }
+
+    private static OcrResult ocrFromCenters(String text, float lineConf,
+            float[] centers, float charConf) {
+        float[] cc = new float[text.length()];
+        float[] cm = new float[text.length()];
+        float[] cs = new float[text.length()];
+        float[] ce = new float[text.length()];
+        for (int i = 0; i < text.length(); i++) {
+            cc[i] = charConf;
+            cm[i] = charConf * 0.9f;
+            cs[i] = centers[i] - 0.03f;
+            ce[i] = centers[i] + 0.03f;
+        }
+        return new OcrResult(text, lineConf, cc, cm, cs, ce);
+    }
+
+    private static Converter.Recognition hwr(String text, int[] start, int[] end) {
+        Converter.Recognition r = new Converter.Recognition();
+        r.text = text;
+        r.candidates = new String[]{text};
+        r.start = start;
+        r.end = end;
+        return r;
+    }
+
+    private static void testOcrProtocolAndMetadataV116() {
+        checkEq(OcrProtocol.OUTPUT_DIM, 18385, "v116: model output dim = blank + dict + space");
+        checkEq(OcrProtocol.DICT_ENTRIES + 2, OcrProtocol.OUTPUT_DIM, "v116: dict/output dim consistency");
+        checkEq(OcrProtocol.MODEL_SHA256.length(), 64, "v116: model sha256 length");
+        checkEq(OcrProtocol.DICT_SHA256.length(), 64, "v116: dict sha256 length");
+        checkEq(OcrProtocol.MAX_IMAGE_BYTES, OcrProtocol.MAX_IMAGE_WIDTH * OcrProtocol.MAX_IMAGE_HEIGHT,
+                "v116: image byte cap bounded");
+        check(OcrProtocol.PEN_WIDTH == 4.8f, "v116: shared pen width 4.8px");
+        checkEq(OcrProtocol.LINE_HEIGHT, 112, "v116: shared line height = ink 100 + 2*margin 6");
+        checkEq(OcrProtocol.LINE_MARGIN, 6, "v116: thin line margin");
+        checkEq(OcrProtocol.REQUEST_TIMEOUT_MS, 800, "v116: request wait bound");
+        check(OcrProtocol.HOST_PACKAGE.equals("com.samsung.android.app.notes"), "v116: host package allow-list");
+        check(OcrProtocol.MODULE_PACKAGE.equals("com.ruisui.fangsong"), "v116: module package allow-list");
+        check("1.19.2".equals(OcrProtocol.ONNXRUNTIME_VERSION), "v116: pinned ORT version");
+    }
+
+    private static void testOcrDictionaryAndDecoderV116() {
+        List<String> small = Arrays.asList("一", "二", "三");
+        String[] tokens = OcrDictionary.buildTokens(small);
+        checkEq(tokens.length, 5, "v116: tokens = blank + dict + space");
+        check(tokens[0] == null, "v116: index 0 is blank");
+        checkEq(tokens[1], "一", "v116: dict offset 1");
+        checkEq(tokens[4], " ", "v116: last token is space");
+        try {
+            checkEq(OcrDictionary.parse("　\n一\n二\n三\n").size(), 4, "v116: dict text parse");
+        } catch (Exception e) {
+            check(false, "v116: dict text parse threw " + e);
+        }
+        try {
+            OcrDictionary.parse("\n");
+            check(false, "v116: empty dictionary rejected");
+        } catch (Exception expected) { passed++; }
+
+        // classes = 5 (blank + 3 + space). Sequence: 一,一,blank,一,二,blank,space
+        int T = 7;
+        float[] logits = new float[T * 5];
+        int[] labels = new int[]{1, 1, 0, 1, 2, 0, 4};
+        for (int t = 0; t < T; t++) {
+            for (int c = 0; c < 5; c++) logits[t * 5 + c] = 0.01f;
+            logits[t * 5 + labels[t]] = 0.9f - t * 0.01f;
+        }
+        OcrResult r = OcrCtcDecoder.decode(logits, T, 5, small);
+        checkEq(r.text, "一一二 ", "v116: CTC collapses repeats and keeps blank-separated repeat");
+        check(r.confidence > 0.8f && r.confidence < 0.95f, "v116: CTC mean confidence");
+        checkEq(r.charConfidence.length, 4, "v116: per-token confidence count");
+        check(r.charStartX[0] < r.charStartX[1] && r.charStartX[1] < r.charStartX[2],
+                "v116: CTC x positions monotonic");
+        check(r.charEndX[3] > r.charEndX[2], "v116: CTC end positions monotonic");
+
+        float[] blanks = new float[3 * 5];
+        for (int t = 0; t < 3; t++) blanks[t * 5] = 0.99f;
+        OcrResult empty = OcrCtcDecoder.decode(blanks, 3, 5, small);
+        checkEq(empty.text, "", "v116: blank-only decodes empty");
+        checkEq(empty.confidence, 0f, "v116: empty confidence zero");
+        try {
+            OcrCtcDecoder.decode(new float[3 * 4], 3, 4, small);
+            check(false, "v116: wrong output classes rejected");
+        } catch (IllegalArgumentException expected) { passed++; }
+    }
+
+    private static void testOcrLineRendererV116() {
+        List<List<Geom.Point>> pts = threeCharPoints();
+        LineImage image = OcrLineRenderer.render(pts);
+        check(image != null, "v116: renderer returns image");
+        checkEq(image.height, OcrProtocol.LINE_HEIGHT, "v116: renderer canvas height");
+        checkEq(image.gray.length, image.width * image.height, "v116: renderer payload length");
+        check(image.width > 2 * OcrProtocol.LINE_MARGIN, "v116: renderer has margins");
+        check(image.width <= OcrProtocol.MAX_IMAGE_WIDTH, "v116: renderer width bounded");
+        int ink = 0;
+        for (byte b : image.gray) if ((b & 0xff) < 250) ink++;
+        check(ink > 100, "v116: renderer produced ink");
+        float x0 = image.projectX(100f);
+        float x1 = image.projectX(300f);
+        float x2 = image.projectX(500f);
+        check(x0 > 0f && x0 < x1 && x1 < x2 && x2 < 1f, "v116: renderer projection monotonic");
+        check(OcrLineRenderer.render(new ArrayList<List<Geom.Point>>()) == null,
+                "v116: renderer rejects empty");
+        ArrayList<List<Geom.Point>> invalid = new ArrayList<List<Geom.Point>>();
+        invalid.add(Arrays.asList(new Geom.Point(Float.NaN, 0f), new Geom.Point(1f, 1f)));
+        check(OcrLineRenderer.render(invalid) == null, "v116: renderer rejects non-finite point");
+        ArrayList<List<Geom.Point>> tooMany = new ArrayList<List<Geom.Point>>();
+        for (int i = 0; i <= OcrProtocol.MAX_RENDER_STROKES; i++) {
+            tooMany.add(Arrays.asList(new Geom.Point(i, 0f), new Geom.Point(i, 1f)));
+        }
+        check(OcrLineRenderer.render(tooMany) == null, "v116: renderer rejects too many strokes");
+        ArrayList<List<Geom.Point>> hugePoints = new ArrayList<List<Geom.Point>>();
+        ArrayList<Geom.Point> one = new ArrayList<Geom.Point>();
+        for (int i = 0; i <= OcrProtocol.MAX_RENDER_POINTS; i++) one.add(new Geom.Point(i, i % 10));
+        hugePoints.add(one);
+        check(OcrLineRenderer.render(hugePoints) == null, "v116: renderer rejects too many points");
+        ArrayList<List<Geom.Point>> wide = new ArrayList<List<Geom.Point>>();
+        wide.add(Arrays.asList(new Geom.Point(0f, 0f), new Geom.Point(100000f, 10f)));
+        LineImage wideImg = OcrLineRenderer.render(wide);
+        check(wideImg != null && wideImg.width <= OcrProtocol.MAX_IMAGE_WIDTH,
+                "v116: renderer clamps very wide line");
+    }
+
+    private static void testOcrTextAlignerV116() {
+        List<List<Geom.Point>> pts = threeCharPoints();
+        LineImage image = OcrLineRenderer.render(pts);
+        check(image != null, "v116 align: image");
+        float[] hwrCenters = new float[3];
+        for (int i = 0; i < 3; i++) hwrCenters[i] = image.projectX(Geom.bbox(pts.get(i)).centerX());
+
+        Converter.Recognition h1 = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        OcrResult o1 = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
+        OcrTextAligner.Result r1 = OcrTextAligner.align(h1, pts, OcrResponse.ok(o1), image);
+        check(r1.applied, "v116 align: one-to-one refine applied");
+        checkEq(r1.recognition.text, "卢玉倩", "v116 align: OCR 倩 drives 清->倩");
+        checkEq(r1.changed, 1, "v116 align: changed count");
+        checkEq(r1.recognition.start[0], 0, "v116 align: HWR map preserved");
+        checkEq(r1.recognition.end[2], 2, "v116 align: HWR end preserved");
+        check(r1.recognition.start != h1.start, "v116 align: arrays copied not aliased");
+
+        // Neither 倩 nor 情 is hardcoded: both directions follow the OCR text.
+        Converter.Recognition h2 = hwr("卢玉情", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        OcrResult o2 = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
+        OcrTextAligner.Result r2 = OcrTextAligner.align(h2, pts, OcrResponse.ok(o2), image);
+        check(r2.applied && "卢玉倩".equals(r2.recognition.text),
+                "v116 align: OCR 倩 refines HWR 情 without global mapping");
+        OcrResult o3 = ocrForCenters("卢玉情", 0.95f, pts, null, 0.95f);
+        OcrTextAligner.Result r3 = OcrTextAligner.align(h1, pts, OcrResponse.ok(o3), image);
+        check(r3.applied && "卢玉情".equals(r3.recognition.text),
+                "v116 align: OCR 情 refines HWR 倩 without global mapping");
+
+        // Character count mismatch: never divide strokes by OCR char count.
+        OcrResult shortOcr = new OcrResult("卢玉", 0.95f, new float[]{0.9f, 0.9f},
+                new float[]{hwrCenters[0] - 0.02f, hwrCenters[1] - 0.02f},
+                new float[]{hwrCenters[0] + 0.02f, hwrCenters[1] + 0.02f});
+        OcrTextAligner.Result r4 = OcrTextAligner.align(h1, pts, OcrResponse.ok(shortOcr), image);
+        check(!r4.applied && "ocr_count_mismatch".equals(r4.reason),
+                "v116 align: OCR char count mismatch falls back");
+        check(r4.recognition == h1, "v116 align: mismatch returns original recognition");
+        float[] c4 = new float[]{hwrCenters[0], hwrCenters[1], hwrCenters[2], 0.99f};
+        OcrResult longOcr = new OcrResult("卢玉倩倩", 0.95f, new float[]{0.9f, 0.9f, 0.9f, 0.9f},
+                new float[]{c4[0] - 0.02f, c4[1] - 0.02f, c4[2] - 0.02f, 0.97f},
+                new float[]{c4[0] + 0.02f, c4[1] + 0.02f, c4[2] + 0.02f, 1.0f});
+        OcrTextAligner.Result r5 = OcrTextAligner.align(h1, pts, OcrResponse.ok(longOcr), image);
+        check(!r5.applied && "ocr_count_mismatch".equals(r5.reason),
+                "v116 align: longer OCR text falls back");
+
+        // Low confidence (line and per-character).
+        OcrResult lowLine = ocrForCenters("卢玉倩", 0.30f, pts, null, 0.95f);
+        check("low_confidence".equals(OcrTextAligner.align(h1, pts, OcrResponse.ok(lowLine), image).reason),
+                "v116 align: line mean below the coarse floor rejected");
+        OcrResult lowChar = new OcrResult("卢玉倩", 0.9f, new float[]{0.9f, 0.9f, 0.2f},
+                new float[]{hwrCenters[0] - 0.02f, hwrCenters[1] - 0.02f, hwrCenters[2] - 0.02f},
+                new float[]{hwrCenters[0] + 0.02f, hwrCenters[1] + 0.02f, hwrCenters[2] + 0.02f});
+        check("low_char_confidence".equals(
+                        OcrTextAligner.align(h1, pts, OcrResponse.ok(lowChar), image).reason),
+                "v116 align: low char confidence rejected");
+
+        // Geometry mismatch and non-monotonic CTC x.
+        OcrResult shifted = new OcrResult("卢玉倩", 0.95f,
+                new float[]{0.95f, 0.95f, 0.95f},
+                new float[]{hwrCenters[0] - 0.02f, hwrCenters[1] - 0.02f, hwrCenters[2] - 0.35f},
+                new float[]{hwrCenters[0] + 0.02f, hwrCenters[1] + 0.02f, hwrCenters[2] - 0.15f});
+        OcrTextAligner.Result rg = OcrTextAligner.align(h1, pts, OcrResponse.ok(shifted), image);
+        check(!rg.applied && rg.reason.startsWith("geometry"),
+                "v116 align: misplaced CTC centre rejected");
+        OcrResult reversed = new OcrResult("卢玉倩", 0.95f,
+                new float[]{0.95f, 0.95f, 0.95f},
+                new float[]{hwrCenters[0] - 0.02f, hwrCenters[2] - 0.02f, hwrCenters[1] - 0.02f},
+                new float[]{hwrCenters[0] + 0.02f, hwrCenters[2] + 0.02f, hwrCenters[1] + 0.02f});
+        OcrTextAligner.Result ro = OcrTextAligner.align(h1, pts, OcrResponse.ok(reversed), image);
+        check(!ro.applied && ro.reason.startsWith("geometry"),
+                "v116 align: out-of-order/misplaced OCR centres rejected");
+
+        // Bad / overlapping HWR map.
+        Converter.Recognition overlap = hwr("卢玉清", new int[]{0, 0, 2}, new int[]{0, 0, 2});
+        OcrTextAligner.Result r6 = OcrTextAligner.align(overlap, pts, OcrResponse.ok(o1), image);
+        check(!r6.applied && "hwr_map_overlap".equals(r6.reason), "v116 align: overlapping HWR map rejected");
+        Converter.Recognition noMap = hwr("卢玉清", null, null);
+        check(!OcrTextAligner.align(noMap, pts, OcrResponse.ok(o1), image).applied,
+                "v116 align: missing HWR map rejected");
+        Converter.Recognition badRange = hwr("卢玉清", new int[]{0, 1, 99}, new int[]{0, 1, 99});
+        check("hwr_map_invalid".equals(
+                        OcrTextAligner.align(badRange, pts, OcrResponse.ok(o1), image).reason),
+                "v116 align: out-of-range HWR map rejected");
+
+        // Punctuation/other visible positions keep HWR character; only CJK is driven by OCR.
+        List<List<Geom.Point>> p6 = new ArrayList<List<Geom.Point>>();
+        p6.add(Arrays.asList(new Geom.Point(60f, 30f), new Geom.Point(100f, 30f), new Geom.Point(80f, 100f)));
+        p6.add(Arrays.asList(new Geom.Point(105f, 35f), new Geom.Point(112f, 100f)));
+        p6.add(Arrays.asList(new Geom.Point(220f, 30f), new Geom.Point(250f, 100f)));
+        p6.add(Arrays.asList(new Geom.Point(360f, 30f), new Geom.Point(400f, 100f)));
+        p6.add(Arrays.asList(new Geom.Point(480f, 30f), new Geom.Point(540f, 30f), new Geom.Point(510f, 100f)));
+        p6.add(Arrays.asList(new Geom.Point(545f, 35f), new Geom.Point(555f, 100f)));
+        LineImage img6 = OcrLineRenderer.render(p6);
+        check(img6 != null, "v116 align: six stroke image");
+        Geom.Box b0 = Geom.bbox(p6.get(0)); b0.include(Geom.bbox(p6.get(1)));
+        Geom.Box b1 = Geom.bbox(p6.get(2));
+        Geom.Box b2 = Geom.bbox(p6.get(3));
+        Geom.Box b3 = Geom.bbox(p6.get(4)); b3.include(Geom.bbox(p6.get(5)));
+        float[] c6 = new float[]{img6.projectX(b0.centerX()), img6.projectX(b1.centerX()),
+                img6.projectX(b2.centerX()), img6.projectX(b3.centerX())};
+        Converter.Recognition hMix = hwr("中，a文", new int[]{0, 2, 3, 4}, new int[]{1, 2, 3, 5});
+        OcrResult oMix = ocrFromCenters("国.a学", 0.95f, c6, 0.95f);
+        OcrTextAligner.Result rmix = OcrTextAligner.align(hMix, p6, OcrResponse.ok(oMix), img6);
+        check(rmix.applied, "v116 align: mixed punctuation/latin line accepted");
+        checkEq(rmix.recognition.text, "国，a学", "v116 align: only mapped CJK positions refined");
+        checkEq(rmix.recognition.start[1], 2, "v116 align: punctuation stroke range preserved");
+        Converter.Recognition hFormula = hwr("中f", new int[]{0, 2}, new int[]{1, 3});
+        List<List<Geom.Point>> p4 = p6.subList(0, 4);
+        LineImage img4 = OcrLineRenderer.render(p4);
+        Geom.Box fb = Geom.bbox(p4.get(2)); fb.include(Geom.bbox(p4.get(3)));
+        float cf0 = img4.projectX(b0.centerX());
+        float cf1 = img4.projectX(fb.centerX());
+        OcrResult oF2 = ocrFromCenters("国情", 0.95f, new float[]{cf0, cf1}, 0.95f);
+        OcrTextAligner.Result rf2 = OcrTextAligner.align(hFormula, p4, OcrResponse.ok(oF2), img4);
+        check(rf2.applied && "国f".equals(rf2.recognition.text),
+                "v116 align: adjacent formula position keeps HWR char");
+        checkEq(rf2.changed, 1, "v116 align: formula position not replaced by OCR CJK");
+
+        // Failure envelopes.
+        check(OcrTextAligner.align(h1, pts,
+                        OcrResponse.failure(OcrProtocol.STATUS_TIMEOUT, "timeout"), image)
+                        .reason.startsWith("ocr_timeout:"),
+                "v116 align: timeout fallback reason");
+        check(OcrTextAligner.align(h1, pts,
+                        OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "dead"), image)
+                        .reason.startsWith("ocr_unavailable:"),
+                "v116 align: service death fallback reason");
+        check(OcrTextAligner.align(h1, pts,
+                        OcrResponse.failure(OcrProtocol.STATUS_BUSY, "busy"), image)
+                        .reason.startsWith("ocr_busy:"),
+                "v116 align: busy fallback reason");
+        // Detailed failure categories must survive into the log reason
+        // without ever carrying handwriting text; arbitrary detail is filtered.
+        String errReason = OcrTextAligner.align(h1, pts,
+                OcrResponse.failure(OcrProtocol.STATUS_ERROR,
+                        "OrtException: shape mismatch 卢玉倩\n"), image).reason;
+        check(errReason.startsWith("ocr_error:OrtException"), "v117 align: error class in reason");
+        check(!errReason.contains("卢") && !errReason.contains("\n")
+                        && errReason.length() < 80,
+                "v117 align: reason detail is sanitized ASCII and bounded");
+        check(errReason.contains("shape_mismatch"), "v117 align: printable detail kept");
+
+        // OCR response shape mismatch (e.g. surrogate token arrays) rejected.
+        OcrResult badShape = new OcrResult("卢玉倩", 0.95f, new float[]{0.9f},
+                new float[]{0.2f}, new float[]{0.3f});
+        check("ocr_shape_mismatch".equals(
+                        OcrTextAligner.align(h1, pts, OcrResponse.ok(badShape), image).reason),
+                "v116 align: OCR shape mismatch rejected");
+    }
+
+    private static void testOcrTextRefinerV116() {
+        List<List<Geom.Point>> pts = threeCharPoints();
+        LineImage img = OcrLineRenderer.render(pts);
+        OcrResult o = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
+        FakeOcrClient client = new FakeOcrClient();
+        client.response = OcrResponse.ok(o);
+        final List<String> events = new ArrayList<String>();
+        OcrTextRefiner<Stroke> refiner = new OcrTextRefiner<Stroke>(client,
+                new OcrTextRefiner.Listener() {
+                    @Override public void onOcrResult(boolean applied, String reason, int changed, long elapsedMs) {
+                        events.add(applied + ":" + reason + ":" + changed);
+                    }
+                });
+        Converter.Recognition h = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        Converter.Recognition refined = refiner.refine(new ArrayList<Stroke>(), pts, h);
+        checkEq(refined.text, "卢玉倩", "v116 refiner: renders, calls client and aligns");
+        checkEq(client.calls, 1, "v116 refiner: one client call");
+        check(client.lastImage != null && client.lastImage.gray.length <= OcrProtocol.MAX_IMAGE_BYTES,
+                "v116 refiner: image bounded");
+        checkEq(events.size(), 1, "v116 refiner: listener called once");
+        check(events.get(0).startsWith("true:aligned"), "v116 refiner: listener outcome applied");
+
+        FakeOcrClient failing = new FakeOcrClient();
+        failing.throwsError = true;
+        OcrTextRefiner<Stroke> r2 = new OcrTextRefiner<Stroke>(failing, null);
+        Converter.Recognition fb = r2.refine(new ArrayList<Stroke>(), pts, h);
+        check(fb == h, "v116 refiner: exception returns original HWR recognition");
+        FakeOcrClient timeout = new FakeOcrClient();
+        timeout.response = OcrResponse.failure(OcrProtocol.STATUS_TIMEOUT, "timeout");
+        Converter.Recognition fb2 = new OcrTextRefiner<Stroke>(timeout, null)
+                .refine(new ArrayList<Stroke>(), pts, h);
+        check(fb2 == h, "v116 refiner: timeout returns original HWR recognition");
+        FakeOcrClient notCalled = new FakeOcrClient();
+        ArrayList<List<Geom.Point>> bad = new ArrayList<List<Geom.Point>>();
+        bad.add(Arrays.asList(new Geom.Point(Float.NaN, 0f), new Geom.Point(1f, 1f)));
+        Converter.Recognition fb3 = new OcrTextRefiner<Stroke>(notCalled, null)
+                .refine(new ArrayList<Stroke>(), bad, h);
+        check(fb3 == h && notCalled.calls == 0, "v116 refiner: render failure skips client");
+        // Empty HWR text never calls OCR.
+        FakeOcrClient noHwr = new FakeOcrClient();
+        Converter.Recognition emptyHwr = hwr("", new int[0], new int[0]);
+        Converter.Recognition fb4 = new OcrTextRefiner<Stroke>(noHwr, null)
+                .refine(new ArrayList<Stroke>(), pts, emptyHwr);
+        check(fb4 == emptyHwr && noHwr.calls == 0, "v116 refiner: empty HWR skips OCR");
+    }
+
+    private static List<Stroke> namedStrokes(String[] ids, List<List<Geom.Point>> pts, int color) {
+        ArrayList<Stroke> list = new ArrayList<Stroke>();
+        for (int i = 0; i < pts.size(); i++) {
+            list.add(new Stroke(ids[i], pts.get(i), color));
+        }
+        return list;
+    }
+
+    private static void testConverterOcrIntegrationV116() {
+        // 1. OCR text drives glyph choice through the real Converter entry.
+        List<List<Geom.Point>> pts = threeCharPoints();
+        List<Stroke> orig = namedStrokes(new String[]{"s0", "s1", "s2"}, pts, 0xFF223344);
+        Fixture f = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        f.recText = "卢玉清";
+        OcrResult o = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
+        FakeOcrClient client = new FakeOcrClient();
+        client.response = OcrResponse.ok(o);
+        f.textRefiner = new OcrTextRefiner<Stroke>(client, null);
+        Converter.Outcome out = f.run();
+        check(out.converted, "v116 converter: OCR-refined line converts");
+        checkEq(out.text, "卢玉倩", "v116 converter: PP-OCRv5 text drives replacement");
+        boolean renderedQian = false;
+        for (String c : f.calls) if (c.startsWith("render:倩")) renderedQian = true;
+        check(renderedQian, "v116 converter: glyph rendered for OCR char 倩");
+        checkEq(f.page.objects.size(), 6, "v116 converter: 3 chars * 2 strokes added");
+        check(f.page.ops.get(0).startsWith("append:") && f.page.ops.get(f.page.ops.size() - 1).startsWith("remove:"),
+                "v116 converter: append-first transaction preserved with OCR");
+
+        // 2. OCR "情" is not globally turned into 倩.
+        Fixture fq = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        fq.recText = "卢玉清";
+        OcrResult oq = ocrForCenters("卢玉情", 0.95f, pts, null, 0.95f);
+        FakeOcrClient clientQ = new FakeOcrClient();
+        clientQ.response = OcrResponse.ok(oq);
+        fq.textRefiner = new OcrTextRefiner<Stroke>(clientQ, null);
+        Converter.Outcome outQ = fq.run();
+        check(outQ.converted && "卢玉情".equals(outQ.text), "v116 converter: 情 follows OCR, not hardcoded");
+        boolean renderedQing = false;
+        for (String c : fq.calls) if (c.startsWith("render:情")) renderedQing = true;
+        check(renderedQing, "v116 converter: glyph rendered for OCR char 情");
+
+        // 3. Count mismatch, timeout and exception fall back to original HWR flow.
+        Fixture mismatch = new Fixture(gongStrokes(), 0, 2);
+        mismatch.recText = "工";
+        OcrResult twoChars = new OcrResult("工工", 0.95f, new float[]{0.9f, 0.9f},
+                new float[]{0.2f, 0.6f}, new float[]{0.25f, 0.65f});
+        FakeOcrClient mc = new FakeOcrClient();
+        mc.response = OcrResponse.ok(twoChars);
+        mismatch.textRefiner = new OcrTextRefiner<Stroke>(mc, null);
+        Converter.Outcome outM = mismatch.run();
+        check(outM.converted && "工".equals(outM.text), "v116 converter: count mismatch falls back to HWR");
+        check(mc.calls == 1, "v116 converter: OCR was attempted once");
+
+        Fixture timeoutF = new Fixture(gongStrokes(), 0, 2);
+        timeoutF.recText = "工";
+        FakeOcrClient tc = new FakeOcrClient();
+        tc.response = OcrResponse.failure(OcrProtocol.STATUS_TIMEOUT, "timeout");
+        timeoutF.textRefiner = new OcrTextRefiner<Stroke>(tc, null);
+        Converter.Outcome outT = timeoutF.run();
+        check(outT.converted && "工".equals(outT.text), "v116 converter: timeout falls back to HWR");
+
+        Fixture throwF = new Fixture(gongStrokes(), 0, 2);
+        throwF.recText = "工";
+        FakeOcrClient ec = new FakeOcrClient();
+        ec.throwsError = true;
+        throwF.textRefiner = new OcrTextRefiner<Stroke>(ec, null);
+        Converter.Outcome outE = throwF.run();
+        check(outE.converted && "工".equals(outE.text), "v116 converter: OCR exception falls back to HWR");
+
+        // 4. Low confidence falls back to HWR.
+        Fixture lowF = new Fixture(gongStrokes(), 0, 2);
+        lowF.recText = "工";
+        OcrResult lowO = new OcrResult("工", 0.2f, new float[]{0.2f},
+                new float[]{0.45f}, new float[]{0.55f});
+        FakeOcrClient lc = new FakeOcrClient();
+        lc.response = OcrResponse.ok(lowO);
+        lowF.textRefiner = new OcrTextRefiner<Stroke>(lc, null);
+        Converter.Outcome outL = lowF.run();
+        check(outL.converted && "工".equals(outL.text), "v116 converter: low confidence falls back to HWR");
+
+        // 5. Missing glyph in OCR text keeps the original ink untouched.
+        Fixture missing = new Fixture(gongStrokes(), 0, 2);
+        missing.recText = "工";
+        missing.missingGlyphs.add('龘');
+        OcrResult missingO = new OcrResult("龘", 0.95f, new float[]{0.95f},
+                new float[]{0.9f}, new float[]{0.4f}, new float[]{0.6f});
+        FakeOcrClient missC = new FakeOcrClient();
+        missC.response = OcrResponse.ok(missingO);
+        missing.textRefiner = new OcrTextRefiner<Stroke>(missC, null);
+        Converter.Outcome outMiss = missing.run();
+        check(!outMiss.converted, "v116 converter: missing glyph does not convert");
+        check(missing.page.sameElements(gongStrokes()) || missing.page.objects.size() == 3,
+                "v116 converter: missing glyph keeps all original ink");
+        check(missing.page.ops.isEmpty(), "v116 converter: missing glyph has no page ops");
+
+        // 6. Mixed CJK + Latin: OCR refines CJK text but Latin ink is never removed.
+        List<List<Geom.Point>> mp = new ArrayList<List<Geom.Point>>();
+        mp.add(Arrays.asList(new Geom.Point(60f, 30f), new Geom.Point(120f, 30f), new Geom.Point(90f, 100f)));
+        mp.add(Arrays.asList(new Geom.Point(130f, 35f), new Geom.Point(140f, 100f)));
+        mp.add(Arrays.asList(new Geom.Point(280f, 30f), new Geom.Point(320f, 100f)));
+        mp.add(Arrays.asList(new Geom.Point(470f, 25f), new Geom.Point(510f, 45f), new Geom.Point(480f, 100f)));
+        mp.add(Arrays.asList(new Geom.Point(530f, 40f), new Geom.Point(540f, 90f)));
+        List<Stroke> mixStrokes = namedStrokes(new String[]{"c0", "c1", "lat", "c3", "c4"}, mp, 0xFF112233);
+        Fixture mix = new Fixture(mixStrokes, 0, 1, 2, 2, 3, 4);
+        mix.recText = "中a文";
+        mix.mixedEnabled = true;
+        LineImage mimg = OcrLineRenderer.render(mp);
+        Geom.Box mb0 = Geom.bbox(mp.get(0)); mb0.include(Geom.bbox(mp.get(1)));
+        Geom.Box mb1 = Geom.bbox(mp.get(2));
+        Geom.Box mb2 = Geom.bbox(mp.get(3)); mb2.include(Geom.bbox(mp.get(4)));
+        OcrResult mixO = ocrFromCenters("国a学", 0.95f, new float[]{
+                mimg.projectX(mb0.centerX()), mimg.projectX(mb1.centerX()),
+                mimg.projectX(mb2.centerX())}, 0.95f);
+        FakeOcrClient mixC = new FakeOcrClient();
+        mixC.response = OcrResponse.ok(mixO);
+        mix.textRefiner = new OcrTextRefiner<Stroke>(mixC, null);
+        Converter.Outcome outMix = mix.run();
+        check(outMix.converted, "v116 converter: mixed OCR line converts");
+        checkEq(outMix.text, "国/学", "v116 converter: mixed CJK runs refined by OCR");
+        checkEq(outMix.removed, 4, "v116 converter: only 4 CJK strokes removed");
+        boolean latinKept = false;
+        for (Stroke s : mix.page.objects) if ("lat".equals(s.id)) latinKept = true;
+        check(latinKept && !mix.page.ops.contains("remove:lat"),
+                "v116 converter: Latin stroke preserved in mixed line");
+
+        // 7. Adjacent punctuation stroke preserved; only CJK runs replaced.
+        Fixture punct = new Fixture(mixStrokes, 0, 1, 2, 2, 3, 4);
+        punct.recText = "中，文";
+        punct.mixedEnabled = true;
+        OcrResult punctO = ocrFromCenters("国.学", 0.95f, new float[]{
+                mimg.projectX(mb0.centerX()), mimg.projectX(mb1.centerX()),
+                mimg.projectX(mb2.centerX())}, 0.95f);
+        FakeOcrClient punctC = new FakeOcrClient();
+        punctC.response = OcrResponse.ok(punctO);
+        punct.textRefiner = new OcrTextRefiner<Stroke>(punctC, null);
+        Converter.Outcome outP = punct.run();
+        check(outP.converted && "国/学".equals(outP.text),
+                "v116 converter: punctuation-adjacent CJK runs converted");
+        checkEq(outP.removed, 4, "v116 converter: punctuation stroke kept");
+        boolean punctKept = false;
+        for (Stroke s : punct.page.objects) if ("lat".equals(s.id)) punctKept = true;
+        check(punctKept && !punct.page.ops.contains("remove:lat"),
+                "v116 converter: punctuation/other stroke stays in page");
+
+        // 8. Partial coverage: mapped CJK strokes convert, unmapped trailing ink stays.
+        List<List<Geom.Point>> pp2 = new ArrayList<List<Geom.Point>>();
+        pp2.add(Arrays.asList(new Geom.Point(80f, 30f), new Geom.Point(140f, 30f), new Geom.Point(110f, 100f)));
+        pp2.add(Arrays.asList(new Geom.Point(150f, 35f), new Geom.Point(160f, 100f)));
+        pp2.add(Arrays.asList(new Geom.Point(300f, 30f), new Geom.Point(360f, 100f)));
+        List<Stroke> partialStrokes = namedStrokes(new String[]{"p0", "p1", "extra"}, pp2, 0xFF112233);
+        Fixture partial = new Fixture(partialStrokes, 0, 1);
+        partial.recText = "中";
+        partial.mixedEnabled = true;
+        LineImage pimage = OcrLineRenderer.render(pp2);
+        Geom.Box pb0 = Geom.bbox(pp2.get(0)); pb0.include(Geom.bbox(pp2.get(1)));
+        OcrResult partialO = ocrFromCenters("国", 0.95f, new float[]{
+                pimage.projectX(pb0.centerX())}, 0.95f);
+        FakeOcrClient partialC = new FakeOcrClient();
+        partialC.response = OcrResponse.ok(partialO);
+        partial.textRefiner = new OcrTextRefiner<Stroke>(partialC, null);
+        Converter.Outcome outPartial = partial.run();
+        check(outPartial.converted && "国".equals(outPartial.text),
+                "v116 converter: partial coverage CJK refined");
+        checkEq(outPartial.removed, 2, "v116 converter: partial coverage removes only mapped strokes");
+        boolean extraKept = false;
+        for (Stroke s : partial.page.objects) if ("extra".equals(s.id)) extraKept = true;
+        check(extraKept && !partial.page.ops.contains("remove:extra"),
+                "v116 converter: unmapped stroke preserved");
+
+        // 9. Repeated characters: both positions converted with OCR text.
+        List<List<Geom.Point>> rp = new ArrayList<List<Geom.Point>>();
+        rp.add(Arrays.asList(new Geom.Point(80f, 30f), new Geom.Point(140f, 30f), new Geom.Point(110f, 100f)));
+        rp.add(Arrays.asList(new Geom.Point(150f, 35f), new Geom.Point(160f, 100f)));
+        rp.add(Arrays.asList(new Geom.Point(300f, 30f), new Geom.Point(360f, 30f), new Geom.Point(330f, 100f)));
+        rp.add(Arrays.asList(new Geom.Point(370f, 35f), new Geom.Point(380f, 100f)));
+        List<Stroke> repeatStrokes = namedStrokes(new String[]{"r0", "r1", "r2", "r3"}, rp, 0xFF112233);
+        Fixture repeat = new Fixture(repeatStrokes, 0, 1, 2, 3);
+        repeat.recText = "射射";
+        LineImage rimg = OcrLineRenderer.render(rp);
+        Geom.Box rb0 = Geom.bbox(rp.get(0)); rb0.include(Geom.bbox(rp.get(1)));
+        Geom.Box rb1 = Geom.bbox(rp.get(2)); rb1.include(Geom.bbox(rp.get(3)));
+        OcrResult repeatO = ocrFromCenters("谢谢", 0.95f, new float[]{
+                rimg.projectX(rb0.centerX()), rimg.projectX(rb1.centerX())}, 0.95f);
+        FakeOcrClient repeatC = new FakeOcrClient();
+        repeatC.response = OcrResponse.ok(repeatO);
+        repeat.textRefiner = new OcrTextRefiner<Stroke>(repeatC, null);
+        Converter.Outcome outRepeat = repeat.run();
+        check(outRepeat.converted && "谢谢".equals(outRepeat.text),
+                "v116 converter: repeated characters refined");
+        checkEq(repeat.renderCount, 2, "v116 converter: repeated chars each rendered");
+
+        // 10. Formula path remains reachable with a refined CJK + formula line.
+        List<List<Geom.Point>> fp = new ArrayList<List<Geom.Point>>();
+        fp.add(Arrays.asList(new Geom.Point(80f, 30f), new Geom.Point(140f, 30f), new Geom.Point(110f, 100f)));
+        fp.add(Arrays.asList(new Geom.Point(150f, 35f), new Geom.Point(160f, 100f)));
+        fp.add(Arrays.asList(new Geom.Point(300f, 30f), new Geom.Point(330f, 60f)));
+        fp.add(Arrays.asList(new Geom.Point(350f, 30f), new Geom.Point(360f, 90f)));
+        List<Stroke> formulaStrokes = namedStrokes(new String[]{"f0", "f1", "fx0", "fx1"}, fp, 0xFF112233);
+        Fixture formulaMix = new Fixture(formulaStrokes, 0, 1, 2, 3);
+        formulaMix.recText = "中f";
+        formulaMix.mixedEnabled = true;
+        formulaMix.formulaEnabled = true;
+        formulaMix.latex = "x+1";
+        LineImage fimg = OcrLineRenderer.render(fp);
+        Geom.Box fb0 = Geom.bbox(fp.get(0)); fb0.include(Geom.bbox(fp.get(1)));
+        Geom.Box fb1 = Geom.bbox(fp.get(2)); fb1.include(Geom.bbox(fp.get(3)));
+        OcrResult formulaO = ocrFromCenters("国f", 0.95f, new float[]{
+                fimg.projectX(fb0.centerX()), fimg.projectX(fb1.centerX())}, 0.95f);
+        FakeOcrClient formulaC = new FakeOcrClient();
+        formulaC.response = OcrResponse.ok(formulaO);
+        formulaMix.textRefiner = new OcrTextRefiner<Stroke>(formulaC, null);
+        Converter.Outcome outFormula = formulaMix.run();
+        check(outFormula.converted, "v116 converter: mixed CJK+formula still converts");
+        checkEq(outFormula.text, "国/x+1", "v116 converter: CJK OCR text + HME latex");
+        check(formulaMix.calls.contains("latex:2"), "v116 converter: HME formula path untouched");
+
+        // 11. Observation/undo snapshot order preserved for OCR-driven transactions.
+        final List<String> events = new ArrayList<String>();
+        final List<Stroke> originals = new ArrayList<Stroke>();
+        final List<Stroke> additions = new ArrayList<Stroke>();
+        Fixture undoFixture = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        undoFixture.recText = "卢玉清";
+        FakeOcrClient undoC = new FakeOcrClient();
+        undoC.response = OcrResponse.ok(o);
+        undoFixture.textRefiner = new OcrTextRefiner<Stroke>(undoC, null);
+        // Re-run with a custom observer is not exposed by Fixture; verify via page ops instead.
+        Converter.Outcome outUndo = undoFixture.run();
+        check(outUndo.converted && outUndo.added > 0 && outUndo.removed == 3,
+                "v116 converter: OCR transaction removable/restorable");
+        check(undoFixture.page.ops.get(0).startsWith("append:")
+                && undoFixture.page.ops.get(undoFixture.page.ops.size() - 1).startsWith("remove:"),
+                "v116 converter: undo snapshot happens after append and before remove");
+    }
+
+    // ---------- v116: pending batch survives passive reads ----------
+
+    static final class PendingKeyOf implements PendingBatch.KeyOf {
+        @Override public PageTracker.ObjectKey keyOf(Object object) {
+            return (PageTracker.ObjectKey) object;
+        }
+    }
+
+    static List<PageTracker.ObjectKey> keys(String prefix, int count) {
+        ArrayList<PageTracker.ObjectKey> list = new ArrayList<PageTracker.ObjectKey>();
+        for (int i = 0; i < count; i++) list.add(new PageTracker.ObjectKey(prefix + i, 1000 + i));
+        return list;
+    }
+
+    private static void testPendingBatchV116() {
+        PendingKeyOf kof = new PendingKeyOf();
+        PendingBatch b = new PendingBatch();
+        check(b.isEmpty() && b.groupId() == 0L, "pending: starts empty");
+
+        List<PageTracker.ObjectKey> first = keys("a", 3);
+        b.add(7L, first, kof);
+        checkEq(b.size(), 3, "pending: add keeps all confirmed strokes");
+        checkEq(b.groupId(), 7L, "pending: group id recorded");
+
+        // Duplicate re-report of the same objects does not double-count.
+        b.add(7L, first, kof);
+        checkEq(b.size(), 3, "pending: duplicate add ignored");
+
+        // A different group replaces the batch (real page change).
+        b.add(9L, keys("b", 2), kof);
+        checkEq(b.size(), 2, "pending: group change resets batch");
+        checkEq(b.groupId(), 9L, "pending: group id replaced");
+
+        // Erasure drops the erased objects only.
+        b.remove(Arrays.asList((Object) new PageTracker.ObjectKey("b0", 2000)), kof);
+        checkEq(b.size(), 1, "pending: erase removes matching object");
+
+        // Resolve against live keeps only strokes that still exist and refreshes refs.
+        PendingBatch b2 = new PendingBatch();
+        List<PageTracker.ObjectKey> batch = keys("c", 4);
+        b2.add(1L, batch, kof);
+        List<PageTracker.ObjectKey> live = new ArrayList<PageTracker.ObjectKey>();
+        live.add(batch.get(0));
+        live.add(batch.get(2));
+        live.add(new PageTracker.ObjectKey("z", 9001));
+        PendingBatch.Resolved r = b2.resolveAgainst(live, kof);
+        checkEq(r.strokes.size(), 2, "pending: resolve keeps only live strokes");
+        checkEq(r.dropped, 2, "pending: resolve reports dropped count");
+        check(r.strokes.get(0) == live.get(0), "pending: resolve refreshes to live instance");
+        checkEq(b2.size(), 2, "pending: batch shrinks to resolved strokes");
+
+        // Live snapshot with no identity at all cannot prove liveness -> drop.
+        PendingBatch b3 = new PendingBatch();
+        b3.add(1L, keys("d", 2), kof);
+        PendingBatch.Resolved r2 = b3.resolveAgainst(
+                Arrays.asList((Object) new PageTracker.ObjectKey(null, 0)), kof);
+        check(r2.identityUnusable && r2.strokes.isEmpty(),
+                "pending: unusable identity drops batch instead of converting");
+
+        // Empty live snapshot clears the batch.
+        PendingBatch b4 = new PendingBatch();
+        b4.add(1L, keys("e", 2), kof);
+        PendingBatch.Resolved r3 = b4.resolveAgainst(new ArrayList<Object>(), kof);
+        check(r3.strokes.isEmpty() && b4.isEmpty(), "pending: empty live clears batch");
+
+        // Passive-read marker is observable.
+        b4.markPassivePreserved("passive-page-read");
+        check(b4.preservedAcrossPassiveRead(), "pending: passive preservation recorded");
+
+        // Bounded growth.
+        PendingBatch b5 = new PendingBatch();
+        ArrayList<PageTracker.ObjectKey> many = new ArrayList<PageTracker.ObjectKey>();
+        for (int i = 0; i < PendingBatch.MAX_PENDING + 40; i++) {
+            many.add(new PageTracker.ObjectKey("m" + i, 5000 + i));
+        }
+        b5.add(1L, many, kof);
+        checkEq(b5.size(), PendingBatch.MAX_PENDING, "pending: bounded by MAX_PENDING");
+    }
+
+    private static void testPartialErasureThenContinueV116() {
+        // The user-reported flow: write A..J, erase 4 mid-word, continue writing,
+        // then a passive getObjectList of a *different* page arrives before the
+        // 2500ms debounce fires. v115 cleared the pending batch and re-baselined
+        // on the other page, so nothing converted.
+        PageTracker t = new PageTracker();
+        Object page = new Object();
+        PendingBatch batch = new PendingBatch();
+        PendingKeyOf kof = new PendingKeyOf();
+        t.forceBaseline(page, "note-1", 501, 0, "empty-page-baseline");
+
+        // A..J = 10 confirmed strokes, each delivered as a COMMIT event.
+        ArrayList<PageTracker.ObjectKey> written = new ArrayList<PageTracker.ObjectKey>();
+        for (int i = 0; i < 10; i++) {
+            PageTracker.ObjectKey k = new PageTracker.ObjectKey("w" + i, 6000 + i);
+            written.add(k);
+            PageTracker.Decision d = t.onObjectAddedEvent(page, "note-1", 501, 1, i + 1,
+                    PageTracker.HISTORY_COMMIT, true);
+            check(d.accepted && d.scheduleAuto, "erase-continue: stroke " + i + " schedules");
+            batch.add(d.groupId, Arrays.asList((Object) k), kof);
+        }
+        checkEq(batch.size(), 10, "erase-continue: 10 pending after A..J");
+        checkEq(t.currentBaseline(), 0, "erase-continue: baseline stays 0");
+
+        // Erase 4 of them (mid-word). Removal events shrink the batch.
+        ArrayList<Object> erased = new ArrayList<Object>();
+        for (int i = 3; i < 7; i++) erased.add(written.get(i));
+        batch.remove(erased, kof);
+        PageTracker.Decision rem = t.onObjectRemovedEvent(page, "note-1", 501, 4, 6, 6);
+        check(rem.accepted, "erase-continue: removal accepted");
+        checkEq(rem.baseline, 0, "erase-continue: baseline unchanged by pending erase");
+        checkEq(batch.size(), 6, "erase-continue: batch shrunk to 6 after erase");
+
+        // Continue writing: 8 more strokes (pending grows back to 14).
+        ArrayList<PageTracker.ObjectKey> continued = new ArrayList<PageTracker.ObjectKey>();
+        for (int i = 0; i < 8; i++) {
+            PageTracker.ObjectKey k = new PageTracker.ObjectKey("n" + i, 7000 + i);
+            continued.add(k);
+            PageTracker.Decision d = t.onObjectAddedEvent(page, "note-1", 501, 1, 7 + i,
+                    PageTracker.HISTORY_COMMIT, true);
+            check(d.accepted && d.scheduleAuto, "erase-continue: continued stroke schedules");
+            batch.add(d.groupId, Arrays.asList((Object) k), kof);
+        }
+        checkEq(batch.size(), 14, "erase-continue: 14 pending after continuation");
+
+        // v115 failure: a passive read of another page arrives before debounce.
+        // PageTracker.shouldIgnorePassiveSnapshot is the exact guard the module
+        // calls; with the live batch it must ignore this snapshot.
+        Object otherPage = new Object();
+        check(t.shouldIgnorePassiveSnapshot(batch, otherPage, "other-page", 777),
+                "erase-continue: passive other-page snapshot is ignored while pending");
+        check(!t.shouldIgnorePassiveSnapshot(batch, page, "note-1", 501),
+                "erase-continue: the active page snapshot is still accepted");
+        check(!t.shouldIgnorePassiveSnapshot(new PendingBatch(), otherPage, "other-page", 777),
+                "erase-continue: with no pending batch a page change is still honoured");
+        PendingBatch stale = new PendingBatch();
+        stale.add(t.currentGroupId() + 7, Arrays.asList(
+                (Object) new PageTracker.ObjectKey("stale", 1)), kof);
+        check(!t.shouldIgnorePassiveSnapshot(stale, otherPage, "other-page", 777),
+                "erase-continue: a batch for another group does not block a page change");
+        // The module now refuses to let it steal the active page.
+        check(t.matchesActivePage(page, "note-1", 501), "erase-continue: active page intact");
+        check(!t.matchesActivePage(new Object(), "other-page", 777),
+                "erase-continue: other page is not the active page");
+        checkEq(batch.groupId(), t.currentGroupId(),
+                "erase-continue: pending still belongs to the active group");
+
+        // Debounce fires: live page has 14 objects (6 original + 8 continued).
+        ArrayList<Object> live = new ArrayList<Object>();
+        for (int i = 0; i < 10; i++) if (i < 3 || i >= 7) live.add(written.get(i));
+        live.addAll(continued);
+        checkEq(live.size(), 14, "erase-continue: live page has 14 strokes");
+        PendingBatch.Resolved resolved = batch.resolveAgainst(live, kof);
+        checkEq(resolved.strokes.size(), 14, "erase-continue: all 14 pending are live");
+        checkEq(resolved.dropped, 0, "erase-continue: nothing dropped");
+        check(resolved.strokes.get(0) == live.get(0),
+                "erase-continue: conversion uses live objects");
+        // Every resolved stroke is a confirmed new stroke, never an old one.
+        for (Object o : resolved.strokes) {
+            boolean confirmed = false;
+            for (Object c : live) if (c == o) confirmed = true;
+            check(confirmed, "erase-continue: resolved stroke exists on the live page");
+        }
+
+        // A stroke erased after the snapshot is dropped at resolve time.
+        ArrayList<Object> live2 = new ArrayList<Object>(live);
+        live2.remove(0);
+        PendingBatch b2 = new PendingBatch();
+        b2.add(t.currentGroupId(), live, kof);
+        PendingBatch.Resolved r2 = b2.resolveAgainst(live2, kof);
+        checkEq(r2.strokes.size(), 13, "erase-continue: late erase drops one stroke");
+        checkEq(r2.dropped, 1, "erase-continue: late erase counted");
+
+        // Safety boundaries that must keep failing closed.
+        PageTracker fresh = new PageTracker();
+        Object p = new Object();
+        fresh.forceBaseline(p, "n", 1, 5, "init");
+        PageTracker.Decision other = fresh.onObjectRemovedEvent(new Object(), "x", 9, 1, 4, 0);
+        check(!other.accepted, "erase-continue: removal on other page still ignored");
+
+        // History restore (undo/redo) must still re-baseline and never convert.
+        PageTracker hist = new PageTracker();
+        Object hp = new Object();
+        hist.forceBaseline(hp, "h", 2, 0, "empty");
+        hist.onObjectAddedEvent(hp, "h", 2, 3, 3, PageTracker.HISTORY_COMMIT, true);
+        PageTracker.Decision undo = hist.forceBaseline(hp, "h", 2, 3, "history-1");
+        check(undo.accepted && !undo.scheduleAuto,
+                "erase-continue: history restore never schedules conversion");
+        checkEq(undo.baseline, 3, "erase-continue: history restore becomes baseline");
+
+        // Real page switch: a user add on a different page creates a new group and
+        // the old pending batch is not reused there.
+        PageTracker sw = new PageTracker();
+        Object pageA = new Object();
+        Object pageB = new Object();
+        sw.forceBaseline(pageA, "A", 11, 0, "empty");
+        sw.onObjectAddedEvent(pageA, "A", 11, 2, 2, PageTracker.HISTORY_COMMIT, true);
+        PageTracker.Decision switchD = sw.onObjectAddedEvent(
+                pageB, "B", 12, 1, 1, PageTracker.HISTORY_COMMIT, true);
+        check(switchD.accepted && switchD.pageChanged && switchD.clearUndo,
+                "erase-continue: real page switch still starts a new group");
+        checkEq(switchD.baseline, 0, "erase-continue: new page baseline 0");
+        check(sw.matchesActivePage(pageB, "B", 12), "erase-continue: new page is active");
+        check(!sw.matchesActivePage(pageA, "A", 11), "erase-continue: old page inactive");
+
+        // Whole-line erase: batch empties, nothing is converted.
+        PageTracker we = new PageTracker();
+        Object wp = new Object();
+        we.forceBaseline(wp, "W", 21, 0, "empty");
+        PendingBatch wb = new PendingBatch();
+        ArrayList<Object> all = new ArrayList<Object>();
+        for (int i = 0; i < 3; i++) {
+            PageTracker.ObjectKey k = new PageTracker.ObjectKey("k" + i, 8000 + i);
+            all.add(k);
+            we.onObjectAddedEvent(wp, "W", 21, 1, i + 1, PageTracker.HISTORY_COMMIT, true);
+        }
+        wb.add(we.currentGroupId(), all, kof);
+        wb.remove(all, kof);
+        PageTracker.Decision whole = we.onObjectRemovedEvent(wp, "W", 21, 3, 0, 0);
+        check(whole.accepted && whole.baseline == 0, "erase-continue: whole-line erase re-baselines");
+        check(wb.isEmpty(), "erase-continue: whole-line erase empties pending");
+        check(wb.resolveAgainst(new ArrayList<Object>(), kof).strokes.isEmpty(),
+                "erase-continue: nothing to convert after whole-line erase");
+
+        // Erasing already-converted old ink then writing again keeps old ink out.
+        PageTracker oc = new PageTracker();
+        Object op = new Object();
+        oc.forceBaseline(op, "O", 31, 10, "converted-baseline");
+        PageTracker.Decision add = oc.onObjectAddedEvent(
+                op, "O", 31, 1, 11, PageTracker.HISTORY_COMMIT, true);
+        check(add.accepted && add.baseline == 10 && add.scheduleAuto,
+                "erase-continue: new stroke after converted ink keeps baseline 10");
+        PendingBatch ob = new PendingBatch();
+        ob.add(add.groupId, Arrays.asList((Object) new PageTracker.ObjectKey("new1", 9100)), kof);
+        ArrayList<Object> oldLive = new ArrayList<Object>();
+        for (int i = 0; i < 10; i++) oldLive.add(new PageTracker.ObjectKey("old" + i, 9200 + i));
+        oldLive.add(new PageTracker.ObjectKey("new1", 9100));
+        PendingBatch.Resolved or = ob.resolveAgainst(oldLive, kof);
+        checkEq(or.strokes.size(), 1, "erase-continue: only the new stroke converts");
+        check(or.strokes.get(0) == oldLive.get(10), "erase-continue: old ink never in batch");
+    }
+
+    private static void testOcrGeometryAndPerCharGateV116() {
+        // Real-sample calibration: the module geometry must keep the third glyph
+        // of "卢玉倩" both confident and well separated from the runner-up.
+        checkEq(OcrProtocol.LINE_MARGIN, 6, "ocr geom: thin margin");
+        checkEq(OcrProtocol.LINE_HEIGHT, 112, "ocr geom: canvas = ink + 2*margin");
+        checkEq(OcrProtocol.INPUT_WIDTH_PAD, 32, "ocr geom: width padded to 32");
+        checkEq(OcrPreprocessor.paddedWidth(123), 128, "ocr geom: 123 -> 128");
+        checkEq(OcrPreprocessor.paddedWidth(320), 320, "ocr geom: already aligned stays");
+        checkEq(OcrPreprocessor.paddedWidth(1), 32, "ocr geom: tiny width padded");
+        check(OcrPreprocessor.paddedWidth(OcrProtocol.MAX_MODEL_WIDTH)
+                == OcrProtocol.MAX_MODEL_WIDTH, "ocr geom: pad never exceeds model cap");
+
+        List<List<Geom.Point>> pts = threeCharPoints();
+        LineImage image = OcrLineRenderer.render(pts);
+        check(image != null, "ocr geom: renders with thin margin");
+        checkEq(image.height, OcrProtocol.LINE_HEIGHT, "ocr geom: rendered height matches constant");
+        // Horizontal margin must stay small: canvas width is ink width plus the
+        // configured margin and pen radius only (no 16px frame like v116-before).
+        float expectedWidth = 460f * image.scale + 2f * OcrProtocol.LINE_MARGIN
+                + OcrProtocol.PEN_WIDTH;
+        check(Math.abs(image.width - expectedWidth) <= 3f,
+                "ocr geom: canvas width is ink + thin margin only");
+        check(image.margin <= OcrProtocol.LINE_MARGIN + OcrProtocol.PEN_WIDTH,
+                "ocr geom: horizontal offset is the thin margin");
+        // Ink must reach near the top/bottom of the canvas (small margin only).
+        int firstInkRow = -1, lastInkRow = -1;
+        for (int y = 0; y < image.height; y++) {
+            for (int x = 0; x < image.width; x++) {
+                if ((image.gray[y * image.width + x] & 0xff) < 200) {
+                    if (firstInkRow < 0) firstInkRow = y;
+                    lastInkRow = y;
+                    break;
+                }
+            }
+        }
+        check(firstInkRow >= 0 && firstInkRow <= OcrProtocol.LINE_MARGIN + 3,
+                "ocr geom: ink starts near the top margin");
+        check(lastInkRow >= image.height - OcrProtocol.LINE_MARGIN - 4,
+                "ocr geom: ink reaches the bottom margin");
+        check(image.height - (lastInkRow - firstInkRow + 1) <= 2 * OcrProtocol.LINE_MARGIN + 6,
+                "ocr geom: ink fills the canvas height");
+
+        // Preprocessing pads with white and keeps values in [-1,1].
+        byte[] gray = new byte[40 * 20];
+        for (int i = 0; i < gray.length; i++) gray[i] = (byte) (i % 2 == 0 ? 0 : 255);
+        float[] out = OcrPreprocessor.preprocess(gray, 40, 20, 10);
+        int padded = OcrPreprocessor.paddedWidth(10);
+        checkEq(out.length, 3 * OcrProtocol.INPUT_HEIGHT * padded,
+                "ocr geom: preprocessed length uses padded width");
+        for (float v : out) {
+            check(v >= -1.0001f && v <= 1.0001f, "ocr geom: normalized value in range");
+        }
+        // Right padding is white (+1).
+        float lastCol = out[OcrProtocol.INPUT_HEIGHT * padded - 1];
+        check(Math.abs(lastCol - 1f) < 0.001f, "ocr geom: right padding is white");
+
+        // Per-character gate: an ambiguous character (high probability but a
+        // near-tie with the runner-up) is skipped instead of replaced.
+        Converter.Recognition h = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        LineImage img3 = OcrLineRenderer.render(pts);
+        float[] hc = new float[3];
+        for (int i = 0; i < 3; i++) hc[i] = img3.projectX(Geom.bbox(pts.get(i)).centerX());
+        float[] starts = new float[]{hc[0] - 0.03f, hc[1] - 0.03f, hc[2] - 0.03f};
+        float[] ends = new float[]{hc[0] + 0.03f, hc[1] + 0.03f, hc[2] + 0.03f};
+
+        OcrResult partial = new OcrResult("卢玉倩", 0.9f,
+                new float[]{0.99f, 0.99f, 0.95f},
+                new float[]{0.90f, 0.90f, 0.05f}, starts, ends);
+        OcrTextAligner.Result r = OcrTextAligner.align(h, pts, OcrResponse.ok(partial), img3);
+        check(!r.applied, "ocr gate: ambiguous character keeps HWR text");
+        checkEq(r.recognition.text, "卢玉清", "ocr gate: no replacement without margin");
+        check(r.reason.equals("low_char_margin"), "ocr gate: reports margin reason");
+
+        // Strong per-character evidence replaces even when the line mean is low.
+        OcrResult lowLine = new OcrResult("卢玉倩", 0.36f,
+                new float[]{0.99f, 0.99f, 0.95f},
+                new float[]{0.90f, 0.90f, 0.90f}, starts, ends);
+        OcrTextAligner.Result r2 = OcrTextAligner.align(h, pts, OcrResponse.ok(lowLine), img3);
+        check(r2.applied && "卢玉倩".equals(r2.recognition.text),
+                "ocr gate: per-character evidence works with a low line mean");
+        checkEq(r2.changed, 1, "ocr gate: only the differing character counts as changed");
+        check(r2.accepted.length == 3 && r2.accepted[0] && r2.accepted[1] && r2.accepted[2],
+                "ocr gate: accepted flags cover every visible position");
+
+        // One ambiguous character must not block its confident neighbours: here
+        // position 2 keeps HWR while position 0 still changes.
+        Converter.Recognition h2 = hwr("清玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        OcrResult mixedGate = new OcrResult("卢玉倩", 0.9f,
+                new float[]{0.99f, 0.99f, 0.99f},
+                new float[]{0.90f, 0.90f, 0.10f}, starts, ends);
+        OcrTextAligner.Result r3 = OcrTextAligner.align(h2, pts, OcrResponse.ok(mixedGate), img3);
+        check(r3.applied && "卢玉倩".equals(r3.recognition.text) == false
+                        && "卢玉清".equals(r3.recognition.text),
+                "ocr gate: ambiguous neighbour skipped, others still applied");
+        checkEq(r3.changed, 1, "ocr gate: exactly one character changed");
+        check(!r3.accepted[2] && r3.accepted[0],
+                "ocr gate: accepted flags distinguish the skipped position");
+
+        // A line mean below the coarse floor is still rejected outright.
+        OcrResult tooLow = new OcrResult("卢玉倩", 0.10f,
+                new float[]{0.99f, 0.99f, 0.99f},
+                new float[]{0.90f, 0.90f, 0.90f}, starts, ends);
+        check("low_confidence".equals(
+                        OcrTextAligner.align(h, pts, OcrResponse.ok(tooLow), img3).reason),
+                "ocr gate: coarse line floor still applies");
+
+        // Missing margin array (older payload) fails closed per character.
+        OcrResult noMargin = new OcrResult("卢玉倩", 0.9f,
+                new float[]{0.99f, 0.99f, 0.99f}, starts, ends);
+        check(!OcrTextAligner.align(h, pts, OcrResponse.ok(noMargin), img3).applied,
+                "ocr gate: missing margin fails closed");
+
+        // CTC decoder emits the margin and keeps the shape consistent.
+        List<String> small = Arrays.asList("一", "二", "三");
+        int T = 4;
+        float[] logits = new float[T * 5];
+        int[] labels = new int[]{1, 0, 2, 4};
+        for (int t = 0; t < T; t++) {
+            for (int c = 0; c < 5; c++) logits[t * 5 + c] = 0.05f;
+            logits[t * 5 + labels[t]] = 0.85f;
+        }
+        OcrResult dec = OcrCtcDecoder.decode(logits, T, 5, small);
+        checkEq(dec.text, "一二 ", "ocr gate: ctc decode text");
+        checkEq(dec.charMargin.length, dec.text.length(), "ocr gate: ctc margin array shape");
+        check(dec.charMargin[0] > 0.7f, "ocr gate: ctc margin reflects separation");
+        checkEq(dec.charConfidence.length, dec.text.length(), "ocr gate: ctc confidence shape");
+
+        // Prefetch planner reuses the converter's line grouping and is bounded.
+        List<LineImage> planned = OcrPrefetchPlanner.plan(pts);
+        checkEq(planned.size(), 1, "ocr prefetch: one line planned");
+        check(planned.get(0).width > 0 && planned.get(0).height == OcrProtocol.LINE_HEIGHT,
+                "ocr prefetch: planned image matches renderer geometry");
+        check(OcrPrefetchPlanner.plan(new ArrayList<List<Geom.Point>>()).isEmpty(),
+                "ocr prefetch: empty input yields no images");
+        ArrayList<List<Geom.Point>> tooMany = new ArrayList<List<Geom.Point>>();
+        for (int i = 0; i <= OcrProtocol.MAX_RENDER_STROKES; i++) {
+            tooMany.add(Arrays.asList(new Geom.Point(i, 0f), new Geom.Point(i, 1f)));
+        }
+        check(OcrPrefetchPlanner.plan(tooMany).isEmpty(),
+                "ocr prefetch: over-limit input yields no images");
+    }
+
+    private static void testOcrShapeContractV117() {
+        // Regression for the real-device failure: preprocess() returns a buffer
+        // padded to a 32-multiple, so the tensor shape MUST use that padded
+        // width. v116 passed the unpadded width and every request failed with
+        // "requires N elements but the buffer has M".
+        int[] widths = new int[]{1, 17, 43, 48, 50, 64, 75, 76, 110, 123, 226, 320, 512, 1024};
+        for (int rw : widths) {
+            int padded = OcrPreprocessor.paddedWidth(rw);
+            check(padded % OcrProtocol.INPUT_WIDTH_PAD == 0 || padded == OcrProtocol.MAX_MODEL_WIDTH,
+                    "v117 shape: padded width is a 32-multiple (or the cap)");
+            check(padded >= rw && padded <= OcrProtocol.MAX_MODEL_WIDTH,
+                    "v117 shape: padded width bounds");
+            long[] shape = OcrPreprocessor.inputShape(rw);
+            checkEq(shape.length, 4, "v117 shape: rank 4");
+            checkEq(shape[0], 1L, "v117 shape: batch 1");
+            checkEq(shape[1], 3L, "v117 shape: 3 channels");
+            checkEq(shape[2], (long) OcrProtocol.INPUT_HEIGHT, "v117 shape: height 48");
+            checkEq(shape[3], (long) padded, "v117 shape: tensor width is padded width");
+            long elements = shape[0] * shape[1] * shape[2] * shape[3];
+            checkEq(elements, (long) OcrPreprocessor.inputElementCount(rw),
+                    "v117 shape: element count matches helper");
+            // For every non-aligned resized width the padded buffer is LARGER
+            // than the unpadded tensor would expect: mixing the two was the bug.
+            byte[] gray = new byte[40 * 20];
+            for (int i = 0; i < gray.length; i++) gray[i] = (byte) (i & 0xff);
+            float[] input = OcrPreprocessor.preprocess(gray, 40, 20, rw);
+            checkEq(input.length, (int) elements,
+                    "v117 shape: preprocess buffer length equals tensor elements");
+            if (rw % OcrProtocol.INPUT_WIDTH_PAD != 0) {
+                long unpadded = 3L * OcrProtocol.INPUT_HEIGHT * rw;
+                check(unpadded != elements,
+                        "v117 shape: unpadded shape would have failed the element check");
+            }
+        }
+
+        // Multi-char dictionary tokens (emoji / surrogate pairs) cannot be
+        // represented as one Java char; they must not break the per-char array
+        // shape invariant that the IPC result check depends on.
+        List<String> dict = Arrays.asList("一", "\uD83D\uDE00", "二");
+        String[] tokens = OcrDictionary.buildTokens(dict);
+        int T = 4;
+        float[] logits = new float[T * 5];
+        int[] labels = new int[]{1, 2, 3, 0};
+        for (int t = 0; t < T; t++) {
+            for (int c = 0; c < 5; c++) logits[t * 5 + c] = 0.01f;
+            logits[t * 5 + labels[t]] = 0.9f;
+        }
+        OcrResult r = OcrCtcDecoder.decode(logits, T, 5, dict);
+        checkEq(r.text, "一二", "v117 ctc: non-char token skipped");
+        checkEq(r.charConfidence.length, r.text.length(), "v117 ctc: confidence length matches text chars");
+        checkEq(r.charMargin.length, r.text.length(), "v117 ctc: margin length matches text chars");
+        checkEq(r.charStartX.length, r.text.length(), "v117 ctc: start length matches text chars");
+        checkEq(r.charEndX.length, r.text.length(), "v117 ctc: end length matches text chars");
+    }
+
+    // ---------- v118: formula vector tracing, selection modes/batch ----------
+
+    private static byte[] maskOf(int w, int h) { return new byte[w * h]; }
+
+    private static void setPx(byte[] m, int w, int h, int x, int y, int r) {
+        for (int dy = -r; dy <= r; dy++) {
+            for (int dx = -r; dx <= r; dx++) {
+                int nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                if (dx * dx + dy * dy <= r * r + 1) m[ny * w + nx] = 1;
+            }
+        }
+    }
+
+    private static void drawSegment(byte[] m, int w, int h, float x0, float y0,
+            float x1, float y1, int r) {
+        int steps = (int) Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2f) + 1;
+        for (int i = 0; i <= steps; i++) {
+            float t = i / (float) steps;
+            setPx(m, w, h, Math.round(x0 + (x1 - x0) * t), Math.round(y0 + (y1 - y0) * t), r);
+        }
+    }
+
+    private static void fillRect(byte[] m, int w, int h, int x0, int y0, int x1, int y1) {
+        for (int y = Math.max(0, y0); y <= Math.min(h - 1, y1); y++) {
+            for (int x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+                m[y * w + x] = 1;
+            }
+        }
+    }
+
+    private static Geom.Box boxOfPoints(List<List<Geom.Point>> lines) {
+        float l = Float.POSITIVE_INFINITY, t = Float.POSITIVE_INFINITY;
+        float r = Float.NEGATIVE_INFINITY, b = Float.NEGATIVE_INFINITY;
+        for (List<Geom.Point> line : lines) {
+            for (Geom.Point p : line) {
+                l = Math.min(l, p.x); t = Math.min(t, p.y);
+                r = Math.max(r, p.x); b = Math.max(b, p.y);
+            }
+        }
+        return new Geom.Box(l, t, r, b);
+    }
+
+    private static void testFormulaTracerV118() {
+        // 1) Horizontal line (fraction bar) traces to a long horizontal polyline.
+        byte[] m = maskOf(90, 24);
+        fillRect(m, 90, 24, 10, 11, 79, 12);
+        List<List<Geom.Point>> lines = FormulaTracer.traceMask(m, 90, 24);
+        check(lines.size() >= 1, "v118 trace: horizontal line yields stroke(s)");
+        float minX = 1000f, maxX = -1f, minY = 1000f, maxY = -1f;
+        for (List<Geom.Point> l : lines) {
+            for (Geom.Point p : l) {
+                minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+                minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+            }
+        }
+        check(minX <= 12f && maxX >= 77f, "v118 trace: horizontal stroke spans the bar");
+        check(maxY - minY <= 2.5f, "v118 trace: horizontal bar stays horizontal");
+        Geom.Box target = new Geom.Box(100f, 50f, 460f, 146f);
+        List<StrokeSpec> specs = FormulaTracer.toStrokeSpecs(lines, 90, 24, target,
+                0xFF112233, 6f);
+        check(!specs.isEmpty(), "v118 trace: horizontal bar becomes StrokeSpec(s)");
+        StrokeSpec sp = specs.get(0);
+        checkEq(sp.penName, GlyphRenderer.FIXED_PEN_NAME, "v118 trace: uses InkPen2 pen");
+        checkEq(sp.color, 0xFF112233, "v118 trace: keeps page color");
+        check(Math.abs(sp.penSize - 6f) < 0.001f, "v118 trace: keeps requested pen size");
+        check(sp.xs.length == sp.ys.length && sp.xs.length == sp.pressures.length
+                && sp.xs.length == sp.timestamps.length, "v118 trace: stroke arrays aligned");
+        check(sp.xs.length >= 2 && sp.xs.length <= FormulaTracer.MAX_POINTS_PER_STROKE,
+                "v118 trace: points bounded and >=2");
+        for (int i = 0; i < sp.xs.length; i++) {
+            check(sp.xs[i] >= target.left - 0.01f && sp.xs[i] <= target.right + 0.01f
+                    && sp.ys[i] >= target.top - 0.01f && sp.ys[i] <= target.bottom + 0.01f,
+                    "v118 trace: mapped point inside target box");
+            if (i > 0) check(sp.timestamps[i] > sp.timestamps[i - 1],
+                    "v118 trace: timestamps increase");
+        }
+        check(Math.abs(sp.ys[0] - target.top - (11.5f / 24f) * target.height()) < 3f,
+                "v118 trace: vertical position preserves bitmap aspect mapping");
+        // Mapping preserves the bitmap's aspect ratio in the target box.
+        check(Math.abs((target.width() / 90f) - (target.height() / 24f)) < 0.001f,
+                "v118 trace: target box used by caller is aspect-exact");
+
+        // 2) Two parentheses (curved, disconnected) become separate strokes left/right.
+        byte[] paren = maskOf(110, 70);
+        for (int i = 0; i <= 100; i++) {
+            float t = (float) (-Math.PI / 2 + Math.PI * i / 100.0);
+            float x = 35f - 12f * (float) Math.cos(t);
+            float y = 35f + 24f * (float) Math.sin(t);
+            setPx(paren, 110, 70, Math.round(x), Math.round(y), 1);
+        }
+        for (int i = 0; i <= 100; i++) {
+            float t = (float) (-Math.PI / 2 + Math.PI * i / 100.0);
+            float x = 75f + 12f * (float) Math.cos(t);
+            float y = 35f + 24f * (float) Math.sin(t);
+            setPx(paren, 110, 70, Math.round(x), Math.round(y), 1);
+        }
+        List<List<Geom.Point>> plines = FormulaTracer.traceMask(paren, 110, 70);
+        check(plines.size() >= 2, "v118 trace: two parentheses yield >=2 strokes");
+        float leftMax = -1f, rightMin = 1000f;
+        for (List<Geom.Point> l : plines) {
+            Geom.Box b = boxOfPoints(Arrays.asList(l));
+            if (b.centerX() < 55f) leftMax = Math.max(leftMax, b.right);
+            else rightMin = Math.min(rightMin, b.left);
+        }
+        check(leftMax > 0f && rightMin < 1000f && leftMax < rightMin,
+                "v118 trace: parentheses stay separate left/right strokes");
+        check(plines.size() <= 8, "v118 trace: parentheses do not explode into many strokes");
+
+        // 3) Fraction layout: numerator, fraction bar and denominator stay
+        // separate strokes ordered top/middle/bottom with the bar widest.
+        byte[] frac = maskOf(130, 96);
+        fillRect(frac, 130, 96, 30, 12, 100, 14);
+        fillRect(frac, 130, 96, 8, 45, 122, 47);
+        fillRect(frac, 130, 96, 30, 78, 100, 80);
+        List<List<Geom.Point>> fl = FormulaTracer.traceMask(frac, 130, 96);
+        check(fl.size() >= 3, "v118 trace: numerator/bar/denominator are separate strokes");
+        int barCount = 0;
+        float barWidth = 0f, topY = 1000f, bottomY = -1f;
+        for (List<Geom.Point> l : fl) {
+            Geom.Box b = boxOfPoints(Arrays.asList(l));
+            if (b.width() > barWidth) { barWidth = b.width(); barCount = 1; }
+            else if (Math.abs(b.width() - barWidth) < 3f) barCount++;
+            topY = Math.min(topY, b.top); bottomY = Math.max(bottomY, b.bottom);
+        }
+        check(barWidth >= 100f, "v118 trace: fraction bar keeps full width");
+        check(topY < 20f && bottomY > 75f,
+                "v118 trace: numerator and denominator stay vertically separated");
+        List<StrokeSpec> fspecs = FormulaTracer.toStrokeSpecs(fl, 130, 96,
+                new Geom.Box(200f, 100f, 200f + 130f, 100f + 96f), 0xFF000000, 4f);
+        float fMaxY = -1f, fMinY = 10000f;
+        for (StrokeSpec f : fspecs) {
+            for (float y : f.ys) { fMaxY = Math.max(fMaxY, y); fMinY = Math.min(fMinY, y); }
+        }
+        check(fMaxY - fMinY > 60f, "v118 trace: fraction vertical layout preserved in page box");
+
+        // 4) Adjacent characters + superscript: separate components remain
+        // separate strokes in the right order, never one merged bounding box.
+        byte[] chars = maskOf(160, 60);
+        fillRect(chars, 160, 60, 10, 25, 38, 50);
+        fillRect(chars, 160, 60, 70, 25, 98, 50);
+        fillRect(chars, 160, 60, 110, 8, 130, 20);
+        List<List<Geom.Point>> cl = FormulaTracer.traceMask(chars, 160, 60);
+        check(cl.size() >= 3, "v118 trace: adjacent glyphs + superscript stay separate");
+        float c1 = 0f, c2 = 0f, c3 = 0f;
+        int seenCount = 0;
+        for (List<Geom.Point> l : cl) {
+            Geom.Box b = boxOfPoints(Arrays.asList(l));
+            if (seenCount == 0) c1 = b.centerX();
+            else if (b.centerY() < 20f) c3 = b.centerX();
+            else if (b.centerX() < 55f) c1 = b.centerX();
+            else c2 = b.centerX();
+            seenCount++;
+        }
+        check(c1 > 0f && c2 > c1, "v118 trace: adjacent character strokes ordered left-to-right");
+        // Disconnected tiny superscript produces a separate top component.
+        boolean hasSup = false;
+        for (List<Geom.Point> l : cl) {
+            if (boxOfPoints(Arrays.asList(l)).centerY() < 22f) hasSup = true;
+        }
+        check(hasSup, "v118 trace: superscript kept as its own component");
+
+        // 5) Empty / all-white bitmap is rejected (no zero-stroke result).
+        try {
+            FormulaTracer.traceMask(maskOf(40, 20), 40, 20);
+            check(false, "v118 trace: empty mask rejected");
+        } catch (IllegalArgumentException expected) { passed++; }
+
+        // 6) Too wide / too tall / too many pixels / bad sizes rejected.
+        try {
+            FormulaTracer.traceMask(new byte[(FormulaTracer.MAX_WIDTH + 1) * 4],
+                    FormulaTracer.MAX_WIDTH + 1, 4);
+            check(false, "v118 trace: over-wide mask rejected");
+        } catch (IllegalArgumentException expected) { passed++; }
+        try {
+            FormulaTracer.traceMask(new byte[4 * (FormulaTracer.MAX_HEIGHT + 1)],
+                    4, FormulaTracer.MAX_HEIGHT + 1);
+            check(false, "v118 trace: over-tall mask rejected");
+        } catch (IllegalArgumentException expected) { passed++; }
+        try {
+            FormulaTracer.traceMask(new byte[FormulaTracer.MAX_WIDTH * 1000],
+                    FormulaTracer.MAX_WIDTH, 1000);
+            check(false, "v118 trace: over MAX_PIXELS rejected");
+        } catch (IllegalArgumentException expected) { passed++; }
+        try {
+            FormulaTracer.traceMask(new byte[10], 4, 4);
+            check(false, "v118 trace: mask length mismatch rejected");
+        } catch (IllegalArgumentException expected) { passed++; }
+
+        // 7) Bounded pen size clamping (page color/width bounded) & invalid target.
+        List<List<Geom.Point>> tiny = FormulaTracer.traceMask(
+                new byte[]{1}, 1, 1);
+        check(tiny.size() == 1 && tiny.get(0).size() == 1, "v118 trace: single dot yields one dot");
+        StrokeSpec dot = FormulaTracer.toStrokeSpecs(tiny, 1, 1,
+                new Geom.Box(10f, 10f, 20f, 20f), 0xFF000000, -5f).get(0);
+        check(dot.xs.length == 2, "v118 trace: dot becomes a 2-point stroke");
+        checkEq(dot.penSize, FormulaTracer.DEFAULT_PEN_SIZE, "v118 trace: invalid pen size -> default");
+        checkEq(FormulaTracer.clampPenSize(999f), FormulaTracer.MAX_PEN_SIZE,
+                "v118 trace: pen size clamped max");
+        checkEq(FormulaTracer.clampPenSize(0.01f), FormulaTracer.MIN_PEN_SIZE,
+                "v118 trace: pen size clamped min");
+        try {
+            FormulaTracer.toStrokeSpecs(tiny, 1, 1, new Geom.Box(1f, 1f, 0f, 0f),
+                    0, 4f);
+            check(false, "v118 trace: degenerate target rejected");
+        } catch (IllegalArgumentException expected) { passed++; }
+    }
+
+    private static void testSelectionModeAndPolicyV118() {
+        check(SelectionMode.isKnownKey(SelectionMode.OFF), "v118 sel: off known");
+        check(SelectionMode.isKnownKey(SelectionMode.RECT), "v118 sel: rect known");
+        check(SelectionMode.isKnownKey(SelectionMode.LASSO), "v118 sel: lasso known");
+        check(!SelectionMode.isKnownKey("circle"), "v118 sel: unknown key rejected");
+        checkEq(SelectionMode.byKey("bogus"), SelectionMode.OFF, "v118 sel: unknown falls back off");
+        checkEq(SelectionMode.next(SelectionMode.OFF), SelectionMode.RECT, "v118 sel: off -> rect");
+        checkEq(SelectionMode.next(SelectionMode.RECT), SelectionMode.LASSO, "v118 sel: rect -> lasso");
+        checkEq(SelectionMode.next(SelectionMode.LASSO), SelectionMode.OFF, "v118 sel: lasso -> off");
+        check(SelectionMode.isAreaMode(SelectionMode.RECT), "v118 sel: rect is area mode");
+        check(!SelectionMode.isAreaMode(SelectionMode.OFF), "v118 sel: off not area");
+        check(SelectionMode.matchesSelectionType(SelectionMode.RECT,
+                SelectionMode.TYPE_RECTANGLE), "v118 sel: rect matches native rectangle type");
+        check(SelectionMode.matchesSelectionType(SelectionMode.LASSO,
+                SelectionMode.TYPE_LASSO), "v118 sel: lasso matches native lasso type");
+        check(!SelectionMode.matchesSelectionType(SelectionMode.RECT,
+                SelectionMode.TYPE_LASSO), "v118 sel: rect rejects lasso type");
+        check(!SelectionMode.matchesSelectionType(SelectionMode.LASSO,
+                SelectionMode.TYPE_RECTANGLE), "v118 sel: lasso rejects rect type");
+        check(!SelectionMode.matchesSelectionType(SelectionMode.RECT, "SELECT_TYPE_TOUCH"),
+                "v118 sel: touch selection type rejected");
+        check(!SelectionMode.matchesSelectionType(SelectionMode.OFF,
+                "SELECT_TYPE_RECTANGLE"), "v118 sel: off mode never matches");
+
+        String ok = null;
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 1, 3, 3, true, true, 3)),
+                ok, "v118 policy: valid rect selection accepted");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.LASSO, "SELECT_TYPE_LASSO", 1, 2, 2, true, true, 2)),
+                null, "v118 policy: valid lasso selection accepted");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.OFF, "SELECT_TYPE_RECTANGLE", 1, 3, 3, true, true, 3)),
+                "mode-not-area", "v118 policy: off mode rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_LASSO", 1, 3, 3, true, true, 3)),
+                "selection-type-mismatch", "v118 policy: mismatched type rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 0, 3, 3, true, true, 3)),
+                "cross-page-or-no-page", "v118 policy: no page rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 2, 3, 3, true, true, 3)),
+                "cross-page-or-no-page", "v118 policy: multi-page rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 1, 0, 0, true, true, 0)),
+                "empty-selection", "v118 policy: empty selection rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 1, 3, 2, true, true, 3)),
+                "contains-non-stroke", "v118 policy: non-stroke rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 1, 3, 3, false, true, 3)),
+                "page-not-active", "v118 policy: inactive page rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 1, 3, 3, true, false, 3)),
+                "object-not-on-live-page", "v118 policy: missing live object rejected");
+        checkEq(SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, "SELECT_TYPE_RECTANGLE", 1, 3, 3, true, true, 2)),
+                "duplicate-objects", "v118 policy: duplicate object rejected");
+        checkEq(SelectionPolicy.check(null), "no-observation", "v118 policy: null observation rejected");
+        checkEq(SelectionMode.selectionTypeFromSpenSetting(SelectionMode.SPEN_SETTING_TYPE_RECT),
+                SelectionMode.TYPE_RECTANGLE, "v118 sel: native rect tool maps to rectangle result");
+        checkEq(SelectionMode.selectionTypeFromSpenSetting(SelectionMode.SPEN_SETTING_TYPE_LASSO),
+                SelectionMode.TYPE_LASSO, "v118 sel: native lasso tool maps to lasso result");
+        checkEq(SelectionMode.selectionTypeFromSpenSetting(SelectionMode.SPEN_SETTING_TYPE_CIRCLE),
+                "SELECT_TYPE_CIRCLE", "v118 sel: native circle tool tracked distinctly");
+        checkEq(SelectionMode.selectionTypeFromSpenSetting(99), "",
+                "v118 sel: unknown native tool maps empty (rejected)");
+        check(!SelectionMode.matchesSelectionType(SelectionMode.RECT,
+                SelectionMode.selectionTypeFromSpenSetting(SelectionMode.SPEN_SETTING_TYPE_LASSO)),
+                "v118 sel: rect mode rejects native lasso tool state");
+        int[] c0 = ToolbarChain.appendUnique(null, 42);
+        check(c0 != null && c0.length == 1 && c0[0] == 42,
+                "v118 toolbar chain: entry appended to empty chain");
+        int[] c1 = ToolbarChain.appendUnique(c0, 77);
+        check(c1 != null && c1.length == 2 && c1[0] == 42 && c1[1] == 77,
+                "v118 toolbar chain: entry appended after existing ids");
+        check(ToolbarChain.appendUnique(c1, 77) == null,
+                "v118 toolbar chain: duplicate id rejected");
+        check(ToolbarChain.appendUnique(c1, 0) == null,
+                "v118 toolbar chain: zero id rejected");
+        // Selection callback wrappers can be fresh Java objects with the same
+        // public identity key; resolve them onto the live snapshot object.
+        final Stroke liveA = line("live-a", 0, 0, 10, 10, 0xFF000000);
+        final Stroke liveB = line("live-b", 20, 0, 30, 10, 0xFF000000);
+        final Stroke aliasA = line("live-a", 0, 0, 10, 10, 0xFF000000);
+        final List<Stroke> liveList = Arrays.asList(liveA, liveB);
+        SelectionBinding.KeyOf keyOf = new SelectionBinding.KeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey("uuid-" + ((Stroke) o).id, 0);
+            }
+        };
+        SelectionBinding.Result br = SelectionBinding.resolve(
+                Arrays.asList(aliasA, liveB), liveList, keyOf);
+        check(br.allLive && br.liveObjects.size() == 2
+                && br.liveObjects.get(0) == liveA && br.liveObjects.get(1) == liveB,
+                "v118 binding: callback wrapper alias resolved to live object");
+        check(br.distinctResolved == 2, "v118 binding: two distinct live objects");
+        Stroke missing = line("missing", 0, 0, 1, 1, 0xFF000000);
+        check(!SelectionBinding.resolve(Arrays.asList(aliasA, missing),
+                liveList, keyOf).allLive, "v118 binding: missing live object rejected");
+        SelectionBinding.Result dup = SelectionBinding.resolve(
+                Arrays.asList(aliasA, aliasA), liveList, keyOf);
+        check(dup.allLive && dup.distinctResolved == 1,
+                "v118 binding: duplicate callback wrapper detected as one live object");
+        SelectionBinding.Result empty = SelectionBinding.resolve(
+                new ArrayList<Stroke>(), liveList, keyOf);
+        check(empty.allLive && empty.liveObjects.isEmpty(),
+                "v118 binding: empty selection resolves without false missing");
+        // Regression: real Notes callback reports one page entry per selected
+        // object (76 objects on one page -> pages=76). Merge only proven local
+        // page identities; true cross-page selections must stay rejected.
+        final class FakePage {
+            final String id;
+            final int handle;
+            FakePage(String id, int handle) { this.id = id; this.handle = handle; }
+        }
+        SelectionPages.Identity pageIds = new SelectionPages.Identity() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                FakePage p = (FakePage) o;
+                return new PageTracker.ObjectKey(p.id, p.handle);
+            }
+        };
+        FakePage p1 = new FakePage("page-1", 701);
+        ArrayList<Object> repeated76 = new ArrayList<Object>();
+        for (int i = 0; i < 76; i++) repeated76.add(p1);
+        SelectionPages.Result p76 = SelectionPages.normalize(repeated76, 76, pageIds);
+        check(p76.distinctCount == 1 && p76.paired && p76.error.isEmpty(),
+                "v118 pages: 76 same-page entries merge to one page");
+        check(SelectionMode.matchesSelectionType(SelectionMode.ON,
+                SelectionMode.TYPE_RECTANGLE)
+                && SelectionMode.matchesSelectionType(SelectionMode.ON,
+                SelectionMode.TYPE_LASSO),
+                "v118 toggle: on accepts both native rectangle and lasso");
+        check(!SelectionMode.matchesSelectionType(SelectionMode.ON, "SELECT_TYPE_CIRCLE"),
+                "v118 toggle: on rejects non-area selection shapes");
+        checkEq(SelectionMode.toggle(SelectionMode.OFF), SelectionMode.ON,
+                "v118 toggle: off -> on");
+        checkEq(SelectionMode.toggle(SelectionMode.ON), SelectionMode.OFF,
+                "v118 toggle: on -> off");
+        checkEq(SelectionMode.toggle(SelectionMode.RECT), SelectionMode.OFF,
+                "v118 toggle: legacy rect -> off");
+        int[] ti = ToolbarChain.insertAfter(new int[]{10, 20, 30}, 20, 99);
+        check(ti != null && ti.length == 4 && ti[0] == 10 && ti[1] == 20
+                && ti[2] == 99 && ti[3] == 30,
+                "v118 toolbar chain: entry inserted right after native anchor");
+        check(ToolbarChain.insertAfter(new int[]{10, 20}, 77, 99)[0] == 99,
+                "v118 toolbar chain: missing anchor falls back to the visible front");
+        check(ToolbarChain.insertAfter(new int[]{10, 20}, 10, 10) == null,
+                "v118 toolbar chain: duplicate id rejected by insertAfter");
+        check(ToolbarChain.contains(ti, 99),
+                "v132 toolbar chain: contains finds mounted entry id");
+        check(!ToolbarChain.contains(ti, 123),
+                "v132 toolbar chain: contains false for absent id");
+        check(!ToolbarChain.contains(ti, 0) && !ToolbarChain.contains(null, 99),
+                "v132 toolbar chain: contains rejects zero/null");
+        ArrayList<Object> wrapperAliases = new ArrayList<Object>();
+        for (int i = 0; i < 76; i++) {
+            wrapperAliases.add(i % 2 == 0 ? new FakePage("page-1", 701)
+                    : new FakePage("page-alias", 701));
+        }
+        SelectionPages.Result alias76 = SelectionPages.normalize(wrapperAliases, 76, pageIds);
+        check(alias76.distinctCount == 1 && alias76.paired && alias76.error.isEmpty(),
+                "v118 pages: multiple wrappers with same local handle merge");
+        FakePage p2 = new FakePage("page-2", 702);
+        ArrayList<Object> cross = new ArrayList<Object>();
+        for (int i = 0; i < 76; i++) cross.add(i == 70 ? p2 : p1);
+        SelectionPages.Result crossRes = SelectionPages.normalize(cross, 76, pageIds);
+        check(crossRes.distinctCount == 2 && "cross-page".equals(crossRes.error),
+                "v118 pages: true cross-page selection preserved for rejection");
+        check("page-object-mismatch".equals(SelectionPages.normalize(
+                new ArrayList<Object>(Arrays.asList(p1, p1, p1)), 2, pageIds).error),
+                "v118 pages: misaligned page/object count rejected");
+        check("invalid-page-object".equals(SelectionPages.normalize(
+                new ArrayList<Object>(Arrays.asList(p1, null)), 2, pageIds).error),
+                "v118 pages: null page entry rejected");
+        check("no-page".equals(SelectionPages.normalize(
+                new ArrayList<Object>(), 1, pageIds).error),
+                "v118 pages: missing page entries rejected");
+        check(SelectionPages.normalize(
+                new ArrayList<Object>(), 0, pageIds).error.isEmpty(),
+                "v118 pages: empty selection defers to empty-selection policy");
+
+        // Real device shape: callback returns fresh page wrappers with no usable
+        // page identity, one entry per selected object. Pages must be merged by
+        // verified page/object correspondence, never by count alone.
+        final class LivePage {
+            final String label;
+            final List<Stroke> objects;
+            LivePage(String label, List<Stroke> objects) {
+                this.label = label;
+                this.objects = objects;
+            }
+        }
+        Stroke s1 = line("o1", 0, 0, 5, 5, 0xFF000000);
+        Stroke s2 = line("o2", 10, 0, 15, 5, 0xFF000000);
+        Stroke s3 = line("o3", 20, 0, 25, 5, 0xFF000000);
+        List<Stroke> pageAObjects = Arrays.asList(s1, s2, s3);
+        LivePage pageA = new LivePage("A", pageAObjects);
+        LivePage pageB = new LivePage("B", Arrays.asList(
+                line("b1", 100, 100, 105, 105, 0xFF000000)));
+        SelectionPages.Identity anonymousPages = new SelectionPages.Identity() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey(null, 0);
+            }
+        };
+        SelectionPages.PageObjects liveObjects = new SelectionPages.PageObjects() {
+            @Override public List<?> objectsOf(Object page) {
+                return ((LivePage) page).objects;
+            }
+        };
+        SelectionPages.ObjectKeyOf strokeKeys = new SelectionPages.ObjectKeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey("uuid-" + ((Stroke) o).id, 0);
+            }
+        };
+        ArrayList<Object> rawPages = new ArrayList<Object>();
+        for (int i = 0; i < 76; i++) rawPages.add(pageA);
+        List<Stroke> selectedObjects = Arrays.asList(s1, s2, s3);
+        // Repeated identical wrapper: merged by identity, zero page reads.
+        SelectionPages.Result contentRes = SelectionPages.normalize(
+                rawPages, 76, anonymousPages, selectedObjects, liveObjects, strokeKeys);
+        check(contentRes.distinctCount == 1 && !contentRes.verifiedByContent
+                        && contentRes.error.isEmpty(),
+                "v118 pages: repeated identical page wrapper merges by identity without reads");
+        // Fresh identity-less wrappers for the same page need content fallback.
+        ArrayList<Object> aliasOnlyPages = new ArrayList<Object>();
+        for (int i = 0; i < 3; i++) aliasOnlyPages.add(new LivePage("A" + i, pageAObjects));
+        SelectionPages.Result contentFallback = SelectionPages.normalize(
+                aliasOnlyPages, 3, anonymousPages, selectedObjects, liveObjects, strokeKeys);
+        check(contentFallback.distinctCount == 1 && contentFallback.verifiedByContent
+                        && contentFallback.error.isEmpty(),
+                "v118 pages: identity-less wrappers merged by verified live content");
+        ArrayList<Object> mixedPages = new ArrayList<Object>();
+        for (int i = 0; i < 76; i++) mixedPages.add(i % 2 == 0 ? pageA : pageB);
+        SelectionPages.Result mixedRes = SelectionPages.normalize(
+                mixedPages, 76, anonymousPages, selectedObjects, liveObjects, strokeKeys);
+        check(mixedRes.distinctCount == 1 && mixedRes.verifiedByContent,
+                "v118 pages: only the page holding every selected object survives");
+        List<Stroke> foreignSelected = Arrays.asList(s1, pageB.objects.get(0));
+        SelectionPages.Result trueCross = SelectionPages.normalize(
+                mixedPages, 76, anonymousPages, foreignSelected, liveObjects, strokeKeys);
+        check(trueCross.distinctCount == 2 && "cross-page".equals(trueCross.error),
+                "v118 pages: selection spanning two pages stays rejected");
+        ArrayList<Object> sameContentPages = new ArrayList<Object>();
+        LivePage pageAAlias = new LivePage("A-alias", pageAObjects);
+        for (int i = 0; i < 76; i++) sameContentPages.add(i % 2 == 0 ? pageA : pageAAlias);
+        SelectionPages.Result aliasRes = SelectionPages.normalize(
+                sameContentPages, 76, anonymousPages, selectedObjects, liveObjects, strokeKeys);
+        check(aliasRes.distinctCount == 1 && aliasRes.verifiedByContent,
+                "v118 pages: wrappers with identical content merge to one page");
+        // Performance guard: callback identity summary never reads pages, and
+        // content fallback reads each distinct wrapper at most once and is
+        // bounded for too many unidentifiable wrappers.
+        final int[] pageReads = new int[1];
+        SelectionPages.PageObjects countingObjects = new SelectionPages.PageObjects() {
+            @Override public List<?> objectsOf(Object page) {
+                pageReads[0]++;
+                return ((LivePage) page).objects;
+            }
+        };
+        SelectionPages.normalize(rawPages, 76, anonymousPages);
+        check(pageReads[0] == 0,
+                "v118 pages: identity-only summary performs zero page reads");
+        pageReads[0] = 0;
+        SelectionPages.normalize(aliasOnlyPages, 3, anonymousPages, selectedObjects,
+                countingObjects, strokeKeys);
+        check(pageReads[0] == 3,
+                "v118 pages: cached content fallback reads each distinct wrapper once");
+        pageReads[0] = 0;
+        ArrayList<Object> tooManyAnonymous = new ArrayList<Object>();
+        for (int i = 0; i < SelectionPages.MAX_CONTENT_PAGES + 1; i++) {
+            tooManyAnonymous.add(new LivePage("X" + i, pageAObjects));
+        }
+        SelectionPages.Result bounded = SelectionPages.normalize(tooManyAnonymous, 5,
+                anonymousPages, selectedObjects, countingObjects, strokeKeys);
+        check(pageReads[0] == 0 && "cross-page".equals(bounded.error),
+                "v118 pages: too many unidentifiable wrappers fail closed without reads");
+    }
+
+    private static Geom.BoxOf<Stroke> strokeBoxOf() {
+        return new Geom.BoxOf<Stroke>() {
+            @Override public Geom.Box boxOf(Stroke s) {
+                if (s == null || Geom.shapeOf(s.pts) == null) return null;
+                try { return Geom.bbox(s.pts); } catch (IllegalArgumentException e) { return null; }
+            }
+        };
+    }
+
+    private static void testSelectionBatchV118() {
+        final Stroke a1 = line("a1", 100, 100, 180, 100, 0xFF111111);
+        final Stroke a2 = line("a2", 120, 110, 160, 160, 0xFF111111);
+        final Stroke b1 = line("b1", 500, 300, 580, 300, 0xFF111111);
+        final Stroke b2 = line("b2", 520, 310, 560, 360, 0xFF111111);
+        final List<Stroke> selected = new ArrayList<Stroke>(Arrays.asList(a1, a2, b1, b2));
+        final FakePage page = new FakePage(a1, a2, b1, b2);
+        final ObserverLog obs = new ObserverLog();
+        final int[] calls = new int[1];
+        SelectionBatch.Planner<Stroke> planner = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                calls[0]++;
+                ArrayList<Stroke> adds = new ArrayList<Stroke>();
+                for (Stroke s : line) {
+                    adds.add(new Stroke("new-" + s.id, Arrays.asList(
+                            new Geom.Point(s.pts.get(0).x, s.pts.get(0).y),
+                            new Geom.Point(s.pts.get(1).x, s.pts.get(1).y)), s.color));
+                }
+                return SelectionBatch.Plan.success("line" + calls[0],
+                        new ArrayList<Stroke>(line), adds);
+            }
+        };
+        SelectionBatch.Result<Stroke> r = SelectionBatch.convert(selected, planner,
+                strokeBoxOf(), page, obs);
+        check(r.ok, "v118 batch: multi-line selection converted");
+        checkEq(r.lines, 2, "v118 batch: two spatial lines planned");
+        checkEq(r.removed, 4, "v118 batch: all selected strokes removed");
+        checkEq(r.added, 4, "v118 batch: replacement strokes added");
+        checkEq(calls[0], 2, "v118 batch: planner called once per line");
+        check(obs.events.contains("before:4->4") && obs.events.contains("committed"),
+                "v118 batch: single observer transaction for all lines");
+        // All appends precede all removes: single append-first transaction.
+        int firstRemove = -1, lastAppend = -1;
+        for (int i = 0; i < page.ops.size(); i++) {
+            if (page.ops.get(i).startsWith("append:")) lastAppend = i;
+            if (page.ops.get(i).startsWith("remove:") && firstRemove < 0) firstRemove = i;
+        }
+        check(lastAppend >= 0 && firstRemove > lastAppend,
+                "v118 batch: all appends happen before any remove");
+        checkEq(page.objects.size(), 4, "v118 batch: page holds replacement strokes");
+        boolean noOriginals = true;
+        for (Stroke o : page.objects) if (o == a1 || o == a2 || o == b1 || o == b2) noOriginals = false;
+        check(noOriginals, "v118 batch: originals all removed exactly once");
+
+        // Undo restores all originals back in one transaction.
+        final FakePage undoPage = page;
+        ArrayList<Stroke> additions = new ArrayList<Stroke>(undoPage.objects);
+        Replacement.Result<Stroke> undone = Replacement.replace(additions,
+                new ArrayList<Stroke>(selected), undoPage, null);
+        check(undone.ok && undoPage.sameElements(selected), "v118 batch: undo restores selection");
+
+        // A failing line aborts the whole selection, page untouched.
+        final FakePage page2 = new FakePage(a1, a2, b1, b2);
+        final ObserverLog obs2 = new ObserverLog();
+        SelectionBatch.Planner<Stroke> failPlanner = new SelectionBatch.Planner<Stroke>() {
+            int n = 0;
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                if (n++ == 1) return SelectionBatch.Plan.failure("mixed-ambiguous");
+                return SelectionBatch.Plan.success("ok", new ArrayList<Stroke>(line),
+                        Arrays.asList(new Stroke("x" + n, Arrays.asList(
+                                new Geom.Point(1, 1), new Geom.Point(2, 2)), 0)));
+            }
+        };
+        SelectionBatch.Result<Stroke> r2 = SelectionBatch.convert(selected, failPlanner,
+                strokeBoxOf(), page2, obs2);
+        check(!r2.ok && r2.error.contains("mixed-ambiguous"),
+                "v118 batch: failed line aborts whole selection");
+        check(page2.ops.isEmpty() && page2.sameElements(selected),
+                "v118 batch: aborted selection never touches page");
+
+        // Partial coverage (planner leaves a stroke out) aborts.
+        SelectionBatch.Planner<Stroke> partial = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                return SelectionBatch.Plan.success("ok",
+                        new ArrayList<Stroke>(Arrays.asList(line.get(0))),
+                        Arrays.asList(new Stroke("p", Arrays.asList(
+                                new Geom.Point(1, 1), new Geom.Point(2, 2)), 0)));
+            }
+        };
+        SelectionBatch.Result<Stroke> r3 = SelectionBatch.convert(selected, partial,
+                strokeBoxOf(), new FakePage(a1, a2, b1, b2), new ObserverLog());
+        check(!r3.ok, "v118 batch: partial line coverage rejected");
+
+        // Duplicate selected object rejected.
+        ArrayList<Stroke> dup = new ArrayList<Stroke>(selected);
+        dup.add(a1);
+        SelectionBatch.Result<Stroke> r4 = SelectionBatch.convert(dup, planner,
+                strokeBoxOf(), new FakePage(a1, a2, b1, b2), null);
+        check(!r4.ok && r4.error.contains("duplicate"), "v118 batch: duplicate selection rejected");
+
+        // Unusable bbox drops a stroke from grouping -> coverage mismatch.
+        SelectionBatch.Result<Stroke> r5 = SelectionBatch.convert(selected, planner,
+                new Geom.BoxOf<Stroke>() {
+                    @Override public Geom.Box boxOf(Stroke s) { return s == b2 ? null : strokeBoxOf().boxOf(s); }
+                }, new FakePage(a1, a2, b1, b2), null);
+        check(!r5.ok && r5.error.contains("lost"), "v118 batch: lost stroke rejected");
+
+        // Append failure rolls back all already appended replacements.
+        final FakePage failPage = new FakePage(a1, a2, b1, b2);
+        failPage.failAppendCall = 1;
+        final ObserverLog obs3 = new ObserverLog();
+        SelectionBatch.Result<Stroke> r6 = SelectionBatch.convert(selected, planner,
+                strokeBoxOf(), failPage, obs3);
+        check(!r6.ok && !r6.rollbackIncomplete, "v118 batch: append failure reported");
+        check(failPage.sameElements(selected), "v118 batch: append failure rolls back additions");
+        check(obs3.events.toString().contains("rolledBack"), "v118 batch: rollback notified");
+    }
+
+    /** Real-device shape: superscript, subscript and a fraction bar. */
+    private static List<Stroke> limitStrokes() {
+        return Arrays.asList(
+                line("lim1", 100, 100, 160, 100, 0xFF111111),
+                line("lim2", 120, 100, 120, 150, 0xFF111111),
+                line("lim3", 100, 150, 160, 150, 0xFF111111),
+                line("base", 170, 110, 230, 150, 0xFF111111),
+                line("sub", 176, 165, 206, 185, 0xFF111111),
+                line("sup", 210, 85, 240, 100, 0xFF111111));
+    }
+
+    private static void testSelectionMathV118() {
+        List<List<Geom.Point>> stacked = new ArrayList<List<Geom.Point>>();
+        for (Stroke s : limitStrokes()) stacked.add(s.pts);
+        boolean[] mask = SelectionMath.mathMask(stacked);
+        checkEq(mask.length, stacked.size(), "v118 math: mask covers every stroke");
+        check(SelectionMath.hasAny(mask), "v118 math: superscript/subscript detected");
+        check(mask[4], "v118 math: subscript stroke protected");
+        check(mask[5], "v118 math: superscript stroke protected");
+        check(SelectionMath.hasTwoDimensionalStructure(stacked),
+                "v118 math: two-dimensional structure reported");
+        check(SelectionMath.isCredibleMath("\\lim_{x \\to 0} \\frac{1}{x}"),
+                "v118 math: latex with commands is credible");
+        check(SelectionMath.isCredibleMath("x+1=2"), "v118 math: operator stream is credible");
+        check(!SelectionMath.isCredibleMath("2、内去,外点.."),
+                "v118 math: numbering/punctuation is not math evidence");
+        check(!SelectionMath.isCredibleMath("加强加的和"), "v118 math: CJK text is not math evidence");
+        check(SelectionMath.hasLatexCommand("\\frac{1}{2}"), "v118 math: frac command found");
+        check(!SelectionMath.hasLatexCommand("\\fraction"), "v118 math: command prefix not matched");
+
+        // A plain numbered title must not look like 2D math.
+        List<List<Geom.Point>> title = new ArrayList<List<Geom.Point>>();
+        title.add(line("n1", 100, 100, 130, 100, 0xFF000000).pts);
+        title.add(line("n2", 100, 100, 100, 160, 0xFF000000).pts);
+        title.add(line("n3", 150, 110, 200, 110, 0xFF000000).pts);
+        title.add(line("n4", 150, 140, 200, 140, 0xFF000000).pts);
+        boolean[] titleMask = SelectionMath.mathMask(title);
+        check(!SelectionMath.hasAny(SelectionMath.strongMask(title)),
+                "v118 math: numbered title has no strong math structure");
+        check(titleMask.length == title.size(), "v118 math: title mask bounded");
+        check(SelectionMath.strongMask(stacked)[4], "v118 math: strong mask keeps stacked glyph");
+        check(SelectionMath.protectedMask(stacked)[0],
+                "v118 math: cluster expansion protects the lim glyph too");
+        List<List<Geom.Point>> stackedPlusFar = new ArrayList<List<Geom.Point>>(stacked);
+        stackedPlusFar.add(line("far", 700, 100, 760, 100, 0xFF111111).pts);
+        check(!SelectionMath.protectedMask(stackedPlusFar)[stackedPlusFar.size() - 1],
+                "v118 math: far text is not pulled into the math cluster");
+    }
+
+    private static void testSelectionMathConversionV118() {
+        // 1. Whole group has credible math evidence: one HME conversion for all
+        // strokes, preserving fractions/superscripts instead of HWR CJK.
+        List<Stroke> mathStrokes = limitStrokes();
+        Fixture whole = new Fixture(mathStrokes, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5);
+        // Pure math reads as non-CJK on device; a CJK reading now means text.
+        whole.recText = "lim x";
+        whole.recStart = new int[]{0, 4};
+        whole.recEnd = new int[]{3, 5};
+        whole.formulaEnabled = true;
+        whole.latex = "\\lim_{x \\to 0} \\frac{1}{x}";
+        whole.formulaOverride = Arrays.asList(
+                line("f1", 100, 100, 160, 100, 0xFF111111),
+                line("f2", 120, 100, 120, 150, 0xFF111111),
+                line("f3", 100, 150, 160, 150, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> wholeOut = whole.runSelection();
+        check(wholeOut.outcome.converted && "formula".equals(wholeOut.mode),
+                "v118 selection: whole-group math uses the formula path first");
+        checkEq(wholeOut.outcome.removed, mathStrokes.size(),
+                "v118 selection: whole math group replaced in one transaction");
+        boolean latexOnWhole = false;
+        for (String c : whole.calls) {
+            if (c.equals("latex:" + mathStrokes.size())) latexOnWhole = true;
+        }
+        check(latexOnWhole, "v118 selection: HME sees the whole group, not sub-blocks");
+        check(wholeOut.kept.isEmpty(), "v118 selection: formula path keeps nothing back");
+
+        // 1b. Genuine CJK + formula mixed selection: HWR has real CJK and the
+        // math cluster is not dominant, so whole-group formula must not wipe
+        // the Chinese; CJK text converts around protected math ink.
+        List<Stroke> mixedLine = new ArrayList<Stroke>();
+        mixedLine.addAll(limitStrokes());
+        mixedLine.add(line("cjk1", 300, 100, 350, 100, 0xFF111111));
+        mixedLine.add(line("cjk2", 300, 100, 300, 160, 0xFF111111));
+        mixedLine.add(line("cjk3", 300, 160, 350, 160, 0xFF111111));
+        Fixture mixedSel = new Fixture(mixedLine);
+        mixedSel.recText = "八八八八八八八八八";
+        mixedSel.recStart = new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
+        mixedSel.recEnd = new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
+        mixedSel.formulaEnabled = true;
+        mixedSel.latex = "\\frac{1}{2}";
+        Converter.SelectionOutcome<Stroke> mixedOut = mixedSel.runSelection();
+        check("protected-text".equals(mixedOut.mode) && mixedOut.outcome.converted,
+                "v118 selection: real CJK+formula mixed uses protected text plan");
+        boolean mixedLatexCalled = false;
+        for (String c : mixedSel.calls) {
+            if (c.startsWith("latex:")) mixedLatexCalled = true;
+        }
+        check(!mixedLatexCalled,
+                "v118 selection: mixed CJK line is not flattened into whole-group formula");
+
+        // 2. Math block whose HME result is not credible: protect the stacked
+        // math strokes and never write back the wrong HWR CJK reading.
+        List<Stroke> mixedStrokes = new ArrayList<Stroke>();
+        mixedStrokes.addAll(limitStrokes());
+        mixedStrokes.add(line("txt1", 300, 100, 340, 100, 0xFF111111));
+        mixedStrokes.add(line("txt2", 300, 100, 300, 150, 0xFF111111));
+        mixedStrokes.add(line("txt3", 300, 150, 340, 150, 0xFF111111));
+        Fixture protect = new Fixture(mixedStrokes, 0, 0, 1, 1, 2, 2, 3, 3,
+                4, 4, 5, 5, 6, 6, 7, 7, 8, 8);
+        protect.recText = "加强加的和八工工工";
+        protect.recStart = new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
+        protect.recEnd = new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
+        protect.formulaEnabled = true;
+        protect.latex = "";
+        Converter.SelectionOutcome<Stroke> protectOut = protect.runSelection();
+        check("protected-text".equals(protectOut.mode),
+                "v118 selection: unproven math block uses protected text plan");
+        check(protectOut.kept.size() >= 2,
+                "v118 selection: stacked math strokes are protected");
+        for (Stroke s : protectOut.kept) {
+            boolean removed = false;
+            for (String op : protect.page.ops) {
+                if (op.equals("remove:" + s.id)) removed = true;
+            }
+            check(!removed, "v118 selection: protected math stroke never removed");
+        }
+        check(protect.page.sameElements(protectOut.kept) == false,
+                "v118 selection: page still holds protected math plus new glyphs");
+        for (String id : new String[]{"lim1", "lim2", "lim3", "base", "sub", "sup"}) {
+            boolean stillPresent = false;
+            for (Stroke o : protect.page.objects) {
+                if (id.equals(o.id)) stillPresent = true;
+            }
+            check(stillPresent, "v118 selection: math ink still present: " + id);
+        }
+        boolean removedText = false;
+        for (String op : protect.page.ops) {
+            if (op.equals("remove:txt1")) removedText = true;
+        }
+        check(removedText, "v118 selection: text strokes are the ones replaced");
+        check(protectOut.outcome.converted, "v118 selection: real CJK text still converts");
+
+        // 3. Whole selection is math with no credible result: keep all ink and
+        // report success without touching the page.
+        Fixture keepAll = new Fixture(limitStrokes(), 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5);
+        keepAll.recText = "加强加的和";
+        keepAll.recStart = new int[]{0, 1, 2, 3, 4, 5};
+        keepAll.recEnd = new int[]{0, 1, 2, 3, 4, 5};
+        keepAll.formulaEnabled = true;
+        keepAll.latex = "";
+        Converter.SelectionOutcome<Stroke> keepOut = keepAll.runSelection();
+        check(!keepOut.outcome.converted, "v118 selection: math-only block is not text-converted");
+        check(keepAll.page.ops.isEmpty() && keepAll.page.objects.size() == 6,
+                "v118 selection: math-only block keeps every original stroke");
+
+        // 4. Numbered title with punctuation: ordinary text plan, no formula
+        // ambiguity, CJK still converts and numbering/punctuation stay.
+        List<Stroke> title = Arrays.asList(
+                line("t0", 100, 100, 130, 100, 0xFF222222),
+                line("t1", 150, 100, 200, 100, 0xFF222222),
+                line("t2", 150, 100, 150, 160, 0xFF222222),
+                line("t3", 150, 160, 200, 160, 0xFF222222),
+                line("t4", 210, 120, 220, 140, 0xFF222222));
+        Fixture titleFixture = new Fixture(title);
+        titleFixture.recText = "2、八.";
+        titleFixture.recStart = new int[]{0, 4, 1, 4};
+        titleFixture.recEnd = new int[]{0, 4, 3, 4};
+        titleFixture.formulaEnabled = true;
+        titleFixture.latex = "2,";
+        Converter.SelectionOutcome<Stroke> titleOut = titleFixture.runSelection();
+        check(titleOut.outcome.converted && "text".equals(titleOut.mode),
+                "v118 selection: numbered title converts as ordinary text");
+        boolean titleLatexCalled = false;
+        for (String c : titleFixture.calls) {
+            if (c.startsWith("latex:")) titleLatexCalled = true;
+        }
+        check(!titleLatexCalled,
+                "v118 selection: no HME attempt for numbering/punctuation");
+        for (Stroke o : titleFixture.page.objects) {
+            check(!o.id.startsWith("formula"), "v118 selection: title has no formula object");
+        }
+        boolean digitKept = false;
+        for (Stroke o : titleFixture.page.objects) {
+            if ("t0".equals(o.id)) digitKept = true;
+        }
+        check(digitKept, "v118 selection: numbering stroke stays as ink");
+    }
+
+    private static void testSelectionBatchGroupAndMixedPlannerV118() {
+        // MixedFormulaPlanner with formulaSegmentsAllowed=false: numbered title
+        // digits/punctuation are ordinary text, CJK runs still convertible.
+        String titleText = "2、内去,外点..";
+        int[] st = new int[]{0, -1, 1, 2, -1, 3, 4, -1, -1};
+        int[] en = new int[]{0, -1, 1, 2, -1, 3, 4, -1, -1};
+        final HashSet<Character> glyphs = new HashSet<Character>();
+        for (char ch : "内去外点".toCharArray()) glyphs.add(ch);
+        MixedFormulaPlanner.GlyphLookup lookup = new MixedFormulaPlanner.GlyphLookup() {
+            @Override public boolean hasGlyph(char ch) { return glyphs.contains(ch); }
+        };
+        List<MixedFormulaPlanner.Segment> segments = MixedFormulaPlanner.plan(
+                titleText, st, en, 5, lookup, null, false);
+        check(segments != null, "v118 title: text plan is not ambiguous");
+        boolean anyFormula = false;
+        int cjkChars = 0;
+        if (segments != null) {
+            for (MixedFormulaPlanner.Segment seg : segments) {
+                if (seg.kind == MixedFormulaPlanner.Kind.FORMULA) anyFormula = true;
+                else cjkChars += seg.text.length();
+            }
+        }
+        check(!anyFormula, "v118 title: no formula segment for numbering/punctuation");
+        check(cjkChars >= 4, "v118 title: CJK run remains convertible");
+
+        // Whole-group plan: one 2D math group across two rows = one transaction.
+        final Stroke m1 = line("m1", 100, 100, 160, 100, 0xFF111111);
+        final Stroke m2 = line("m2", 120, 100, 120, 150, 0xFF111111);
+        final Stroke m3 = line("m3", 100, 150, 160, 150, 0xFF111111);
+        final Stroke m4 = line("m4", 176, 165, 206, 185, 0xFF111111);
+        final FakePage page = new FakePage(m1, m2, m3, m4);
+        final int[] calls = new int[1];
+        SelectionBatch.Planner<Stroke> planner = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                return SelectionBatch.Plan.failure("should not split");
+            }
+            @Override public SelectionBatch.Plan<Stroke> planGroup(List<Stroke> all) {
+                calls[0]++;
+                ArrayList<Stroke> adds = new ArrayList<Stroke>();
+                adds.add(line("f1", 100, 100, 160, 100, 0xFF111111));
+                adds.add(line("f2", 100, 150, 160, 150, 0xFF111111));
+                return SelectionBatch.Plan.success("\\frac{1}{2}",
+                        new ArrayList<Stroke>(all), adds);
+            }
+        };
+        SelectionBatch.Plan<Stroke> unused = null;
+        SelectionBatch.Result<Stroke> gr = SelectionBatch.convert(
+                Arrays.asList(m1, m2, m3, m4), planner, strokeBoxOf(), page, new ObserverLog());
+        check(gr.ok && gr.lines == 1 && calls[0] == 1,
+                "v118 group: whole selection planned as one group");
+        checkEq(gr.removed, 4, "v118 group: all selected math strokes replaced");
+        checkEq(gr.added, 2, "v118 group: formula strokes added");
+
+        // Group plan returning null falls back to line plans.
+        final FakePage page2 = new FakePage(m1, m2, m3, m4);
+        SelectionBatch.Planner<Stroke> fallback = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                return SelectionBatch.Plan.failure("line-called");
+            }
+        };
+        SelectionBatch.Result<Stroke> fr = SelectionBatch.convert(
+                Arrays.asList(m1, m2, m3, m4), fallback, strokeBoxOf(), page2, new ObserverLog());
+        check(!fr.ok && fr.error.contains("line-0-not-convertible"),
+                "v118 group: null group plan falls back to line plans");
+
+        // Kept math plan: protected strokes stay, only text originals removed.
+        final Stroke k1 = line("k1", 100, 100, 160, 100, 0xFF111111);
+        final Stroke k2 = line("k2", 120, 100, 120, 140, 0xFF111111);
+        final Stroke k3 = line("k3", 140, 110, 190, 110, 0xFF111111);
+        final FakePage page3 = new FakePage(k1, k2, k3);
+        SelectionBatch.Planner<Stroke> keptPlanner = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                if (!line.contains(k3)) {
+                    return SelectionBatch.Plan.success("", null, null, line);
+                }
+                ArrayList<Stroke> kept = new ArrayList<Stroke>();
+                for (Stroke s : line) if (s != k3) kept.add(s);
+                return SelectionBatch.Plan.success("text",
+                        Arrays.asList(k3), Arrays.asList(
+                                line("t1", 300, 100, 350, 100, 0xFF111111)), kept);
+            }
+        };
+        SelectionBatch.Result<Stroke> kr = SelectionBatch.convert(
+                Arrays.asList(k1, k2, k3), keptPlanner, strokeBoxOf(), page3,
+                new ObserverLog());
+        check(kr.ok && kr.removed == 1 && kr.added == 1 && kr.kept == 2,
+                "v118 kept: protected math kept while text converted");
+        check(page3.objects.size() == 3 && page3.objects.contains(k1)
+                        && page3.objects.contains(k2),
+                "v118 kept: page keeps math originals and new text glyph");
+    }
+
+    /** A wide numbered CJK heading: many strokes over several vertical bands. */
+    private static List<Stroke> headingStrokes(int chars) {
+        ArrayList<Stroke> out = new ArrayList<Stroke>();
+        int idx = 0;
+        float x = 100f;
+        for (int c = 0; c < chars; c++) {
+            // Three horizontal-ish strokes plus one vertical: a plausible glyph
+            // skeleton whose vertical stroke overlaps the rows above/below.
+            out.add(line("h" + (idx++), x, 100, x + 60, 100, 0xFF333333));
+            out.add(line("h" + (idx++), x, 130, x + 60, 130, 0xFF333333));
+            out.add(line("h" + (idx++), x + 20, 100, x + 20, 170, 0xFF333333));
+            x += 90f;
+        }
+        return out;
+    }
+
+    private static void testSelectionHeadingAndBoundsV118() {
+        // Real device shape 1: plain numbered heading (34 strokes) must not be
+        // vetoed by geometry; it converts through the ordinary text plan.
+        List<Stroke> heading = headingStrokes(8);
+        heading.add(line("num", 40, 100, 70, 100, 0xFF333333));
+        heading.add(line("dot", 74, 130, 78, 134, 0xFF333333));
+        int n = heading.size();
+        Fixture plain = new Fixture(heading);
+        StringBuilder text = new StringBuilder();
+        plain.recStart = new int[n];
+        plain.recEnd = new int[n];
+        int glyphStrokes = n - 2; // trailing two strokes are "9" and "."
+        // Each CJK glyph is three strokes (two rows + vertical), matching the
+        // heading fixture, so every character box is glyph-sized.
+        int chars = glyphStrokes / 3 + 2;
+        plain.recStart = new int[chars];
+        plain.recEnd = new int[chars];
+        int at = 0;
+        for (int c = 0; c < glyphStrokes / 3; c++) {
+            plain.recStart[at] = c * 3;
+            plain.recEnd[at] = c * 3 + 2;
+            text.append('工');
+            at++;
+        }
+        plain.recStart[at] = n - 2;
+        plain.recEnd[at] = n - 2;
+        text.append('9');
+        at++;
+        plain.recStart[at] = n - 1;
+        plain.recEnd[at] = n - 1;
+        text.append('.');
+        plain.recText = text.toString();
+        plain.formulaEnabled = true;
+        plain.latex = "9";
+        Converter.SelectionOutcome<Stroke> plainOut = plain.runSelection();
+        boolean latexCalled = false;
+        for (String c : plain.calls) if (c.startsWith("latex:")) latexCalled = true;
+        check(!latexCalled,
+                "v118 heading: plain numbered CJK heading never calls HME");
+        check(plainOut.outcome.converted && "text".equals(plainOut.mode),
+                "v118 heading: plain heading converts as ordinary text");
+        check(plainOut.kept.size() == 2
+                        && plainOut.kept.contains(heading.get(n - 2))
+                        && plainOut.kept.contains(heading.get(n - 1)),
+                "v118 heading: numbering and dot strokes are kept as non-CJK ink");
+
+        // Real device shape 2: a 134-stroke two-line mixed selection must never
+        // be sent to HME as one group (17.5s on device) and must still convert
+        // its CJK text in one transaction.
+        ArrayList<Stroke> big = new ArrayList<Stroke>();
+        big.addAll(headingStrokes(11));
+        ArrayList<Stroke> second = new ArrayList<Stroke>();
+        for (Stroke s : headingStrokes(11)) {
+            second.add(line(s.id + "b", s.pts.get(0).x, s.pts.get(0).y + 140,
+                    s.pts.get(1).x, s.pts.get(1).y + 140, s.color));
+        }
+        big.addAll(second);
+        big.add(line("big1", 1200, 100, 1240, 100, 0xFF333333));
+        big.add(line("big2", 1200, 100, 1200, 240, 0xFF333333));
+        check(big.size() > SelectionMath.MAX_WHOLE_STROKES,
+                "v118 bounds: large selection fixture exceeds the HME cap");
+        check(!SelectionMath.wholeGroupEligible(pointsOf(big)),
+                "v118 bounds: over-limit selection is not whole-group eligible");
+        Fixture bigFixture = new Fixture(big);
+        StringBuilder bigText = new StringBuilder();
+        bigFixture.recStart = new int[big.size()];
+        bigFixture.recEnd = new int[big.size()];
+        for (int i = 0; i < big.size(); i++) {
+            bigFixture.recStart[i] = i;
+            bigFixture.recEnd[i] = i;
+            bigText.append('工');
+        }
+        bigFixture.recText = bigText.toString();
+        bigFixture.formulaEnabled = true;
+        bigFixture.latex = "\\frac{1}{2}";
+        long startNs = System.nanoTime();
+        Converter.SelectionOutcome<Stroke> bigOut = bigFixture.runSelection();
+        long elapsedMs = (System.nanoTime() - startNs) / 1000000L;
+        boolean bigLatexCalled = false;
+        for (String c : bigFixture.calls) if (c.startsWith("latex:")) bigLatexCalled = true;
+        check(!bigLatexCalled,
+                "v118 bounds: no whole-group HME for a multi-line 100+ stroke area");
+        check(elapsedMs < 5000L,
+                "v118 bounds: large selection planning stays fast (ms=" + elapsedMs + ")");
+        check(bigOut.outcome.converted,
+                "v118 bounds: large mixed area still converts CJK text");
+
+        // Real device shape 3: one unmapped stroke in a long selection must not
+        // fail the whole area, and the unmapped stroke is never removed.
+        List<Stroke> longSel = headingStrokes(4);
+        longSel.add(line("gap", 900, 100, 940, 100, 0xFF333333));
+        int m = longSel.size();
+        Fixture unmapped = new Fixture(longSel);
+        // HWR maps every stroke except one in the middle (a real missed stroke):
+        // the map arrays only describe accepted characters.
+        StringBuilder unmappedText = new StringBuilder();
+        ArrayList<Integer> mappedIdx = new ArrayList<Integer>();
+        int unmappedIndex = m - 1; // the trailing "gap" stroke is the missed one
+        for (int i = 0; i < m; i++) {
+            if (i == unmappedIndex) continue;
+            mappedIdx.add(i);
+            unmappedText.append('工');
+        }
+        unmapped.recStart = new int[mappedIdx.size()];
+        unmapped.recEnd = new int[mappedIdx.size()];
+        for (int i = 0; i < mappedIdx.size(); i++) {
+            unmapped.recStart[i] = mappedIdx.get(i);
+            unmapped.recEnd[i] = mappedIdx.get(i);
+        }
+        unmapped.recText = unmappedText.toString();
+        Converter.SelectionOutcome<Stroke> unmappedOut = unmapped.runSelection();
+        check(unmappedOut.outcome.converted,
+                "v118 unmapped: one unmapped stroke does not fail the selection");
+        boolean gapRemoved = false;
+        for (String op : unmapped.page.ops) {
+            if (op.equals("remove:gap")) gapRemoved = true;
+        }
+        check(!gapRemoved, "v118 unmapped: unmapped stroke is never removed");
+        for (Stroke s : unmappedOut.kept) {
+            check(s != null, "v118 unmapped: kept list holds real strokes");
+        }
+
+        // Real device shape 4: strong math anchor with a wrong CJK reading keeps
+        // the whole group instead of converting sub-blocks.
+        // A math group whose reading is CJK garbage must not be written as
+        // Chinese: the cluster stays as ink (device: "lim" mis-read as CJK).
+        List<Stroke> anchorStrokes = limitStrokes();
+        Fixture anchor = new Fixture(anchorStrokes);
+        anchor.recText = "加强加的和";
+        anchor.recStart = new int[]{0, 1, 2, 3, 4, 5};
+        anchor.recEnd = new int[]{0, 1, 2, 3, 4, 5};
+        anchor.formulaEnabled = true;
+        anchor.latex = "";
+        Converter.SelectionOutcome<Stroke> anchorOut = anchor.runSelection();
+        boolean clusterRemoved = false;
+        for (String op : anchor.page.ops) {
+            if (op.startsWith("remove:")) clusterRemoved = true;
+        }
+        check(!clusterRemoved,
+                "v118 anchor: math cluster ink is never rewritten as CJK");
+        for (Stroke s : anchorStrokes) {
+            boolean present = false;
+            for (Stroke o : anchor.page.objects) if (o == s) present = true;
+            check(present, "v118 anchor: math stroke kept in place");
+        }
+    }
+
+    /** Synthetic nested limit: two stacked bands sharing a column (2D math). */
+    private static List<Stroke> nestedLimitStrokes() {
+        ArrayList<Stroke> out = new ArrayList<Stroke>();
+        // top band: limit glyph strokes
+        out.add(line("n1", 100, 100, 160, 100, 0xFF111111));
+        out.add(line("n2", 120, 100, 120, 140, 0xFF111111));
+        out.add(line("n3", 100, 140, 160, 140, 0xFF111111));
+        // lower band: subscript/body overlapping the same column
+        out.add(line("n4", 120, 158, 150, 158, 0xFF111111));
+        out.add(line("n5", 130, 158, 130, 182, 0xFF111111));
+        out.add(line("n6", 150, 170, 220, 170, 0xFF111111));
+        return out;
+    }
+
+    /** A limit glyph with its subscript: a bound super/subscript pair. */
+    private static void addLimit(ArrayList<Stroke> out, String prefix, float x, float y) {
+        out.add(line(prefix + "a", x, y, x + 60, y, 0xFF111111));
+        out.add(line(prefix + "b", x + 20, y, x + 20, y + 40, 0xFF111111));
+        out.add(line(prefix + "c", x, y + 40, x + 60, y + 40, 0xFF111111));
+        out.add(line(prefix + "sub", x + 30, y + 52, x + 55, y + 52, 0xFF111111));
+    }
+
+    /**
+     * Real-device shapes rebuilt from geometry only (no original ink):
+     * 29 strokes = nested limits over two rows with 8 bound strokes;
+     * 34 strokes adds one neighbouring CJK connector glyph;
+     * 89 strokes spreads over four rows with many bound strokes.
+     */
+    private static List<Stroke> nestedLimitSelection(int rows) {
+        ArrayList<Stroke> out = new ArrayList<Stroke>();
+        float y = 100f;
+        for (int r = 0; r < rows; r++) {
+            addLimit(out, "L" + r, 100f + r * 40f, y);
+            // body terms: arrows/letters drawn as short strokes
+            for (int k = 0; k < 3; k++) {
+                out.add(line("B" + r + "_" + k, 200f + k * 30f, y + 10f,
+                        230f + k * 30f, y + 30f, 0xFF111111));
+            }
+            y += 90f;
+        }
+        return out;
+    }
+
+    private static void testSelectionMathContextV118() {
+        // 29-stroke nested limits: bound evidence must make the group strong even
+        // though the expression is wider than the compact cluster limit.
+        List<Stroke> nested = nestedLimitSelection(2);
+        List<List<Geom.Point>> nestedPts = pointsOf(nested);
+        SelectionMath.Structure nestedSt = SelectionMath.analyze(nestedPts);
+        check(nestedSt.boundCount >= 4,
+                "v118 math-context: nested limits carry bound evidence");
+        check(nestedSt.strong,
+                "v118 math-context: bound evidence is not vetoed by cluster width");
+        check(SelectionMath.hasMathContext(nestedPts),
+                "v118 math-context: nested limits report math context");
+
+        // 34 strokes: same expression plus one adjacent CJK connector.
+        ArrayList<Stroke> withCjk = new ArrayList<Stroke>(nested);
+        withCjk.add(line("cjk1", 600, 100, 640, 100, 0xFF111111));
+        withCjk.add(line("cjk2", 600, 100, 600, 150, 0xFF111111));
+        withCjk.add(line("cjk3", 600, 150, 640, 150, 0xFF111111));
+        withCjk.add(line("cjk4", 600, 125, 640, 125, 0xFF111111));
+        withCjk.add(line("cjk5", 620, 100, 620, 150, 0xFF111111));
+        check(SelectionMath.hasMathContext(pointsOf(withCjk)),
+                "v118 math-context: formula plus connector still reports math");
+
+        // 21-stroke single limit lim_{p->p0} f(p)=A (real device: 4+17 split
+        // wrote the subscript into the baseline). Two rows, bound=6.
+        ArrayList<Stroke> single = new ArrayList<Stroke>();
+        addLimit(single, "S", 100f, 100f);
+        for (int k = 0; k < 3; k++) {
+            single.add(line("SB" + k, 220f + k * 30f, 100f + k * 10f,
+                    250f + k * 30f, 130f + k * 10f, 0xFF111111));
+        }
+        single.add(line("eq", 330, 130, 360, 130, 0xFF111111));
+        single.add(line("eq2", 330, 140, 360, 140, 0xFF111111));
+        single.add(line("ans", 380, 100, 420, 100, 0xFF111111));
+        single.add(line("ans2", 380, 100, 380, 150, 0xFF111111));
+        List<List<Geom.Point>> singlePts = pointsOf(single);
+        SelectionMath.Structure singleSt = SelectionMath.analyze(singlePts);
+        check(singleSt.boundCount >= 2 && singleSt.strong,
+                "v118 math-context: single limit is strong despite width");
+        check(SelectionMath.spatialRows(singlePts) <= 2,
+                "v118 math-context: single limit spans at most two rows");
+        Fixture singleGroup = new Fixture(single);
+        singleGroup.recText = "lim p";
+        singleGroup.recStart = new int[]{0, 4};
+        singleGroup.recEnd = new int[]{3, 7};
+        singleGroup.formulaEnabled = true;
+        singleGroup.latex = "\\lim_{p \\to p_0} f(p)=A";
+        singleGroup.formulaOverride = Arrays.asList(
+                line("sg1", 100, 100, 160, 100, 0xFF111111),
+                line("sg2", 120, 100, 120, 140, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> singleOut = singleGroup.runSelectionGroup();
+        check(singleOut != null && "formula".equals(singleOut.mode)
+                        && singleOut.outcome.converted,
+                "v118 math-context: single limit converts as one whole group");
+        checkEq(singleOut.outcome.removed, single.size(),
+                "v118 math-context: every stroke of the trusted expression replaced once");
+
+        // 89-stroke, four-row block: math context but over whole-group bounds.
+        List<Stroke> big = nestedLimitSelection(4);
+        check(big.size() >= 24, "v118 math-context: multi-row fixture built");
+        check(!SelectionMath.wholeGroupEligible(pointsOf(big)),
+                "v118 math-context: four-row block is not whole-group HME eligible");
+
+        // Per-line planning must not emit independent formulas for a math group.
+        Fixture line = new Fixture(nested);
+        line.recText = "工工";
+        line.recStart = new int[]{0, 4};
+        line.recEnd = new int[]{3, 7};
+        line.formulaEnabled = true;
+        line.latex = "\\lim";
+        Converter.SelectionOutcome<Stroke> lineOut = line.runSelection(false);
+        boolean latexCalled = false;
+        for (String c : line.calls) if (c.startsWith("latex:")) latexCalled = true;
+        check(!latexCalled,
+                "v118 math-context: line plan never calls HME when group is math");
+
+        // Group planning keeps the whole selection when a 4-row block is over
+        // bounds, so no fragment formula is committed.
+        Fixture bigGroup = new Fixture(big);
+        bigGroup.recText = "工工工工";
+        bigGroup.recStart = new int[]{0, 4, 8, 12};
+        bigGroup.recEnd = new int[]{3, 7, 11, 15};
+        bigGroup.formulaEnabled = true;
+        bigGroup.latex = "\\lim";
+        Converter.SelectionOutcome<Stroke> bigOut = bigGroup.runSelectionGroup();
+        check(bigOut != null && "math-keep".equals(bigOut.mode),
+                "v118 math-context: over-bounds math block keeps the whole group");
+        check(bigGroup.page.ops.isEmpty(),
+                "v118 math-context: no fragment formula written for over-bounds block");
+        checkEq(bigOut.kept.size(), big.size(),
+                "v118 math-context: every stroke of the block is kept");
+
+        // Strong group with credible HME still converts as one whole group and
+        // keeps subscripts inside the same transaction.
+        Fixture whole = new Fixture(nested);
+        whole.recText = "lim x";
+        whole.recStart = new int[]{0, 4};
+        whole.recEnd = new int[]{3, 7};
+        whole.formulaEnabled = true;
+        whole.latex = "\\lim_{x}";
+        whole.formulaOverride = Arrays.asList(
+                line("w1", 100, 100, 160, 100, 0xFF111111),
+                line("w2", 120, 100, 120, 140, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> wholeOut = whole.runSelectionGroup();
+        check(wholeOut != null && "formula".equals(wholeOut.mode)
+                        && wholeOut.outcome.converted,
+                "v118 math-context: credible whole-group HME converts once");
+        checkEq(wholeOut.outcome.removed, nested.size(),
+                "v118 math-context: whole group incl. subscripts replaced in one tx");
+    }
+
+    private static void testTextRunGuardV118() {
+        // Three glyphs; the middle one is recognized as two characters (a real
+        // device mis-split "性" into "小生"). Those two narrow boxes must be
+        // rejected while the outer, glyph-sized characters still convert.
+        List<List<Geom.Point>> pts = new ArrayList<List<Geom.Point>>();
+        pts.add(line("a1", 100, 100, 160, 100, 0xFF111111).pts);
+        pts.add(line("a2", 100, 130, 160, 130, 0xFF111111).pts);
+        pts.add(line("a3", 130, 100, 130, 170, 0xFF111111).pts);
+        pts.add(line("b1", 220, 100, 240, 100, 0xFF111111).pts);
+        pts.add(line("b2", 220, 100, 220, 170, 0xFF111111).pts);
+        pts.add(line("b3", 250, 100, 260, 100, 0xFF111111).pts);
+        pts.add(line("b4", 260, 100, 260, 170, 0xFF111111).pts);
+        pts.add(line("c1", 320, 100, 380, 100, 0xFF111111).pts);
+        pts.add(line("c2", 320, 130, 380, 130, 0xFF111111).pts);
+        pts.add(line("c3", 350, 100, 350, 170, 0xFF111111).pts);
+        int[] start = new int[]{0, 3, 5, 7};
+        int[] end = new int[]{2, 4, 6, 9};
+        boolean[] ok = TextRunGuard.acceptable(pts, start, end, 0, 3);
+        check(ok[0] && ok[3],
+                "v118 guard: glyph-sized outer characters are accepted");
+        check(!ok[1] && !ok[2],
+                "v118 guard: two split half-width glyphs are rejected");
+    }
+
+    private static void testSelectionDeviceCasesV118() {
+        // Device PID 15636 shapes. All readings that carry CJK with a real
+        // stroke map must take the text path; pure math reads as non-CJK.
+        // (a) 19 strokes "8. 二次极限" with aligned OCR CJK mapping.
+        List<Stroke> cjk19 = new ArrayList<Stroke>();
+        for (int c = 0; c < 5; c++) {
+            float x = 100f + c * 90f;
+            cjk19.add(line("c" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            cjk19.add(line("c" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            cjk19.add(line("c" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        cjk19.add(line("num", 40, 100, 70, 100, 0xFF111111));
+        cjk19.add(line("dot", 74, 130, 78, 134, 0xFF111111));
+        cjk19.add(line("tail1", 560, 100, 600, 100, 0xFF111111));
+        cjk19.add(line("tail2", 560, 100, 560, 170, 0xFF111111));
+        cjk19.add(line("tail3", 560, 170, 600, 170, 0xFF111111));
+        int n19 = cjk19.size();
+        Fixture f19 = new Fixture(cjk19);
+        f19.recText = "8.二次极限";
+        f19.recStart = new int[]{n19 - 5, n19 - 4, 0, 3, 6, 9};
+        f19.recEnd = new int[]{n19 - 5, n19 - 4, 2, 5, 8, n19 - 3};
+        f19.formulaEnabled = true;
+        f19.latex = "=12*2/p_R";
+        Converter.SelectionOutcome<Stroke> out19 = f19.runSelection();
+        boolean latex19 = false;
+        for (String c : f19.calls) if (c.startsWith("latex:")) latex19 = true;
+        check(!latex19,
+                "v118 device: 19-stroke CJK line never calls HME");
+        check(!out19.outcome.converted || "text".equals(out19.mode)
+                        || "protected-text".equals(out19.mode),
+                "v118 device: 19-stroke CJK line uses a text plan");
+        boolean formulaAdded = false;
+        for (Stroke o : f19.page.objects) {
+            if (o.id.startsWith("formula")) formulaAdded = true;
+        }
+        check(!formulaAdded, "v118 device: no formula object written for a CJK line");
+
+        // (b) 34-stroke numbered CJK heading whose OCR count mismatched but HWR
+        // still has CJK stroke mapping: text path, no HME rewrite.
+        List<Stroke> cjk34 = headingStrokes(11);
+        cjk34.add(line("num2", 40, 100, 70, 100, 0xFF333333));
+        cjk34.add(line("dot2", 74, 130, 78, 134, 0xFF333333));
+        int n34 = cjk34.size();
+        Fixture f34 = new Fixture(cjk34);
+        StringBuilder sb34 = new StringBuilder();
+        int glyphs34 = n34 - 2;
+        int chars34 = glyphs34 / 3 + 2;
+        f34.recStart = new int[chars34];
+        f34.recEnd = new int[chars34];
+        int at34 = 0;
+        for (int c = 0; c < glyphs34 / 3; c++) {
+            f34.recStart[at34] = c * 3;
+            f34.recEnd[at34] = c * 3 + 2;
+            sb34.append('工');
+            at34++;
+        }
+        f34.recStart[at34] = n34 - 2;
+        f34.recEnd[at34] = n34 - 2;
+        sb34.append('9');
+        at34++;
+        f34.recStart[at34] = n34 - 1;
+        f34.recEnd[at34] = n34 - 1;
+        sb34.append('.');
+        f34.recText = sb34.toString();
+        f34.formulaEnabled = true;
+        f34.latex = "9";
+        Converter.SelectionOutcome<Stroke> out34 = f34.runSelection();
+        boolean latex34 = false;
+        for (String c : f34.calls) if (c.startsWith("latex:")) latex34 = true;
+        check(!latex34,
+                "v118 device: 34-stroke CJK heading never calls HME");
+        boolean formula34 = false;
+        for (Stroke o : f34.page.objects) if (o.id.startsWith("formula")) formula34 = true;
+        check(!formula34,
+                "v118 device: 34-stroke heading writes no formula objects");
+
+        // (c) Pure double limit (29 strokes) reads non-CJK: one whole-group HME
+        // with every stroke, so double subscripts stay intact.
+        List<Stroke> pure29 = nestedLimitSelection(2);
+        Fixture f29 = new Fixture(pure29);
+        f29.recText = "lim x";
+        f29.recStart = new int[]{0, 4};
+        f29.recEnd = new int[]{3, 7};
+        f29.formulaEnabled = true;
+        f29.latex = "\\lim_{x}";
+        f29.formulaOverride = Arrays.asList(
+                line("p29a", 100, 100, 160, 100, 0xFF111111),
+                line("p29b", 120, 100, 120, 140, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> out29 = f29.runSelectionGroup();
+        check(out29 != null && "formula".equals(out29.mode)
+                        && out29.outcome.converted,
+                "v118 device: pure 29-stroke double limit converts whole");
+        checkEq(out29.outcome.removed, pure29.size(),
+                "v118 device: every stroke of the pure expression is replaced once");
+
+        // (d) 34 strokes = double limit + connector "和": CJK mapping means text
+        // evidence, so the connector converts as text and math ink is untouched.
+        ArrayList<Stroke> mixed34 = new ArrayList<Stroke>(nestedLimitSelection(2));
+        mixed34.add(line("conn1", 700, 100, 740, 100, 0xFF111111));
+        mixed34.add(line("conn2", 700, 100, 700, 150, 0xFF111111));
+        mixed34.add(line("conn3", 700, 150, 740, 150, 0xFF111111));
+        Fixture f34m = new Fixture(mixed34);
+        f34m.recText = "li和";
+        f34m.recStart = new int[]{0, 4, mixed34.size() - 3};
+        f34m.recEnd = new int[]{3, 5, mixed34.size() - 1};
+        f34m.formulaEnabled = true;
+        f34m.latex = "\\lim";
+        Converter.SelectionOutcome<Stroke> out34m = f34m.runSelectionGroup();
+        check(out34m != null && "math-keep".equals(out34m.mode),
+                "v118 device: 34-stroke formula+connector is kept whole");
+        check(f34m.page.ops.isEmpty(),
+                "v118 device: no partial write for the 34-stroke mixed group");
+    }
+
+    private static void testSelectionSingleRowTextV118() {
+        // Device PID 27081: 19-stroke "8. 二次极限" and 34-stroke numbered CJK
+        // heading are single-row lines with bound evidence. They must be judged
+        // text (not an untrusted math group) so the text plan runs; when the
+        // character map is insufficient nothing is written.
+        List<Stroke> line19 = new ArrayList<Stroke>();
+        for (int c = 0; c < 5; c++) {
+            float x = 100f + c * 90f;
+            line19.add(line("s" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            line19.add(line("s" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            line19.add(line("s" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        line19.add(line("num", 40, 100, 70, 100, 0xFF111111));
+        line19.add(line("dot", 74, 130, 78, 134, 0xFF111111));
+        line19.add(line("tail1", 560, 100, 600, 100, 0xFF111111));
+        line19.add(line("tail2", 560, 100, 560, 170, 0xFF111111));
+        line19.add(line("tail3", 560, 170, 600, 170, 0xFF111111));
+        List<List<Geom.Point>> pts19 = pointsOf(line19);
+        check(SelectionMath.spatialRows(pts19) == 1,
+                "v118 single-row: 19-stroke line is one spatial row");
+        check(SelectionMath.hasMathContext(pts19),
+                "v118 single-row: geometry still reports bound evidence");
+        check(SelectionMath.singleRowTextLine("8.二次极限", pts19),
+                "v118 single-row: CJK single-row reading is judged text");
+        check(SelectionMath.textDominantReading("8.二次极限", pts19,
+                        SelectionMath.analyze(pts19).protect)
+                        || SelectionMath.cjkCharCount("8.二次极限") >= 2,
+                "v118 single-row: CJK characters counted for the decision log");
+
+        // Group planning returns null (text plan) for this shape.
+        Fixture f19 = new Fixture(line19);
+        f19.recText = "8.二次极限";
+        f19.recStart = new int[]{17, 18, 0, 3, 6, 9};
+        f19.recEnd = new int[]{17, 18, 2, 5, 8, 12};
+        f19.formulaEnabled = true;
+        f19.latex = "=12*2/p_R";
+        Converter.SelectionOutcome<Stroke> groupOut = f19.runSelectionGroup();
+        check(groupOut == null,
+                "v118 single-row: group planner defers a single-row CJK line to text");
+        boolean latexCalled = false;
+        for (String c : f19.calls) if (c.startsWith("latex:")) latexCalled = true;
+        check(!latexCalled, "v118 single-row: no HME call for a single-row CJK line");
+
+        // The line plan then converts with the text plan and keeps numbering.
+        Converter.SelectionOutcome<Stroke> lineOut = f19.runSelection();
+        check(lineOut != null && !"formula".equals(lineOut.mode),
+                "v118 single-row: line plan uses a text mode");
+        boolean formulaObject = false;
+        for (Stroke o : f19.page.objects) {
+            if (o.id.startsWith("formula")) formulaObject = true;
+        }
+        check(!formulaObject, "v118 single-row: no formula objects are written");
+        checkEq(lineOut.kept.size() + lineOut.outcome.removed, line19.size(),
+                "v118 single-row: kept plus replaced covers the whole line");
+
+        // A short partial selection (device: stale coordinates selected only 6
+        // strokes, cjkChars=0) must never be treated as a text line: with no CJK
+        // reading the math path stays in charge.
+        List<Stroke> partial6 = new ArrayList<Stroke>(line19.subList(0, 6));
+        List<List<Geom.Point>> pts6 = pointsOf(partial6);
+        checkEq(SelectionMath.cjkCharCount(""), 0,
+                "v118 single-row: empty reading has zero CJK characters");
+        checkEq(SelectionMath.cjkCharCount("lim"), 0,
+                "v118 single-row: latin-only reading has zero CJK characters");
+        check(!SelectionMath.singleRowTextLine("", pts6),
+                "v118 single-row: no reading is never a text line");
+        check(!SelectionMath.singleRowTextLine("lim", pts6),
+                "v118 single-row: latin-only reading is never a text line");
+        check(SelectionMath.cjkCharCount("8.二次极限") >= 2,
+                "v118 single-row: CJK reading counts its characters");
+        check(SelectionMath.singleRowTextLine("二次极限", pts19),
+                "v118 single-row: two or more CJK characters on one row are text");
+        check(!SelectionMath.singleRowTextLine("二", pts19),
+                "v118 single-row: a single CJK character is not enough evidence");
+
+        // A two-row stacked expression with a CJK reading is NOT a single-row
+        // text line: it must stay on the math path (whole group kept or HME).
+        List<Stroke> stacked = nestedLimitSelection(2);
+        check(SelectionMath.spatialRows(pointsOf(stacked)) >= 2,
+                "v118 single-row: stacked expression spans multiple rows");
+        check(!SelectionMath.singleRowTextLine("加强加的和", pointsOf(stacked)),
+                "v118 single-row: multi-row expression is never treated as text line");
+    }
+
+    private static void testSelectionTextLineMaskV118() {
+        // Device PID 19563: a single-row CJK line was correctly judged text by
+        // the group planner, but the line plan still reused the geometry math
+        // mask and kept every stroke ("whole line protected"). With the line
+        // marked as text the mask must be ignored so mapped characters convert
+        // and only unmapped / intersecting ink stays.
+        List<Stroke> line = new ArrayList<Stroke>();
+        for (int c = 0; c < 4; c++) {
+            float x = 100f + c * 90f;
+            line.add(line("t" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            line.add(line("t" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            line.add(line("t" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        // A short stacked annotation stroke under one glyph column (a real
+        // device selection often includes a stray mark below the line).
+        line.add(line("anno", 120, 180, 150, 180, 0xFF111111));
+        int n = line.size();
+        Fixture text = new Fixture(line);
+        text.recText = "工工工工";
+        text.recStart = new int[]{0, 3, 6, 9};
+        text.recEnd = new int[]{2, 5, 8, 11};
+        Converter.SelectionOutcome<Stroke> withMask = text.runSelection(true, false);
+        Converter.SelectionOutcome<Stroke> asText = text.runSelection(false, true);
+        check(!withMask.outcome.converted && withMask.kept.size() == n,
+                "v118 text-line: geometry mask alone keeps the whole line");
+        check(asText.outcome.converted,
+                "v118 text-line: text decision ignores the geometry mask");
+        boolean annoRemoved = false;
+        for (String op : text.page.ops) {
+            if (op.equals("remove:anno")) annoRemoved = true;
+        }
+        check(!annoRemoved,
+                "v118 text-line: intersecting annotation stroke is never removed");
+        checkEq(asText.kept.size() + asText.outcome.removed, n,
+                "v118 text-line: kept plus replaced covers the whole line");
+    }
+
+    private static void testSelectionClusterFakeCjkV118() {
+        // Device PID 19563: an accurate 29-stroke double limit read back as CJK
+        // with 2 mapped characters whose ink lies INSIDE the math cluster. Such a
+        // fake reading must not veto the credible whole-group HME.
+        List<Stroke> pure29 = nestedLimitSelection(2);
+        List<List<Geom.Point>> pts = pointsOf(pure29);
+        SelectionMath.Structure st = SelectionMath.analyze(pts);
+        check(st.strong && st.boundCount >= 2,
+                "v118 fake-cjk: pure expression is strong 2D math");
+        // CJK characters map only to cluster strokes; body strokes read as
+        // latin letters, exactly like a real mis-read formula.
+        int n = pure29.size();
+        int[] start = new int[n];
+        int[] end = new int[n];
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            start[i] = i;
+            end[i] = i;
+            sb.append(st.protect[i] ? '工' : 'a');
+        }
+        int[] split = SelectionMath.cjkEvidenceSplit(pts, st.protect, sb.toString(), start, end);
+        checkEq(split[0], 0, "v118 fake-cjk: no CJK evidence outside the cluster");
+        check(split[1] >= 1, "v118 fake-cjk: CJK readings inside the cluster are ignored");
+
+        Fixture fake = new Fixture(pure29);
+        fake.recText = sb.toString();
+        fake.recStart = start;
+        fake.recEnd = end;
+        fake.formulaEnabled = true;
+        fake.latex = "\\lim_{x}";
+        fake.formulaOverride = Arrays.asList(
+                line("fk1", 100, 100, 160, 100, 0xFF111111),
+                line("fk2", 120, 100, 120, 140, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> out = fake.runSelectionGroup();
+        check(out != null && "formula".equals(out.mode) && out.outcome.converted,
+                "v118 fake-cjk: fake CJK reading does not block whole-group HME");
+        checkEq(out.outcome.removed, pure29.size(),
+                "v118 fake-cjk: whole expression replaced once");
+
+        // Same geometry plus one genuinely outside CJK glyph: mixed -> keep whole.
+        ArrayList<Stroke> mixed = new ArrayList<Stroke>(pure29);
+        mixed.add(line("out1", 700, 100, 740, 100, 0xFF111111));
+        mixed.add(line("out2", 700, 100, 700, 150, 0xFF111111));
+        mixed.add(line("out3", 700, 150, 740, 150, 0xFF111111));
+        List<List<Geom.Point>> mixedPts = pointsOf(mixed);
+        SelectionMath.Structure mixedSt = SelectionMath.analyze(mixedPts);
+        int m = mixed.size();
+        int[] ms = new int[m];
+        int[] me = new int[m];
+        for (int i = 0; i < m; i++) { ms[i] = i; me[i] = i; }
+        StringBuilder mtext = new StringBuilder();
+        for (int i = 0; i < m; i++) {
+            boolean cluster = i < mixedSt.protect.length && mixedSt.protect[i];
+            // The three appended strokes are the independent outside glyph.
+            boolean outsideGlyph = i >= m - 3;
+            mtext.append(cluster || outsideGlyph ? '工' : 'a');
+        }
+        int[] mixedSplit = SelectionMath.cjkEvidenceSplit(mixedPts, mixedSt.protect,
+                mtext.toString(), ms, me);
+        check(mixedSplit[0] >= 1,
+                "v118 fake-cjk: independent CJK outside the cluster is real evidence");
+        Fixture mixedFixture = new Fixture(mixed);
+        mixedFixture.recText = mtext.toString();
+        mixedFixture.recStart = ms;
+        mixedFixture.recEnd = me;
+        mixedFixture.formulaEnabled = true;
+        mixedFixture.latex = "\\lim";
+        Converter.SelectionOutcome<Stroke> mixedOut = mixedFixture.runSelectionGroup();
+        check(mixedOut != null && "math-keep".equals(mixedOut.mode),
+                "v118 fake-cjk: real outside text makes the group conservatively kept");
+        check(mixedFixture.page.ops.isEmpty(),
+                "v118 fake-cjk: no partial write for a mixed group");
+    }
+
+    private static void testSelectionRegressionSetV118() {
+        // 21-stroke single limit must still convert whole (device verified).
+        ArrayList<Stroke> single = new ArrayList<Stroke>();
+        addLimit(single, "Z", 100f, 100f);
+        single.add(line("Zb1", 220, 110, 250, 140, 0xFF111111));
+        single.add(line("Zb2", 250, 110, 280, 140, 0xFF111111));
+        single.add(line("Zeq", 300, 130, 330, 130, 0xFF111111));
+        single.add(line("Zan", 350, 100, 390, 100, 0xFF111111));
+        single.add(line("Zan2", 350, 100, 350, 150, 0xFF111111));
+        Fixture f = new Fixture(single);
+        f.recText = "lim p";
+        f.recStart = new int[]{0, 4};
+        f.recEnd = new int[]{3, 6};
+        f.formulaEnabled = true;
+        f.latex = "\\lim_{p}";
+        f.formulaOverride = Arrays.asList(
+                line("z1", 100, 100, 160, 100, 0xFF111111),
+                line("z2", 120, 100, 120, 140, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> out = f.runSelectionGroup();
+        check(out != null && "formula".equals(out.mode) && out.outcome.converted,
+                "v118 regression: 21-stroke single limit converts whole");
+        checkEq(out.outcome.removed, single.size(),
+                "v118 regression: every stroke of the single limit replaced once");
+        // Undo restores the original ink exactly (single transaction).
+        ArrayList<Stroke> added = new ArrayList<Stroke>(f.page.objects);
+        Replacement.Result<Stroke> undone = Replacement.replace(added, single, f.page, null);
+        check(undone.ok && f.page.sameElements(single),
+                "v118 regression: one undo restores the original strokes");
+
+        // x=1 stays a formula path.
+        List<Stroke> eq = Arrays.asList(
+                line("x1", 100, 100, 130, 140, 0xFF222222),
+                line("x2", 130, 100, 100, 140, 0xFF222222),
+                line("eq1", 150, 120, 180, 120, 0xFF222222),
+                line("eq2", 150, 130, 180, 130, 0xFF222222),
+                line("one", 200, 100, 200, 150, 0xFF222222));
+        Fixture fx = new Fixture(eq);
+        fx.recText = "X= 1";
+        fx.recStart = new int[]{0, 1, 4};
+        fx.recEnd = new int[]{0, 3, 4};
+        fx.formulaEnabled = true;
+        fx.latex = "x=1";
+        fx.formulaOverride = Arrays.asList(
+                line("fx1", 100, 100, 130, 140, 0xFF222222));
+        Converter.SelectionOutcome<Stroke> eqOut = fx.runSelection();
+        check(eqOut.outcome.converted && "formula".equals(eqOut.mode),
+                "v118 regression: x=1 still converts through HME");
+
+        // Over-limit 2D group stays untouched (no whole-group HME, no partial).
+        List<Stroke> big = nestedLimitSelection(4);
+        Fixture fb = new Fixture(big);
+        fb.recText = "lim x";
+        fb.recStart = new int[]{0, 4};
+        fb.recEnd = new int[]{3, 7};
+        fb.formulaEnabled = true;
+        fb.latex = "\\lim";
+        Converter.SelectionOutcome<Stroke> bigOut = fb.runSelectionGroup();
+        check(bigOut != null && "math-keep".equals(bigOut.mode),
+                "v118 regression: over-bounds math group keeps everything");
+        check(fb.page.ops.isEmpty(),
+                "v118 regression: over-bounds group writes nothing");
+    }
+
+    private static void testSelectionAnchorAndLongLineV118() {
+        // 1. Double limit + connector (generic geometry): the grown cluster can
+        // flood across the connector, but the anchor box (bound math ink) does
+        // not, so the connector stays independent CJK evidence and the group is
+        // conservatively kept whole (no HME rewriting "和" as a prime).
+        ArrayList<Stroke> formula = new ArrayList<Stroke>(nestedLimitSelection(2));
+        ArrayList<Stroke> withConn = new ArrayList<Stroke>(formula);
+        withConn.add(line("cn1", 700, 100, 740, 100, 0xFF111111));
+        withConn.add(line("cn2", 700, 100, 700, 150, 0xFF111111));
+        withConn.add(line("cn3", 700, 150, 740, 150, 0xFF111111));
+        List<List<Geom.Point>> pts = pointsOf(withConn);
+        SelectionMath.Structure st = SelectionMath.analyze(pts);
+        int m = withConn.size();
+        int[] s = new int[m];
+        int[] e = new int[m];
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < m; i++) {
+            s[i] = i;
+            e[i] = i;
+            boolean cluster = i < st.protect.length && st.protect[i];
+            boolean connector = i >= m - 3;
+            // Formula reads as CJK garbage plus latin body; connector is CJK.
+            text.append(cluster ? '工' : (connector ? '和' : 'a'));
+        }
+        int[] split = SelectionMath.cjkEvidenceSplit(pts, st.protect,
+                text.toString(), s, e);
+        check(split[0] >= 1,
+                "v118 anchor: connector outside the anchor box is independent CJK");
+        Fixture fx = new Fixture(withConn);
+        fx.recText = text.toString();
+        fx.recStart = s;
+        fx.recEnd = e;
+        fx.formulaEnabled = true;
+        fx.latex = "\\lim_{x}";
+        Converter.SelectionOutcome<Stroke> out = fx.runSelectionGroup();
+        check(out != null && "math-keep".equals(out.mode),
+                "v118 anchor: formula + connector is kept whole");
+        check(fx.page.ops.isEmpty(),
+                "v118 anchor: no HME write-back for a mixed group");
+
+        // 2. Same formula without connector with fake CJK inside
+        // the anchor box still converts whole.
+        List<Stroke> pure = nestedLimitSelection(2);
+        List<List<Geom.Point>> purePts = pointsOf(pure);
+        SelectionMath.Structure pst = SelectionMath.analyze(purePts);
+        int pn = pure.size();
+        int[] ps = new int[pn];
+        int[] pe = new int[pn];
+        StringBuilder ptext = new StringBuilder();
+        for (int i = 0; i < pn; i++) {
+            ps[i] = i;
+            pe[i] = i;
+            ptext.append(pst.protect[i] ? '工' : 'a');
+        }
+        int[] psplit = SelectionMath.cjkEvidenceSplit(purePts, pst.protect,
+                ptext.toString(), ps, pe);
+        checkEq(psplit[0], 0, "v118 anchor: no CJK evidence outside the pure formula");
+        Fixture pf = new Fixture(pure);
+        pf.recText = ptext.toString();
+        pf.recStart = ps;
+        pf.recEnd = pe;
+        pf.formulaEnabled = true;
+        pf.latex = "\\lim_{x}";
+        pf.formulaOverride = Arrays.asList(
+                line("pf1", 100, 100, 160, 100, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> pout = pf.runSelectionGroup();
+        check(pout != null && "formula".equals(pout.mode) && pout.outcome.converted,
+                "v118 anchor: pure formula still converts whole despite fake CJK");
+        checkEq(pout.outcome.removed, pure.size(),
+                "v118 anchor: whole pure expression replaced once");
+
+        // 3. Long intersecting line mapped as one character must not poison the
+        // other glyphs through TextRunGuard overlap: only the outlier char is
+        // rejected and kept, neighbours still convert.
+        List<Stroke> title = new ArrayList<Stroke>();
+        for (int c = 0; c < 5; c++) {
+            float x = 100f + c * 90f;
+            title.add(line("h" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            title.add(line("h" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            title.add(line("h" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        title.add(line("num", 40, 100, 70, 100, 0xFF111111));
+        title.add(line("dot", 74, 130, 78, 134, 0xFF111111));
+        title.add(line("long", 60, 110, 560, 160, 0xFF111111));
+        int tn = title.size();
+        int[] ts = new int[]{tn - 3, tn - 2, 0, 3, 6, 9, 12, tn - 1};
+        int[] te = new int[]{tn - 3, tn - 2, 2, 5, 8, 11, 14, tn - 1};
+        boolean[] ok = TextRunGuard.acceptable(pointsOf(title), ts, te, 0, ts.length - 1);
+        int accepted = 0;
+        for (boolean b : ok) if (b) accepted++;
+        check(accepted >= 5,
+                "v118 long-line: outlier long stroke does not reject normal glyphs");
+        check(!ok[ok.length - 1],
+                "v118 long-line: the oversized stroke itself is rejected");
+        // Converter path: the long line stays as ink, mapped glyphs convert.
+        Fixture lf = new Fixture(title);
+        lf.recText = "8.工工工工工";
+        lf.recStart = new int[]{ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6]};
+        lf.recEnd = new int[]{te[0], te[1], te[2], te[3], te[4], te[5], te[6]};
+        Converter.SelectionOutcome<Stroke> lout = lf.runSelection(false, true);
+        check(!lout.outcome.converted && lout.kept.size() == title.size(),
+                "v118 long-line: annotated title keeps the whole line");
+        check(lf.page.ops.isEmpty(),
+                "v118 long-line: nothing is written for an annotated title");
+    }
+
+    private static void testSelectionAnnotationLineV118() {
+        // Device PID 8213: a title with one long diagonal line across the whole
+        // row had the neighbouring characters rewritten ("多兔函数的连续…").
+        // The annotation stroke must be excluded from recognition input, kept as
+        // ink, and the remaining clean ink re-read.
+        List<Stroke> title = new ArrayList<Stroke>();
+        for (int c = 0; c < 5; c++) {
+            float x = 100f + c * 90f;
+            title.add(line("a" + c + "h", x, 100, x + 60, 100, 0xFF111111));
+            title.add(line("a" + c + "m", x, 130, x + 60, 130, 0xFF111111));
+            title.add(line("a" + c + "v", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        title.add(line("num", 40, 100, 70, 100, 0xFF111111));
+        title.add(line("dot", 74, 130, 78, 134, 0xFF111111));
+        title.add(line("strike", 60, 110, 560, 160, 0xFF111111));
+        List<List<Geom.Point>> pts = pointsOf(title);
+        boolean[] annotations = SelectionMath.annotationMask(pts);
+        checkEq(SelectionMath.count(annotations), 1,
+                "v118 annotation: exactly the long crossing line is an annotation");
+        check(annotations[annotations.length - 1],
+                "v118 annotation: the long diagonal line is flagged");
+        for (int i = 0; i < annotations.length - 1; i++) {
+            check(!annotations[i],
+                    "v118 annotation: glyph strokes are never flagged as annotations");
+        }
+
+        // Clean reading only: the annotation stroke is not part of the input.
+        int clean = title.size() - 1;
+        Fixture f = new Fixture(title);
+        f.recText = "8.工工工工工";
+        f.recStart = new int[]{clean - 2, clean - 1, 0, 3, 6, 9, 12};
+        f.recEnd = new int[]{clean - 2, clean - 1, 2, 5, 8, 11, 14};
+        Converter.SelectionOutcome<Stroke> out = f.runSelection(false, true);
+        // Device evidence: re-reading clean ink still wrote wrong characters, so
+        // an annotated line is kept whole (annotation preserved exactly).
+        check(!out.outcome.converted,
+                "v118 annotation: annotated title keeps the whole line");
+        checkEq(out.kept.size(), title.size(),
+                "v118 annotation: every stroke including the line is kept");
+        check(f.page.ops.isEmpty(),
+                "v118 annotation: nothing is written for an annotated line");
+        boolean strikeKept = false;
+        for (Stroke s : out.kept) if (s.id.equals("strike")) strikeKept = true;
+        check(strikeKept, "v118 annotation: the annotation stroke is reported as kept");
+
+        // No text evidence from clean ink -> whole line kept (no guessing).
+        Fixture noText = new Fixture(title);
+        noText.recText = "";
+        noText.recStart = new int[0];
+        noText.recEnd = new int[0];
+        Converter.SelectionOutcome<Stroke> keepOut = noText.runSelection(false, true);
+        check(!keepOut.outcome.converted && keepOut.kept.size() == title.size(),
+                "v118 annotation: no clean text evidence keeps the whole line");
+        check(noText.page.ops.isEmpty(),
+                "v118 annotation: nothing is written without clean text evidence");
+
+        // A normal numbered title without any annotation keeps working.
+        List<Stroke> plain = new ArrayList<Stroke>();
+        for (int c = 0; c < 4; c++) {
+            float x = 100f + c * 90f;
+            plain.add(line("p" + c + "h", x, 100, x + 60, 100, 0xFF111111));
+            plain.add(line("p" + c + "m", x, 130, x + 60, 130, 0xFF111111));
+            plain.add(line("p" + c + "v", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        plain.add(line("pnum", 40, 100, 70, 100, 0xFF111111));
+        plain.add(line("pdot", 74, 130, 78, 134, 0xFF111111));
+        checkEq(SelectionMath.count(SelectionMath.annotationMask(pointsOf(plain))), 0,
+                "v118 annotation: a plain title has no annotation strokes");
+        Fixture pf = new Fixture(plain);
+        pf.recText = "8.工工工工";
+        pf.recStart = new int[]{12, 13, 0, 3, 6, 9};
+        pf.recEnd = new int[]{12, 13, 2, 5, 8, 11};
+        Converter.SelectionOutcome<Stroke> pOut = pf.runSelection(false, true);
+        check(pOut.outcome.converted,
+                "v118 annotation: ordinary numbered title still converts");
+    }
+
+    private static void testSelectionAnnotatedLineKeepV118() {
+        // Device PID 17213 shapes: with the crossing line removed the re-read
+        // still wrote a wrong last character (20-stroke header) or split a glyph
+        // into two (35-stroke title). Without an independent per-character
+        // standard the safe deliverable behaviour is: annotated single row ->
+        // keep the whole line, annotation included.
+        // (a) short header row
+        List<Stroke> header = new ArrayList<Stroke>();
+        for (int c = 0; c < 4; c++) {
+            float x = 100f + c * 90f;
+            header.add(line("h" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            header.add(line("h" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            header.add(line("h" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        header.add(line("hnum", 40, 100, 70, 100, 0xFF111111));
+        header.add(line("hline", 55, 105, 470, 165, 0xFF111111));
+        checkEq(SelectionMath.count(SelectionMath.annotationMask(pointsOf(header))), 1,
+                "v118 annotated: header has exactly one crossing line");
+        Fixture hf = new Fixture(header);
+        hf.recText = "8.工工工工";
+        hf.recStart = new int[]{15, 0, 3, 6, 9};
+        hf.recEnd = new int[]{15, 2, 5, 8, 11};
+        Converter.SelectionOutcome<Stroke> hOut = hf.runSelection(false, true);
+        check(!hOut.outcome.converted && hOut.kept.size() == header.size(),
+                "v118 annotated: header line is kept whole");
+        check(hf.page.ops.isEmpty(),
+                "v118 annotated: no write-back for the header line");
+
+        // (b) longer title row with a split-glyph reading
+        List<Stroke> longTitle = new ArrayList<Stroke>();
+        for (int c = 0; c < 7; c++) {
+            float x = 100f + c * 90f;
+            longTitle.add(line("t" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            longTitle.add(line("t" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            longTitle.add(line("t" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        longTitle.add(line("tnum", 40, 100, 70, 100, 0xFF111111));
+        longTitle.add(line("tline", 55, 105, 740, 165, 0xFF111111));
+        checkEq(SelectionMath.count(SelectionMath.annotationMask(pointsOf(longTitle))), 1,
+                "v118 annotated: title has exactly one crossing line");
+        Fixture tf = new Fixture(longTitle);
+        tf.recText = "9.工工工工工工工";
+        tf.recStart = new int[]{21, 0, 3, 6, 9, 12, 15, 18};
+        tf.recEnd = new int[]{21, 2, 5, 8, 11, 14, 17, 20};
+        Converter.SelectionOutcome<Stroke> tOut = tf.runSelection(false, true);
+        check(!tOut.outcome.converted && tOut.kept.size() == longTitle.size(),
+                "v118 annotated: title line is kept whole");
+        check(tf.page.ops.isEmpty(),
+                "v118 annotated: no write-back for the title line");
+
+        // (c) same geometry without the crossing line still converts.
+        List<Stroke> clean = new ArrayList<Stroke>();
+        for (int c = 0; c < 4; c++) {
+            float x = 100f + c * 90f;
+            clean.add(line("c" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            clean.add(line("c" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            clean.add(line("c" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        clean.add(line("cnum", 40, 100, 70, 100, 0xFF111111));
+        checkEq(SelectionMath.count(SelectionMath.annotationMask(pointsOf(clean))), 0,
+                "v118 annotated: clean row has no annotation");
+        Fixture cf = new Fixture(clean);
+        cf.recText = "8工工工工";
+        cf.recStart = new int[]{12, 0, 3, 6, 9};
+        cf.recEnd = new int[]{12, 2, 5, 8, 11};
+        Converter.SelectionOutcome<Stroke> cOut = cf.runSelection(false, true);
+        check(cOut.outcome.converted,
+                "v118 annotated: clean row still converts as text");
+    }
+
+    private static void testToolbarMasterAndPanelV118() {
+        // Main entry = master conversion switch; detail arrow = settings panel.
+        ConversionSettings settings = new ConversionSettings();
+        ToolbarEntryModel model = new ToolbarEntryModel();
+        check(settings.enabled, "v118 toolbar: master defaults on");
+        checkEq(settings.masterLabel(), "仿宋 开", "v118 toolbar: master label shows on");
+        check(settings.description().contains("仿宋转换"), "v118 toolbar: description names conversion");
+        check(settings.description().contains("详情"), "v118 toolbar: description mentions detail");
+
+        // First click on main area toggles master only, never selection mode.
+        String beforeMode = settings.selectionModeKey();
+        checkEq(model.onMainClick(settings), ToolbarEntryModel.Action.TOGGLE_MASTER,
+                "v118 toolbar: first main click toggles master");
+        check(!settings.enabled, "v118 toolbar: master is now off");
+        checkEq(settings.masterLabel(), "仿宋 关", "v118 toolbar: master label shows off");
+        checkEq(settings.selectionModeKey(), beforeMode,
+                "v118 toolbar: main click never changes selection mode");
+        check(!model.isDetailsOpen(), "v118 toolbar: main click does not open details");
+
+        // Detail arrow opens the panel; a second click closes it.
+        checkEq(model.onDetailClick(), ToolbarEntryModel.Action.OPEN_DETAILS,
+                "v118 toolbar: detail arrow opens panel");
+        check(model.isDetailsOpen(), "v118 toolbar: panel is open");
+        check(!settings.enabled, "v118 toolbar: opening details never toggles master");
+        checkEq(model.onDetailClick(), ToolbarEntryModel.Action.NONE,
+                "v118 toolbar: second detail click closes panel");
+        check(!model.isDetailsOpen(), "v118 toolbar: panel closed");
+
+        // Panel rows cover every required setting.
+        String[][] rows = settings.panelRows();
+        checkEq(rows.length, 5, "v118 toolbar: panel has five rows");
+        checkEq(rows[0][0], ConversionSettings.KEY_ENABLED, "v118 toolbar: row 0 master");
+        checkEq(rows[1][0], ConversionSettings.KEY_AUTO, "v118 toolbar: row 1 auto");
+        checkEq(rows[2][0], ConversionSettings.KEY_FORMULA, "v118 toolbar: row 2 formula");
+        checkEq(rows[3][0], ConversionSettings.KEY_SELECTION, "v118 toolbar: row 3 selection");
+        checkEq(rows[4][0], ConversionSettings.KEY_PREFERRED, "v118 toolbar: row 4 preferred tool");
+
+        // Panel edits persist independently.
+        settings.setEnabled(true);
+        check(settings.apply(ConversionSettings.KEY_FORMULA, "on"),
+                "v118 toolbar: formula toggle applies");
+        check(settings.formula, "v118 toolbar: formula is on");
+        check(settings.apply(ConversionSettings.KEY_SELECTION, "on"),
+                "v118 toolbar: selection toggle applies");
+        check(settings.selection, "v118 toolbar: selection is on");
+        checkEq(settings.selectionModeKey(), SelectionMode.ON,
+                "v118 toolbar: selection on accepts both native shapes");
+        check(settings.apply(ConversionSettings.KEY_PREFERRED, ConversionSettings.TOOL_LASSO),
+                "v118 toolbar: preferred tool changes to lasso");
+        checkEq(settings.preferred, ConversionSettings.TOOL_LASSO,
+                "v118 toolbar: preferred tool persisted value");
+        check(settings.apply(ConversionSettings.KEY_PREFERRED, ConversionSettings.TOOL_RECT),
+                "v118 toolbar: preferred tool changes to rect");
+        checkEq(settings.preferred, ConversionSettings.TOOL_RECT,
+                "v118 toolbar: preferred tool back to rect");
+        check(!settings.apply(ConversionSettings.KEY_PREFERRED, "circle"),
+                "v118 toolbar: unknown preferred tool is ignored");
+        checkEq(settings.preferred, ConversionSettings.TOOL_RECT,
+                "v118 toolbar: invalid preferred tool leaves value unchanged");
+        check(!settings.apply("unknown-key", "on"),
+                "v118 toolbar: unknown setting key ignored");
+
+        // Master off disables selection/auto; master on restores settings.
+        settings.apply(ConversionSettings.KEY_AUTO, "on");
+        settings.apply(ConversionSettings.KEY_ENABLED, "off");
+        check(!settings.conversionAllowed(), "v118 toolbar: master off blocks conversion");
+        checkEq(settings.selectionModeKey(), SelectionMode.OFF,
+                "v118 toolbar: master off forces selection mode off");
+        check(settings.auto, "v118 toolbar: master off keeps auto preference");
+        settings.apply(ConversionSettings.KEY_ENABLED, "on");
+        check(settings.conversionAllowed(), "v118 toolbar: master on allows conversion");
+        checkEq(settings.selectionModeKey(), SelectionMode.ON,
+                "v118 toolbar: master on restores selection mode");
+        check(settings.auto, "v118 toolbar: master on restores auto preference");
+        check(settings.formula, "v118 toolbar: master on restores formula preference");
+    }
+
+    private static void testToolbarVisibilityV118() {
+        // r20: explicit two-section toolbar entry, clear detail button, clamped panel.
+        check(ToolbarLayoutSpec.valid(), "r20 toolbar: layout spec constraints hold");
+        checkEq(ToolbarLayoutSpec.TOOLBAR_WIDTH_PX, 68, "r20 toolbar: keeps 68px width");
+        check(ToolbarLayoutSpec.ENTRY_HEIGHT_PX >= ToolbarLayoutSpec.TOTAL_MIN_HEIGHT_PX
+                        && ToolbarLayoutSpec.ENTRY_HEIGHT_PX <= ToolbarLayoutSpec.TOTAL_MAX_HEIGHT_PX,
+                "r31+ toolbar: icon-only entry height in 64..68px");
+        checkEq(ToolbarLayoutSpec.DETAIL_HEIGHT_PX, 0,
+                "r31+ toolbar: icon-only entry has no inline detail strip");
+        checkEq(ToolbarLayoutSpec.MAIN_HEIGHT_PX + ToolbarLayoutSpec.DETAIL_HEIGHT_PX,
+                ToolbarLayoutSpec.ENTRY_HEIGHT_PX,
+                "r20 toolbar: main + detail fill entry without overlap");
+        check(ToolbarLayoutSpec.DETAIL_TEXT_SP >= 11f,
+                "r20 toolbar: detail text at least 11sp");
+        check(ToolbarLayoutSpec.PANEL_ROW_MIN_DP >= 48f,
+                "r20 panel: every row at least 48dp touch height");
+
+        ConversionSettings settings = new ConversionSettings();
+        ToolbarEntryModel model = new ToolbarEntryModel();
+        checkEq(settings.masterLabel(), "仿宋 开", "r20 toolbar: main label shows on clearly");
+        checkEq(settings.mainDescription(), "仿宋转换：开，点击切换",
+                "r20 toolbar: main accessibility description on");
+        checkEq(settings.detailLabel(), "详情 \u25be",
+                "r20 toolbar: detail label is explicit, not a bare arrow");
+        check(!"\u25be".equals(settings.detailLabel()),
+                "r20 toolbar: detail label is never just the arrow glyph");
+        check(settings.detailLabel().contains("详情"),
+                "r20 toolbar: detail label contains the word detail");
+        checkEq(settings.detailDescription(), "展开仿宋转换详情",
+                "r20 toolbar: detail accessibility description");
+        checkEq(ConversionSettings.PANEL_TITLE, "仿宋转换设置",
+                "r20 panel: explicit title text");
+
+        // Two click regions are independent: detail never toggles master, while
+        // the main icon toggles the master and opens the panel when enabling.
+        settings.apply(ConversionSettings.KEY_FORMULA, "on");
+        settings.apply(ConversionSettings.KEY_SELECTION, "on");
+        boolean masterBefore = settings.enabled;
+        checkEq(model.onDetailClick(), ToolbarEntryModel.Action.OPEN_DETAILS,
+                "r20 toolbar: detail click opens panel");
+        check(model.isDetailsOpen(), "r20 toolbar: panel state open");
+        checkEq(settings.enabled, masterBefore, "r20 toolbar: detail click never toggles master");
+        check(settings.formula && settings.selection,
+                "r20 toolbar: detail click never changes formula/selection");
+        checkEq(model.onMainClick(settings), ToolbarEntryModel.Action.TOGGLE_MASTER,
+                "r20 toolbar: main click always toggles master");
+        check(!settings.enabled, "r20 toolbar: main click switched master off");
+        check(!model.isDetailsOpen(), "r20 toolbar: main click never leaves/opens details");
+        check(settings.formula && settings.selection,
+                "r20 toolbar: main click never changes formula/selection");
+        checkEq(settings.masterLabel(), "仿宋 关", "r20 toolbar: main label shows off clearly");
+        checkEq(settings.mainDescription(), "仿宋转换：关，点击切换",
+                "r20 toolbar: main accessibility description off");
+        checkEq(model.onDetailClick(), ToolbarEntryModel.Action.OPEN_DETAILS,
+                "r20 toolbar: detail click still opens panel when master off");
+        check(!settings.enabled, "r20 toolbar: detail click leaves master off");
+        checkEq(model.onDetailClick(), ToolbarEntryModel.Action.NONE,
+                "r20 toolbar: second detail click closes panel");
+        check(!model.isDetailsOpen(), "r20 toolbar: panel closed again");
+
+        checkEq(model.onMainClick(settings), ToolbarEntryModel.Action.OPEN_DETAILS,
+                "r31 toolbar: main icon enables conversion and opens panel");
+        check(settings.enabled, "r31 toolbar: main icon switched master on");
+        check(model.isDetailsOpen(), "r31 toolbar: main icon leaves panel open");
+        checkEq(model.onMainClick(settings), ToolbarEntryModel.Action.TOGGLE_MASTER,
+                "r31 toolbar: second main icon click disables conversion");
+        check(!settings.enabled, "r31 toolbar: second main icon click switched master off");
+        check(!model.isDetailsOpen(), "r31 toolbar: disabling closes panel");
+
+        // Panel rows show explicit state marks and keep the five required rows.
+        String[] texts = settings.panelRowTexts();
+        checkEq(texts.length, 5, "r20 panel: five display rows");
+        check(texts[0].startsWith("总开关：") && (texts[0].endsWith("开") || texts[0].endsWith("关")),
+                "r20 panel: master row shows explicit on/off text");
+        check(texts[1].startsWith("自动停笔转换："), "r20 panel: auto row label");
+        check(texts[2].startsWith("公式转换："), "r20 panel: formula row label");
+        check(texts[3].startsWith("选区转换："), "r20 panel: selection row label");
+        check(texts[4].startsWith("选区方式："), "r20 panel: preferred row label");
+        check(texts[4].contains("\u25cf") && texts[4].contains("\u25cb"),
+                "r20 panel: preferred row uses bullet marks");
+        check(texts[4].contains("矩形") && texts[4].contains("套索"),
+                "r20 panel: preferred row names rect and lasso");
+        settings.setPreferred(ConversionSettings.TOOL_LASSO);
+        check(settings.panelRowTexts()[4].contains("\u25cf 套索"),
+                "r20 panel: lasso preference moves the filled bullet");
+        check(settings.panelRowTexts()[4].contains("\u25cb 矩形"),
+                "r20 panel: unselected rect shows hollow bullet");
+        check(!settings.apply(ConversionSettings.KEY_PREFERRED, "circle"),
+                "r20 panel: invalid preference value ignored");
+        checkEq(settings.preferred, ConversionSettings.TOOL_LASSO,
+                "r20 panel: invalid preference leaves value unchanged");
+
+        // Clamped panel positioning: right of anchor when possible, clamped to
+        // visible window when the anchor is near the bottom/right edge.
+        int[] p1 = PanelLayout.position(0, 200, 68, 312, 520, 400,
+                0, 0, 1688, 1688, 16, 16);
+        checkEq(p1[0], 84, "r20 panel: placed right of vertical toolbar anchor");
+        checkEq(p1[1], 200, "r20 panel: aligned to anchor top when room exists");
+        check(PanelLayout.fullyVisible(p1[0], p1[1], 520, 400,
+                        0, 0, 1688, 1688, 16),
+                "r20 panel: normal position fully visible");
+
+        int[] p2 = PanelLayout.position(0, 1600, 68, 1712, 520, 600,
+                0, 0, 1688, 1688, 16, 16);
+        check(PanelLayout.fullyVisible(p2[0], p2[1], 520, 600,
+                        0, 0, 1688, 1688, 16),
+                "r20 panel: bottom anchor clamps panel fully on screen");
+        check(p2[1] + 600 <= 1688 - 16,
+                "r20 panel: bottom clamp keeps panel inside visible height");
+        check(p2[1] >= 16, "r20 panel: bottom clamp keeps panel below top margin");
+
+        int[] p3 = PanelLayout.position(1620, 300, 1688, 412, 520, 400,
+                0, 0, 1688, 1688, 16, 16);
+        checkEq(p3[0], 1084, "r20 panel: falls back to left side near right edge");
+        check(PanelLayout.fullyVisible(p3[0], p3[1], 520, 400,
+                        0, 0, 1688, 1688, 16),
+                "r20 panel: left fallback stays fully visible");
+
+        int[] p4 = PanelLayout.position(0, 1500, 68, 1612, 520, 400,
+                100, 50, 900, 700, 16, 16);
+        check(PanelLayout.fullyVisible(p4[0], p4[1], 520, 400,
+                        100, 50, 900, 700, 16),
+                "r20 panel: custom visible frame clamps on all sides");
+        check(p4[0] >= 116 && p4[1] >= 66,
+                "r20 panel: custom frame respects margins");
+
+        // Oversized panel is clamped to the area's top-left margin rather than
+        // producing negative coordinates (module also caps measured width).
+        int[] p5 = PanelLayout.position(0, 200, 68, 312, 2000, 100,
+                0, 0, 1688, 1688, 16, 16);
+        checkEq(p5[0], 16, "r20 panel: oversized width clamps to left margin");
+    }
+
+    private static void testConversionPreferencePersistenceR20() {
+        // off -> reload -> on must preserve auto/formula desired preferences
+        // while master off keeps runtime auto/formula blocked.
+        ConversionSettings settings = new ConversionSettings();
+        check(settings.setAuto(true), "r20 prefs: auto preference on");
+        check(settings.setFormula(true), "r20 prefs: formula preference on");
+        check(settings.setSelection(true), "r20 prefs: selection preference on");
+        check(settings.runtimeAutoEnabled(), "r20 prefs: auto runs while master on");
+        check(settings.runtimeFormulaEnabled(), "r20 prefs: formula runs while master on");
+
+        // Master off: runtime gates off, desired preferences stay intact.
+        settings.setEnabled(false);
+        boolean persistedEnabled = settings.enabled;
+        boolean persistedAuto = settings.auto;
+        boolean persistedFormula = settings.formula;
+        boolean persistedSelection = settings.selection;
+        check(!settings.conversionAllowed(), "r20 prefs: master off blocks conversion");
+        check(!settings.runtimeAutoEnabled(), "r20 prefs: master off blocks runtime auto");
+        check(!settings.runtimeFormulaEnabled(), "r20 prefs: master off blocks runtime formula");
+        checkEq(settings.selectionModeKey(), SelectionMode.OFF,
+                "r20 prefs: master off blocks selection mode");
+        check(persistedAuto && persistedFormula && persistedSelection,
+                "r20 prefs: master off persists desired auto/formula/selection");
+
+        // Reload while master is still off: loadSettingsLocked semantics.
+        ConversionSettings reloaded = new ConversionSettings();
+        reloaded.enabled = persistedEnabled;
+        reloaded.auto = persistedAuto;
+        reloaded.formula = persistedFormula;
+        reloaded.selection = persistedSelection;
+        check(!reloaded.enabled, "r20 prefs: reload keeps master off");
+        check(reloaded.auto && reloaded.formula && reloaded.selection,
+                "r20 prefs: reload preserves auto/formula/selection preferences");
+        check(!reloaded.conversionAllowed(), "r20 prefs: reloaded master off stays blocked");
+        check(!reloaded.runtimeAutoEnabled(), "r20 prefs: reloaded master off blocks auto");
+        check(!reloaded.runtimeFormulaEnabled(), "r20 prefs: reloaded master off blocks formula");
+        checkEq(reloaded.selectionModeKey(), SelectionMode.OFF,
+                "r20 prefs: reloaded master off blocks selection mode");
+
+        // Re-enable master: desired auto/formula/selection come back.
+        reloaded.setEnabled(true);
+        check(reloaded.conversionAllowed(), "r20 prefs: master on allows conversion");
+        check(reloaded.runtimeAutoEnabled(), "r20 prefs: master on restores runtime auto");
+        check(reloaded.runtimeFormulaEnabled(), "r20 prefs: master on restores runtime formula");
+        checkEq(reloaded.selectionModeKey(), SelectionMode.ON,
+                "r20 prefs: master on restores selection mode");
+    }
+
+    private static void testSelectionEvidenceRulesV118() {
+        // Regression for the invalid device attempt: stale coordinates selected
+        // only 6 strokes and the reading had no CJK characters, so nothing may
+        // be treated as a text line. Evidence rules must stay independent of any
+        // particular page scroll position or sample text.
+        List<Stroke> six = headingStrokes(2);
+        checkEq(six.size(), 6, "v118 evidence: partial six-stroke fixture");
+        List<List<Geom.Point>> sixPts = pointsOf(six);
+        check(!SelectionMath.singleRowTextLine("", sixPts),
+                "v118 evidence: empty reading keeps the math path");
+        check(!SelectionMath.singleRowTextLine("lim", sixPts),
+                "v118 evidence: latin-only reading keeps the math path");
+        check(!SelectionMath.textDominantReading("", sixPts,
+                        SelectionMath.analyze(sixPts).protect),
+                "v118 evidence: empty reading is not text-dominant");
+
+        // A full 19-stroke single-row CJK line is text; the same geometry with a
+        // latin-only reading is not, so the rule follows the reading, not size.
+        List<Stroke> full = new ArrayList<Stroke>();
+        for (int c = 0; c < 5; c++) {
+            float x = 100f + c * 90f;
+            full.add(line("e" + c + "a", x, 100, x + 60, 100, 0xFF111111));
+            full.add(line("e" + c + "b", x, 130, x + 60, 130, 0xFF111111));
+            full.add(line("e" + c + "c", x + 20, 100, x + 20, 170, 0xFF111111));
+        }
+        full.add(line("enum", 40, 100, 70, 100, 0xFF111111));
+        full.add(line("edot", 74, 130, 78, 134, 0xFF111111));
+        full.add(line("etail", 560, 100, 600, 100, 0xFF111111));
+        full.add(line("etail2", 560, 100, 560, 170, 0xFF111111));
+        full.add(line("etail3", 560, 170, 600, 170, 0xFF111111));
+        List<List<Geom.Point>> fullPts = pointsOf(full);
+        check(SelectionMath.singleRowTextLine("二次极限", fullPts),
+                "v118 evidence: same geometry with CJK reading is text");
+        check(!SelectionMath.singleRowTextLine("lim x", fullPts),
+                "v118 evidence: same geometry with latin reading is not text");
+    }
+
+    private static void testSelectionMixedAndTextV118() {
+        // 1. Pure formula plus a separated connector glyph: the cluster converts,
+        // the connector stays untouched (a real device case turned "和" into 2').
+        ArrayList<Stroke> math = new ArrayList<Stroke>(nestedLimitStrokes());
+        ArrayList<Stroke> withConnector = new ArrayList<Stroke>(math);
+        withConnector.add(line("conn1", 700, 100, 740, 100, 0xFF111111));
+        withConnector.add(line("conn2", 700, 100, 700, 150, 0xFF111111));
+        withConnector.add(line("conn3", 700, 150, 740, 150, 0xFF111111));
+        List<List<Geom.Point>> withConnectorPts = pointsOf(withConnector);
+        SelectionMath.Structure connectorProbe = SelectionMath.analyze(withConnectorPts);
+        boolean[] apart = SelectionMath.separatedOutside(withConnectorPts,
+                connectorProbe.protect);
+        int separated = 0;
+        for (boolean b : apart) if (b) separated++;
+        check(separated >= 3,
+                "v118 mixed: connector glyph is spatially separated from the cluster");
+        Fixture connFixture = new Fixture(withConnector);
+        connFixture.recText = "li和";
+        connFixture.recStart = new int[]{0, 4, 6};
+        connFixture.recEnd = new int[]{3, 5, 8};
+        connFixture.formulaEnabled = true;
+        connFixture.latex = "\\lim_{x}";
+        connFixture.formulaOverride = Arrays.asList(
+                line("cf1", 100, 100, 160, 100, 0xFF111111),
+                line("cf2", 120, 100, 120, 140, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> connOut = connFixture.runSelectionGroup();
+        check(connOut != null && "math-keep".equals(connOut.mode),
+                "v118 mixed: formula plus connector is kept whole");
+        check(connFixture.page.ops.isEmpty(),
+                "v118 mixed: no partial write for a formula plus connector");
+
+        // 2. Mostly-CJK reading with incidental bound strokes is text: a numbered
+        // CJK heading must not be sent to HME.
+        List<Stroke> heading = headingStrokes(8);
+        heading.add(line("num", 40, 100, 70, 100, 0xFF333333));
+        heading.add(line("dot", 74, 130, 78, 134, 0xFF333333));
+        int n = heading.size();
+        Fixture textFixture = new Fixture(heading);
+        StringBuilder sb = new StringBuilder();
+        textFixture.recStart = new int[n];
+        textFixture.recEnd = new int[n];
+        int glyphs = n - 2;
+        int chars = glyphs / 3 + 2;
+        textFixture.recStart = new int[chars];
+        textFixture.recEnd = new int[chars];
+        int at = 0;
+        for (int c = 0; c < glyphs / 3; c++) {
+            textFixture.recStart[at] = c * 3;
+            textFixture.recEnd[at] = c * 3 + 2;
+            sb.append('工');
+            at++;
+        }
+        textFixture.recStart[at] = n - 2;
+        textFixture.recEnd[at] = n - 2;
+        sb.append('9');
+        at++;
+        textFixture.recStart[at] = n - 1;
+        textFixture.recEnd[at] = n - 1;
+        sb.append('.');
+        textFixture.recText = sb.toString();
+        textFixture.formulaEnabled = true;
+        textFixture.latex = "9";
+        Converter.SelectionOutcome<Stroke> textOut = textFixture.runSelectionGroup();
+        boolean latexCalled = false;
+        for (String c : textFixture.calls) if (c.startsWith("latex:")) latexCalled = true;
+        check(!latexCalled,
+                "v118 text: mostly-CJK numbered heading never calls HME");
+        check(textOut == null || !"formula".equals(textOut.mode),
+                "v118 text: heading is not converted as a formula");
+        check(SelectionMath.textDominantReading(sb.toString(), pointsOf(heading),
+                        SelectionMath.analyze(pointsOf(heading)).protect),
+                "v118 text: text-dominant reading detected for a CJK heading");
+    }
+
+    private static void testSelectionGroupContractV118() {
+        // 1. Strong 2D math group: convertSelectionGroup handles it as a whole
+        // and never returns a line-split plan. Per-line formula stays disabled.
+        List<Stroke> math = nestedLimitStrokes();
+        Fixture group = new Fixture(math);
+        group.recText = "lim x";
+        group.recStart = new int[]{0, 4};
+        group.recEnd = new int[]{3, 5};
+        group.formulaEnabled = true;
+        group.latex = "\\lim_{x}";
+        group.formulaOverride = Arrays.asList(
+                line("g1", 100, 100, 160, 100, 0xFF111111),
+                line("g2", 120, 100, 120, 140, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> groupOut = group.runSelectionGroup();
+        check(groupOut != null && "formula".equals(groupOut.mode)
+                        && groupOut.outcome.converted,
+                "v118 group: strong 2D group converted as one whole formula");
+        checkEq(groupOut.outcome.removed, math.size(),
+                "v118 group: whole group removed in one transaction");
+
+        // 2. Mixed: 2D cluster plus genuine neighbouring CJK text that lies
+        // outside the cluster converts, cluster stays untouched.
+        ArrayList<Stroke> mixed = new ArrayList<Stroke>(nestedLimitStrokes());
+        mixed.add(line("t1", 500, 100, 530, 100, 0xFF111111));
+        mixed.add(line("t2", 500, 100, 500, 150, 0xFF111111));
+        mixed.add(line("t3", 500, 150, 530, 150, 0xFF111111));
+        Fixture mixedGroup = new Fixture(mixed);
+        // Math reads as non-CJK, the neighbour glyph reads as one CJK character.
+        mixedGroup.recText = "li八";
+        mixedGroup.recStart = new int[]{0, 4, 6};
+        mixedGroup.recEnd = new int[]{3, 5, 8};
+        mixedGroup.formulaEnabled = true;
+        mixedGroup.latex = "\\lim";
+        Converter.SelectionOutcome<Stroke> mixedOut = mixedGroup.runSelectionGroup();
+        check(mixedOut != null && "math-keep".equals(mixedOut.mode),
+                "v118 group: mixed 2D math + independent text is kept whole");
+        check(mixedGroup.page.ops.isEmpty(),
+                "v118 group: mixed group writes nothing (conservative keep)");
+        checkEq(mixedOut.kept.size(), mixed.size(),
+                "v118 group: every stroke of a mixed group is preserved");
+
+        // 3. Strong group whose HME result is not credible keeps every stroke,
+        // even when the whole group spans two spatial rows.
+        Fixture untrusted = new Fixture(nestedLimitStrokes());
+        untrusted.recText = "lim x";
+        untrusted.recStart = new int[]{0, 4};
+        untrusted.recEnd = new int[]{3, 5};
+        untrusted.formulaEnabled = true;
+        untrusted.latex = "";
+        Converter.SelectionOutcome<Stroke> untrustedOut = untrusted.runSelectionGroup();
+        check(untrustedOut != null && "math-keep".equals(untrustedOut.mode),
+                "v118 group: untrusted 2D group keeps everything");
+        check(untrusted.page.ops.isEmpty(),
+                "v118 group: no partial line formula is committed for an untrusted group");
+
+        // 4. Coverage contract: every stroke of a line is either replaced or
+        // kept; a line with unmapped / non-CJK strokes reports the rest as kept
+        // instead of failing partial-coverage.
+        List<Stroke> mixedLine = Arrays.asList(
+                line("p1", 100, 100, 140, 100, 0xFF111111),
+                line("p2", 100, 100, 100, 150, 0xFF111111),
+                line("p3", 100, 150, 140, 150, 0xFF111111),
+                line("p4", 180, 100, 200, 100, 0xFF111111),
+                line("p5", 180, 100, 180, 150, 0xFF111111));
+        Fixture cov = new Fixture(mixedLine);
+        cov.recText = "工A";
+        cov.recStart = new int[]{0, 3};
+        cov.recEnd = new int[]{2, 4};
+        Converter.SelectionOutcome<Stroke> covOut = cov.runSelection();
+        check(covOut.outcome.converted, "v118 coverage: CJK converts beside non-CJK ink");
+        checkEq(covOut.kept.size(), 2,
+                "v118 coverage: non-CJK strokes are reported as kept");
+        checkEq(covOut.kept.size() + covOut.outcome.removed, mixedLine.size(),
+                "v118 coverage: kept + removed covers the whole line");
+
+        // 5. Placement bound: a wide rendered formula is clamped inside the
+        // selection bound and never extends to neighbouring ink.
+        Geom.Box selBound = new Geom.Box(100f, 100f, 300f, 180f);
+        Geom.Box ink = new Geom.Box(120f, 120f, 220f, 160f);
+        Geom.Box fit = FormulaPlacement.fitWithin(800, 200, ink, selBound, 1000f, 1000f);
+        check(fit != null && fit.left >= selBound.left && fit.right <= selBound.right
+                        && fit.top >= selBound.top && fit.bottom <= selBound.bottom,
+                "v118 placement: formula stays inside the selection bounding box");
+        check(fit.width() >= ink.width(),
+                "v118 placement: bounded formula is not over-squeezed below ink width");
+    }
+
+    private static void testSelectionSimpleFormulaV118() {
+        // Real device: 5 strokes "x=1" inside a rectangle. HWR came back "X= 1";
+        // no 2D geometry, but the relation token makes it a math candidate, so
+        // HME must be attempted instead of "no CJK text in selection".
+        List<Stroke> simple = Arrays.asList(
+                line("x1", 100, 100, 130, 140, 0xFF222222),
+                line("x2", 130, 100, 100, 140, 0xFF222222),
+                line("eq1", 150, 110, 180, 110, 0xFF222222),
+                line("eq2", 150, 140, 180, 140, 0xFF222222),
+                line("one", 200, 100, 200, 150, 0xFF222222));
+        Fixture f = new Fixture(simple);
+        f.recText = "X= 1";
+        f.recStart = new int[]{0, 1, 4};
+        f.recEnd = new int[]{0, 3, 4};
+        f.formulaEnabled = true;
+        f.latex = "x=1";
+        f.formulaOverride = Arrays.asList(
+                line("fx1", 100, 100, 130, 140, 0xFF222222),
+                line("fx2", 130, 100, 100, 140, 0xFF222222),
+                line("feq", 150, 120, 180, 120, 0xFF222222),
+                line("fone", 200, 100, 200, 150, 0xFF222222));
+        Converter.SelectionOutcome<Stroke> out = f.runSelection();
+        boolean latexCalled = false;
+        for (String c : f.calls) if (c.startsWith("latex:")) latexCalled = true;
+        check(latexCalled, "v118 simple formula: HME is attempted for x=1");
+        check(out.outcome.converted && "formula".equals(out.mode),
+                "v118 simple formula: single-line formula converts through HME");
+        checkEq(out.outcome.removed, 5, "v118 simple formula: all five strokes replaced");
+
+        // The same geometry with plain punctuation only (no math token) must not
+        // spend an HME call: numbering/punctuation stays ordinary text.
+        Fixture punct = new Fixture(Arrays.asList(
+                line("p1", 100, 100, 130, 100, 0xFF222222),
+                line("p2", 100, 130, 130, 130, 0xFF222222),
+                line("p3", 100, 100, 100, 160, 0xFF222222),
+                line("p4", 300, 100, 330, 100, 0xFF222222),
+                line("p5", 300, 130, 330, 130, 0xFF222222)));
+        punct.recText = "8、工";
+        punct.recStart = new int[]{0, 2, 3};
+        punct.recEnd = new int[]{1, 2, 4};
+        punct.formulaEnabled = true;
+        punct.latex = "8,";
+        punct.runSelection();
+        boolean punctLatex = false;
+        for (String c : punct.calls) if (c.startsWith("latex:")) punctLatex = true;
+        check(!punctLatex,
+                "v118 simple formula: plain numbering/punctuation never calls HME");
+    }
+
+    private static void testSelectionOcrFallbackR21() {
+        // Device r20: a 26-stroke single-row selection reached the line plan
+        // with a 19-character non-CJK HWR reading and a different OCR count, so
+        // OcrTextAligner rejected at ocr_count_mismatch and no text converted.
+        // Build 26 glyph-like strokes over six CJK columns on one spatial row.
+        int[] perChar = new int[]{5, 5, 4, 4, 4, 4};
+        ArrayList<Stroke> line26 = new ArrayList<Stroke>();
+        ArrayList<Geom.Box> charBoxes = new ArrayList<Geom.Box>();
+        int idx = 0;
+        for (int c = 0; c < perChar.length; c++) {
+            float x0 = 100f + c * 90f;
+            float y0 = 100f;
+            float w = 60f;
+            float h = 70f;
+            line26.add(line("s" + (idx++), x0, y0, x0 + w, y0, 0xFF111111));
+            line26.add(line("s" + (idx++), x0, y0 + h, x0 + w, y0 + h, 0xFF111111));
+            line26.add(line("s" + (idx++), x0 + 15f, y0, x0 + 15f, y0 + h, 0xFF111111));
+            line26.add(line("s" + (idx++), x0 + 45f, y0, x0 + 45f, y0 + h, 0xFF111111));
+            if (perChar[c] == 5) {
+                line26.add(line("s" + (idx++), x0 + 10f, y0, x0 + 30f, y0 + 20f,
+                        0xFF111111));
+            }
+            charBoxes.add(new Geom.Box(x0, y0, x0 + w, y0 + h));
+        }
+        checkEq(line26.size(), 26, "r21 ocr: 26-stroke selection fixture");
+        List<List<Geom.Point>> pts26 = pointsOf(line26);
+        checkEq(SelectionMath.spatialRows(pts26), 1, "r21 ocr: fixture is one spatial row");
+        SelectionMath.Structure probe26 = SelectionMath.analyze(pts26);
+        check(!probe26.strong && probe26.boundCount == 0,
+                "r21 ocr: fixture has no proven 2D math geometry");
+        LineImage img26 = OcrLineRenderer.render(pts26);
+        check(img26 != null, "r21 ocr: 26-stroke line renders");
+        String ocrText = "数学公式测试";
+        int n = ocrText.length();
+        float[] cc = new float[n];
+        float[] cm = new float[n];
+        float[] cs = new float[n];
+        float[] ce = new float[n];
+        for (int i = 0; i < n; i++) {
+            cc[i] = 0.95f;
+            cm[i] = 0.85f;
+            Geom.Box b = charBoxes.get(i);
+            cs[i] = img26.projectX(b.left);
+            ce[i] = img26.projectX(b.right);
+        }
+        OcrResult ocr = new OcrResult(ocrText, 0.95f, cc, cm, cs, ce);
+        FakeOcrClient client = new FakeOcrClient();
+        client.response = OcrResponse.ok(ocr);
+        final ArrayList<String> fallbackEvents = new ArrayList<String>();
+        OcrTextRefiner<Stroke> refiner = new OcrTextRefiner<Stroke>(client,
+                new OcrTextRefiner.Listener() {
+                    @Override public void onOcrResult(boolean applied, String reason,
+                            int changed, long elapsedMs) {
+                        fallbackEvents.add("result:" + applied + ":" + reason + ":" + changed);
+                    }
+                    @Override public void onOcrSpatialFallback(boolean accepted,
+                            String category, int chars) {
+                        fallbackEvents.add("fallback:" + accepted + ":" + category + ":" + chars);
+                    }
+                });
+        String hwrText = "abcdefghijklmnopqrs";
+        Fixture f = new Fixture(line26);
+        f.recText = hwrText;
+        f.recStart = new int[hwrText.length()];
+        f.recEnd = new int[hwrText.length()];
+        for (int i = 0; i < hwrText.length(); i++) {
+            f.recStart[i] = i % line26.size();
+            f.recEnd[i] = i % line26.size();
+        }
+        f.formulaEnabled = true;
+        f.latex = "";
+        f.textRefiner = refiner;
+        Converter.SelectionOutcome<Stroke> out = f.runSelection(true, true);
+        checkEq(client.calls, 1, "r21 ocr: OCR called once for the selection line");
+        check(fallbackEvents.contains("fallback:true:accepted:6"),
+                "r21 ocr: spatial fallback accepts confident single-row CJK");
+        check(out.outcome.converted, "r21 ocr: 26-stroke selection converts");
+        checkEq(out.mode, "text", "r21 ocr: conversion uses the existing text plan");
+        checkEq(out.outcome.removed, 26, "r21 ocr: every selected stroke replaced once");
+        checkEq(out.kept.size(), 0, "r21 ocr: no kept strokes when full map is proven");
+        checkEq(out.kept.size() + out.outcome.removed, line26.size(),
+                "r21 ocr: coverage complete");
+        checkEq(f.page.objects.size(), out.outcome.added, "r21 ocr: page holds new glyph strokes");
+        checkEq(f.page.ops.size(), out.outcome.added + line26.size(),
+                "r21 ocr: single replacement transaction operations");
+        boolean seenRemove = false;
+        boolean appendFirst = true;
+        for (String op : f.page.ops) {
+            if (op.startsWith("remove:")) seenRemove = true;
+            else if (op.startsWith("append:") && seenRemove) appendFirst = false;
+        }
+        check(appendFirst, "r21 ocr: append-first transaction order");
+        checkEq(f.selectionObserverEvents.size(), 2, "r21 ocr: one commit callback pair");
+        check(f.selectionObserverEvents.get(0).startsWith("before:")
+                        && "committed".equals(f.selectionObserverEvents.get(1)),
+                "r21 ocr: observer sees one transaction commit");
+        // One undo (same Replacement path) restores all original strokes.
+        ArrayList<Stroke> added = new ArrayList<Stroke>(f.page.objects);
+        Replacement.Result<Stroke> undo = Replacement.replace(added, line26, f.page, null);
+        check(undo.ok && f.page.sameElements(line26),
+                "r21 ocr: one undo restores all original strokes");
+
+        // Ambiguous OCR spatial mapping: a stroke center falls inside the
+        // expanded intervals of two adjacent characters -> keep ink untouched.
+        Stroke glyphA = new Stroke("ga", Arrays.asList(
+                new Geom.Point(100f, 100f), new Geom.Point(160f, 100f),
+                new Geom.Point(160f, 170f), new Geom.Point(100f, 170f)), 0xFF111111);
+        Stroke glyphB = new Stroke("gb", Arrays.asList(
+                new Geom.Point(250f, 100f), new Geom.Point(310f, 100f),
+                new Geom.Point(310f, 170f), new Geom.Point(250f, 170f)), 0xFF111111);
+        List<Stroke> ambiguous = Arrays.asList(glyphA, glyphB);
+        List<List<Geom.Point>> ambPts = pointsOf(ambiguous);
+        LineImage ambImg = OcrLineRenderer.render(ambPts);
+        check(ambImg != null, "r21 ocr: ambiguous fixture renders");
+        float centerA = ambImg.projectX(Geom.bbox(ambPts.get(0)).centerX());
+        float centerB = ambImg.projectX(Geom.bbox(ambPts.get(1)).centerX());
+        OcrResult ambOcr = new OcrResult("中文", 0.95f,
+                new float[]{0.95f, 0.95f}, new float[]{0.85f, 0.85f},
+                new float[]{centerA - 0.03f, centerB},
+                new float[]{centerB, centerB + 0.03f});
+        FakeOcrClient ambClient = new FakeOcrClient();
+        ambClient.response = OcrResponse.ok(ambOcr);
+        final ArrayList<String> ambEvents = new ArrayList<String>();
+        OcrTextRefiner<Stroke> ambRefiner = new OcrTextRefiner<Stroke>(ambClient,
+                new OcrTextRefiner.Listener() {
+                    @Override public void onOcrResult(boolean applied, String reason,
+                            int changed, long elapsedMs) {
+                        ambEvents.add("result:" + applied + ":" + reason);
+                    }
+                    @Override public void onOcrSpatialFallback(boolean accepted,
+                            String category, int chars) {
+                        ambEvents.add("fallback:" + accepted + ":" + category);
+                    }
+                });
+        Fixture fa = new Fixture(ambiguous);
+        fa.recText = "abc";
+        fa.recStart = new int[]{0, 0, 1};
+        fa.recEnd = new int[]{0, 0, 1};
+        fa.formulaEnabled = true;
+        fa.latex = "";
+        fa.textRefiner = ambRefiner;
+        Converter.SelectionOutcome<Stroke> ambOut = fa.runSelection();
+        check(ambEvents.contains("fallback:false:mapping_ambiguous"),
+                "r21 ocr: ambiguous spatial mapping is rejected by category");
+        check(!ambOut.outcome.converted, "r21 ocr: ambiguous mapping keeps ink");
+        checkEq(ambOut.kept.size(), ambiguous.size(),
+                "r21 ocr: ambiguous mapping reports all strokes kept");
+        check(fa.page.ops.isEmpty() && fa.page.sameElements(ambiguous),
+                "r21 ocr: ambiguous mapping never mutates the page");
+
+        // Multi-row ink is never repartitioned by the single-row fallback.
+        List<Stroke> twoRows = Arrays.asList(
+                line("r1", 100, 100, 160, 100, 0xFF111111),
+                line("r2", 100, 300, 160, 300, 0xFF111111));
+        List<List<Geom.Point>> rowPts = pointsOf(twoRows);
+        LineImage rowImg = OcrLineRenderer.render(rowPts);
+        OcrResult rowOcr = new OcrResult("中", 0.95f, new float[]{0.95f},
+                new float[]{0.85f}, new float[]{0.40f}, new float[]{0.60f});
+        Converter.Recognition rowHwr = hwr("a", new int[]{0}, new int[]{0});
+        OcrTextAligner.Result rowRes = OcrTextAligner.align(rowHwr, rowPts,
+                OcrResponse.ok(rowOcr), rowImg);
+        check(!rowRes.applied && rowRes.fallbackAttempted
+                        && "not_single_row".equals(rowRes.fallbackCategory),
+                "r21 ocr: multi-row selection rejects spatial fallback");
+    }
+
+    private static void testSelectionFormulaFallbackR21() {
+        List<Stroke> simple = Arrays.asList(
+                line("x1", 100, 100, 130, 140, 0xFF222222),
+                line("x2", 130, 100, 100, 140, 0xFF222222),
+                line("eq1", 150, 110, 180, 110, 0xFF222222),
+                line("eq2", 150, 140, 180, 140, 0xFF222222),
+                line("one", 200, 100, 200, 150, 0xFF222222));
+
+        // HME null on an unproven single-row selection must fall through to the
+        // text plan, never unconditionally return math-keep.
+        Fixture f = new Fixture(simple);
+        f.recText = "X=1";
+        f.recStart = new int[]{0, 1, 4};
+        f.recEnd = new int[]{0, 3, 4};
+        f.formulaEnabled = true;
+        f.latex = "";
+        Converter.SelectionOutcome<Stroke> out = f.runSelection();
+        check(!out.outcome.converted, "r21 formula: null HME keeps ink via text plan");
+        check(!"math-keep".equals(out.mode),
+                "r21 formula: null HME on unproven single row is not math-keep");
+        checkEq(out.kept.size(), simple.size(),
+                "r21 formula: unproven fallthrough keeps every stroke");
+        check(f.page.ops.isEmpty(), "r21 formula: unproven fallthrough does not touch page");
+        int latexCalls = 0;
+        for (String c : f.calls) if (c.startsWith("latex:")) latexCalls++;
+        checkEq(latexCalls, 1, "r21 formula: HME is not attempted twice after fallthrough");
+        check(f.formulaDecisions.contains("line:false:not-credible"),
+                "r21 formula: null reason logged as bounded category");
+
+        // Gate-rejected HME on the same unproven single row also falls through.
+        Fixture g = new Fixture(simple);
+        g.recText = "X=1";
+        g.recStart = new int[]{0, 1, 4};
+        g.recEnd = new int[]{0, 3, 4};
+        g.formulaEnabled = true;
+        g.latex = "x=";
+        Converter.SelectionOutcome<Stroke> gOut = g.runSelection();
+        check(!"math-keep".equals(gOut.mode),
+                "r21 formula: untrusted HME on unproven single row is not math-keep");
+        check(g.formulaDecisions.contains("line:false:gate-rejected"),
+                "r21 formula: gate rejection reason logged");
+        check(g.page.ops.isEmpty(), "r21 formula: gate rejection keeps page unchanged");
+
+        // Credible simple HME result without a backslash command and without
+        // 2D geometry converts when the HWR reading carries a math token.
+        List<List<Geom.Point>> simplePts = pointsOf(simple);
+        check(!SelectionMath.hasLatexCommand("x=1"),
+                "r21 formula: simple x=1 has no LaTeX command");
+        check(!SelectionMath.hasTwoDimensionalStructure(simplePts),
+                "r21 formula: simple x=1 has no stacked geometry");
+        check(!SelectionMath.analyze(simplePts).strong,
+                "r21 formula: simple x=1 geometry is unproven");
+        Fixture h = new Fixture(simple);
+        h.recText = "X=1";
+        h.recStart = new int[]{0, 1, 4};
+        h.recEnd = new int[]{0, 3, 4};
+        h.formulaEnabled = true;
+        h.latex = "x=1";
+        h.formulaOverride = Arrays.asList(
+                line("fx1", 100, 100, 130, 140, 0xFF222222),
+                line("fx2", 130, 100, 100, 140, 0xFF222222));
+        Converter.SelectionOutcome<Stroke> hOut = h.runSelection();
+        check(hOut.outcome.converted && "formula".equals(hOut.mode),
+                "r21 formula: credible simple HME result converts without command/stack");
+        checkEq(hOut.outcome.removed, simple.size(),
+                "r21 formula: simple HME replaces all selected strokes");
+        check(h.formulaDecisions.contains("line:true:ok"),
+                "r21 formula: accepted decision logged");
+
+        // Strong 2D formula group and mixed math/text group still keep whole.
+        List<Stroke> nested = nestedLimitSelection(2);
+        Fixture strong = new Fixture(nested);
+        strong.recText = "lim x";
+        strong.recStart = new int[]{0, 4};
+        strong.recEnd = new int[]{3, 7};
+        strong.formulaEnabled = true;
+        strong.latex = "";
+        Converter.SelectionOutcome<Stroke> strongOut = strong.runSelectionGroup();
+        check(strongOut != null && "math-keep".equals(strongOut.mode),
+                "r21 formula: strong 2D group with untrusted HME stays math-keep");
+        checkEq(strongOut.kept.size(), nested.size(),
+                "r21 formula: strong 2D group keeps every stroke");
+        check(strong.page.ops.isEmpty(), "r21 formula: strong 2D group does not touch page");
+
+        ArrayList<Stroke> mixed = new ArrayList<Stroke>(nestedLimitSelection(2));
+        mixed.add(line("conn1", 700, 100, 740, 100, 0xFF111111));
+        mixed.add(line("conn2", 700, 100, 700, 150, 0xFF111111));
+        mixed.add(line("conn3", 700, 150, 740, 150, 0xFF111111));
+        Fixture fm = new Fixture(mixed);
+        fm.recText = "li和";
+        fm.recStart = new int[]{0, 4, mixed.size() - 3};
+        fm.recEnd = new int[]{3, 5, mixed.size() - 1};
+        fm.formulaEnabled = true;
+        fm.latex = "\\lim";
+        Converter.SelectionOutcome<Stroke> mixedOut = fm.runSelectionGroup();
+        check(mixedOut != null && "math-keep".equals(mixedOut.mode),
+                "r21 formula: mixed 2D math + text group stays math-keep");
+        checkEq(mixedOut.kept.size(), mixed.size(),
+                "r21 formula: mixed group keeps every stroke");
+        check(fm.page.ops.isEmpty(), "r21 formula: mixed group does not touch page");
+    }
+
+    private static void testHandwrittenMathGlyphsR22() {
+        // Lowercase y (Kalam-derived): exactly one continuous stroke,
+        // upper-left -> rounded cup near baseline -> upper-right -> descender.
+        List<List<Geom.Point>> yStrokes = HandwrittenMathGlyphs.strokes('y');
+        checkEq(yStrokes.size(), 1, "r22 glyph: y has exactly one stroke");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('y'), 1,
+                "r22 glyph: y logical stroke count is 1");
+        List<Geom.Point> yp = yStrokes.get(0);
+        check(yp.size() >= 12, "r22 glyph: y has a real Kalam centreline path");
+        Geom.Point first = yp.get(0);
+        check(first.x < 520f && first.y >= 380f && first.y <= 520f,
+                "r22 glyph: y starts upper-left");
+        int apexIdx = -1;
+        for (int i = 1; i < yp.size(); i++) {
+            Geom.Point p = yp.get(i);
+            if (p.x >= first.x + 150f && p.y <= 470f) { apexIdx = i; break; }
+        }
+        check(apexIdx > 0, "r22 glyph: y turns back up to upper-right");
+        boolean cup = false;
+        for (int i = 0; i < apexIdx; i++) if (yp.get(i).y >= 700f) cup = true;
+        check(cup, "r22 glyph: y descends into a rounded cup near the baseline");
+        boolean descender = false;
+        for (int i = apexIdx + 1; i < yp.size(); i++) {
+            if (yp.get(i).y >= 880f) descender = true;
+        }
+        check(descender, "r22 glyph: y then descends into the descender");
+        check(yp.get(yp.size() - 1).x <= yp.get(apexIdx).x - 120f,
+                "r22 glyph: y descender curves back left");
+        float yMaxGap = 0f;
+        for (int i = 1; i < yp.size(); i++) {
+            yMaxGap = Math.max(yMaxGap, (float) Math.hypot(
+                    yp.get(i).x - yp.get(i - 1).x, yp.get(i).y - yp.get(i - 1).y));
+        }
+        check(yMaxGap <= 220f, "r22 glyph: y centreline is continuous without jumps");
+
+        // Digit 1 (Kalam-derived): exactly one continuous slanted stroke,
+        // full height, no printed base/serif.
+        List<List<Geom.Point>> oneStrokes = HandwrittenMathGlyphs.strokes('1');
+        checkEq(oneStrokes.size(), 1, "r22 glyph: digit 1 has exactly one stroke");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('1'), 1,
+                "r22 glyph: digit 1 logical stroke count is 1");
+        Geom.Box oneBox = Geom.bbox(oneStrokes.get(0));
+        check(oneBox.width() <= 110f, "r22 glyph: digit 1 is compact");
+        check(oneBox.height() >= 400f, "r22 glyph: digit 1 is full height");
+        boolean noBase = true, simpleSlant = true;
+        float prevY = -1f, prevX = 0f;
+        boolean hasPrev = false;
+        for (Geom.Point p : oneStrokes.get(0)) {
+            if (p.y >= 780f) noBase = false;
+            if (hasPrev) {
+                if (p.y <= prevY) simpleSlant = false;
+                if (Math.abs(p.x - prevX) > 70f) simpleSlant = false;
+            }
+            prevY = p.y;
+            prevX = p.x;
+            hasPrev = true;
+        }
+        check(noBase, "r22 glyph: digit 1 has no printed base/serif");
+        check(simpleSlant, "r22 glyph: digit 1 is one simple slanted entry");
+
+        // Coverage: digits, lowercase, uppercase with natural stroke counts.
+        String digits = "0123456789";
+        String lower = "abcdefghijklmnopqrstuvwxyz";
+        String upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        for (int i = 0; i < digits.length(); i++) {
+            char ch = digits.charAt(i);
+            check(HandwrittenMathGlyphs.has(ch), "r22 glyph: digit present " + ch);
+            check(HandwrittenMathGlyphs.logicalStrokeCount(ch) >= 1,
+                    "r22 glyph: digit has strokes " + ch);
+            check(HandwrittenMathGlyphs.advance(ch) > 0f, "r22 glyph: digit advance " + ch);
+        }
+        for (int i = 0; i < lower.length(); i++) {
+            char ch = lower.charAt(i);
+            check(HandwrittenMathGlyphs.has(ch), "r22 glyph: lowercase present " + ch);
+            check(HandwrittenMathGlyphs.logicalStrokeCount(ch) >= 1,
+                    "r22 glyph: lowercase has strokes " + ch);
+            check(HandwrittenMathGlyphs.advance(ch) > 0f, "r22 glyph: lowercase advance " + ch);
+        }
+        for (int i = 0; i < upper.length(); i++) {
+            char ch = upper.charAt(i);
+            check(HandwrittenMathGlyphs.has(ch), "r22 glyph: uppercase present " + ch);
+            check(HandwrittenMathGlyphs.logicalStrokeCount(ch) >= 1,
+                    "r22 glyph: uppercase has strokes " + ch);
+            check(HandwrittenMathGlyphs.advance(ch) > 0f, "r22 glyph: uppercase advance " + ch);
+        }
+        String oneStrokeLower = "abcdeghmnopqrsuvwyz";
+        for (int i = 0; i < oneStrokeLower.length(); i++) {
+            char ch = oneStrokeLower.charAt(i);
+            checkEq(HandwrittenMathGlyphs.logicalStrokeCount(ch), 1,
+                    "r22 glyph: natural one-stroke lowercase " + ch);
+        }
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('x'), 2,
+                "r22 glyph: x is two crossing strokes");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('i'), 2, "r22 glyph: i has dot");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('j'), 2, "r22 glyph: j has dot");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('t'), 2, "r22 glyph: t is two strokes");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('k'), 2, "r22 glyph: k is two strokes");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('f'), 2, "r22 glyph: f is two strokes");
+        List<List<Geom.Point>> iStrokes = HandwrittenMathGlyphs.strokes('i');
+        check(iStrokes.size() == 2, "r22 glyph: i has stem and dot strokes");
+        if (iStrokes.size() == 2) {
+            Geom.Box a = Geom.bbox(iStrokes.get(0));
+            Geom.Box b = Geom.bbox(iStrokes.get(1));
+            check(Math.min(a.height(), b.height()) < 120f,
+                    "r22 glyph: i dot is a separate short stroke");
+        }
+
+        // Formula symbols and aliases.
+        String[] symbols = {"+", "-", "=", "/", "*", ".", "\\cdot", "\\times",
+                "\\div", "\\pm", "\\mp", "<", ">", "\\le", "\\leq", "\\ge",
+                "\\geq", "\\ne", "\\neq", "\\approx", "(", ")", "[", "]",
+                "\\{", "\\}", "|", ",", ":", ";", "!", "\\to", "\\rightarrow",
+                "\\leftarrow", "\\infty", "\\partial"};
+        for (String key : symbols) {
+            check(HandwrittenMathGlyphs.has(key), "r22 glyph: symbol present " + key);
+            List<List<Geom.Point>> ss = HandwrittenMathGlyphs.strokes(key);
+            check(!ss.isEmpty(), "r22 glyph: symbol has strokes " + key);
+            boolean inside = true;
+            for (List<Geom.Point> st : ss) {
+                if (st.size() < 2) inside = false;
+                for (Geom.Point p : st) {
+                    if (p.x < 0 || p.x > 1000 || p.y < 0 || p.y > 1000) inside = false;
+                }
+            }
+            check(inside, "r22 glyph: symbol centreline in em bounds " + key);
+        }
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount("\\leq"),
+                HandwrittenMathGlyphs.logicalStrokeCount("\\le"), "r22 glyph: leq alias");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount("\\geq"),
+                HandwrittenMathGlyphs.logicalStrokeCount("\\ge"), "r22 glyph: geq alias");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount("\\neq"),
+                HandwrittenMathGlyphs.logicalStrokeCount("\\ne"), "r22 glyph: neq alias");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount("\\rightarrow"),
+                HandwrittenMathGlyphs.logicalStrokeCount("\\to"), "r22 glyph: rightarrow alias");
+
+        // Greek commands (lowercase + uppercase).
+        String[] greek = {"alpha", "beta", "gamma", "delta", "epsilon", "theta",
+                "lambda", "mu", "pi", "rho", "sigma", "tau", "phi", "chi", "psi",
+                "omega", "Delta", "Gamma", "Lambda", "Pi", "Sigma", "Phi", "Omega"};
+        for (String name : greek) {
+            String key = "\\" + name;
+            check(HandwrittenMathGlyphs.hasCommand(name), "r22 glyph: greek present " + name);
+            check(HandwrittenMathGlyphs.logicalStrokeCount(key) >= 1,
+                    "r22 glyph: greek has strokes " + name);
+        }
+
+        // Every authored glyph is well-formed in the 1000-unit em.
+        for (String key : HandwrittenMathGlyphs.keys()) {
+            HandwrittenMathGlyphs.Glyph g = HandwrittenMathGlyphs.glyph(key);
+            check(g != null, "r22 glyph: lookup " + key);
+            if (g == null) continue;
+            check(g.advance > 0f, "r22 glyph: advance positive " + key);
+            check(g.strokeCount() >= 1, "r22 glyph: has strokes " + key);
+            boolean inside = true;
+            for (List<Geom.Point> st : g.strokes()) {
+                if (st.size() < 2) inside = false;
+                for (Geom.Point p : st) {
+                    if (p.x < 0 || p.x > 1000 || p.y < 0 || p.y > 1000) inside = false;
+                }
+            }
+            check(inside, "r22 glyph: centreline in em bounds " + key);
+        }
+    }
+
+    private static void testHandwrittenFormulaRendererR22() {
+        Geom.Box box = new Geom.Box(100f, 100f, 1400f, 300f);
+        Geom.Box bound = new Geom.Box(120f, 140f, 380f, 260f);
+        HandwrittenFormulaRenderer.Layout l1 = HandwrittenFormulaRenderer.layout("y=1");
+        check(l1 != null, "r22 renderer: y=1 layout parses");
+        if (l1 != null) {
+            checkEq(l1.strokeCount(), 4, "r22 renderer: y=1 layout has exactly 4 logical strokes");
+        }
+        HandwrittenFormulaRenderer.Result r1 = HandwrittenFormulaRenderer.render(
+                "y=1", box, null, 0xFF112233, 5f, InkStyle.STANDARD, HandStyle.REGULAR);
+        check(r1.ok(), "r22 renderer: y=1 renders");
+        checkEq(r1.strokeCount(), 4, "r22 renderer: y=1 produces exactly 4 logical strokes");
+        check(r1.pointCount() >= 8, "r22 renderer: y=1 has dense stroke points");
+        checkEq(r1.category, "ok", "r22 renderer: success category");
+        checkSpecsValid(r1.specs, box, 0xFF112233, 5f, "y=1");
+
+        // y and 1 occurrences are always one stroke each.
+        HandwrittenFormulaRenderer.Layout ly = HandwrittenFormulaRenderer.layout("y");
+        HandwrittenFormulaRenderer.Layout l1g = HandwrittenFormulaRenderer.layout("1");
+        check(ly != null && ly.strokeCount() == 1, "r22 renderer: layout y is 1 stroke");
+        check(l1g != null && l1g.strokeCount() == 1, "r22 renderer: layout 1 is 1 stroke");
+
+        String[] samples = {"y=1/x", "\\frac{y}{1}", "y_1", "y^2",
+                "\\lim_{x\\to 0}", "\\alpha+\\beta=\\Delta",
+                "\\sin x+\\cos y", "\\sum_{i=1}^{n} i", "\\int_{0}^{1} x dx",
+                "\\sqrt{x^2+1}", "\\left(\\frac{y}{1}\\right)",
+                "\\left[\\frac{1}{2}\\right]", "\\left\\{\\frac{1}{2}\\right\\}",
+                "\\frac{1}{x^2+1}", "\\sqrt{\\frac{1}{2}}",
+                "\\le x\\ge y\\ne z\\approx w"};
+        int[] expected = {7, 3, 2, 2, 9, 7, 12, 9, 8, 7, 5, 5, 5, 8, 4, 14};
+        for (int k = 0; k < samples.length; k++) {
+            String latex = samples[k];
+            HandwrittenFormulaRenderer.Layout lay = HandwrittenFormulaRenderer.layout(latex);
+            check(lay != null, "r22 renderer: layout parses " + latex);
+            if (lay != null) {
+                checkEq(lay.strokeCount(), expected[k],
+                        "r22 renderer: layout stroke count " + latex);
+            }
+            HandwrittenFormulaRenderer.Result res = HandwrittenFormulaRenderer.render(
+                    latex, box, null, 0xFF112233, 5f, InkStyle.STANDARD, HandStyle.REGULAR);
+            check(res.ok(), "r22 renderer: renders in bounds " + latex);
+            checkEq(res.strokeCount(), expected[k],
+                    "r22 renderer: rendered stroke count " + latex);
+            if (res.ok()) checkSpecsValid(res.specs, box, 0xFF112233, 5f, latex);
+        }
+
+        // Fraction layout: horizontal bar between numerator and denominator.
+        HandwrittenFormulaRenderer.Layout frac = HandwrittenFormulaRenderer.layout("\\frac{y}{1}");
+        check(frac != null && frac.strokeCount() == 3, "r22 layout: fraction has 3 strokes");
+        if (frac != null) {
+            int barIdx = -1;
+            float barY = 0f;
+            for (int i = 0; i < frac.strokes.size(); i++) {
+                Geom.Box b = Geom.bbox(frac.strokes.get(i));
+                if (b.width() > 0.40f && b.height() < 0.05f) {
+                    barIdx = i;
+                    barY = b.centerY();
+                }
+            }
+            check(barIdx >= 0, "r22 layout: fraction has a horizontal bar");
+            check(barY < 0f && barY > -0.6f, "r22 layout: bar near math axis");
+            boolean numAbove = false, denBelow = false;
+            for (int i = 0; i < frac.strokes.size(); i++) {
+                if (i == barIdx) continue;
+                Geom.Box b = Geom.bbox(frac.strokes.get(i));
+                if (b.bottom <= barY) numAbove = true;
+                if (b.top >= barY) denBelow = true;
+            }
+            check(numAbove && denBelow, "r22 layout: numerator above bar, denominator below");
+        }
+
+        // Scripts scale about 0.62 and shift up/down.
+        HandwrittenFormulaRenderer.Layout subL = HandwrittenFormulaRenderer.layout("y_1");
+        check(subL != null && subL.strokeCount() == 2, "r22 layout: y_1 has 2 strokes");
+        if (subL != null && subL.strokeCount() == 2) {
+            Geom.Box base = Geom.bbox(subL.strokes.get(0));
+            Geom.Box sub = Geom.bbox(subL.strokes.get(1));
+            check(sub.height() < base.height() && sub.bottom > 0f,
+                    "r22 layout: subscript is smaller and shifted down");
+        }
+        HandwrittenFormulaRenderer.Layout supL = HandwrittenFormulaRenderer.layout("y^2");
+        check(supL != null && supL.strokeCount() == 2, "r22 layout: y^2 has 2 strokes");
+        if (supL != null && supL.strokeCount() == 2) {
+            Geom.Box base = Geom.bbox(supL.strokes.get(0));
+            Geom.Box sup = Geom.bbox(supL.strokes.get(1));
+            check(sup.height() < base.height() && sup.bottom < 0f,
+                    "r22 layout: superscript is smaller and shifted up");
+        }
+
+        // Placement uses the FormulaPlacement target and the selection bound.
+        HandwrittenFormulaRenderer.Layout y1x = HandwrittenFormulaRenderer.layout("y=1/x");
+        check(y1x != null, "r22 placement: y=1/x layout parses");
+        Geom.Box box2 = new Geom.Box(100f, 100f, 500f, 300f);
+        if (y1x != null) {
+            Geom.Box target = FormulaPlacement.fit(y1x.inkWidth(), y1x.inkHeight(), box2,
+                    FormulaPlacement.maxWidthFor(box2), FormulaPlacement.MAX_HEIGHT);
+            check(target != null, "r22 placement: float target computed");
+            if (target != null) {
+                check(Math.abs((target.width() / y1x.inkWidth())
+                        - (target.height() / y1x.inkHeight())) < 0.001f,
+                        "r22 placement: target preserves layout aspect");
+                HandwrittenFormulaRenderer.Result res = HandwrittenFormulaRenderer.render(
+                        "y=1/x", box2, null, 0xFF445566, 4f,
+                        InkStyle.STANDARD, HandStyle.REGULAR);
+                check(res.ok(), "r22 placement: y=1/x renders in target");
+                if (res.ok()) checkSpecsInside(res.specs, target, "fraction placement target");
+            }
+        }
+        HandwrittenFormulaRenderer.Result bounded = HandwrittenFormulaRenderer.render(
+                "y=1/x", box2, bound, 0xFF445566, 4f, InkStyle.STANDARD, HandStyle.REGULAR);
+        check(bounded.ok(), "r22 placement: bounded y=1/x renders");
+        if (bounded.ok()) {
+            checkSpecsStrictInside(bounded.specs, bound, "bounded formula inside selection bound");
+        }
+        HandwrittenFormulaRenderer.Result fracBound = HandwrittenFormulaRenderer.render(
+                "\\frac{y}{1}", box2, bound, 0xFF445566, 4f,
+                InkStyle.STANDARD, HandStyle.REGULAR);
+        check(fracBound.ok(), "r22 placement: bounded fraction renders");
+        if (fracBound.ok()) {
+            checkSpecsStrictInside(fracBound.specs, bound, "fraction inside selection bound");
+        }
+
+        // Unsupported / malformed input returns null so HME fallback runs.
+        String[] bad = {"\\begin{matrix}1&2\\\\3&4\\end{matrix}", "\\unknowncmd",
+                "\\frac{1}{", "x^", "\\left( x", "", "\\sqrt"};
+        String[] badCats = {"unsupported-environment", "unsupported-command",
+                "malformed", "malformed", "malformed", "empty", "malformed"};
+        for (int k = 0; k < bad.length; k++) {
+            HandwrittenFormulaRenderer.Layout bl = HandwrittenFormulaRenderer.layout(bad[k]);
+            check(bl == null, "r22 fallback: layout null for bad input " + k);
+            HandwrittenFormulaRenderer.Result br = HandwrittenFormulaRenderer.render(
+                    bad[k], box, null, 0xFF000000, 5f,
+                    InkStyle.STANDARD, HandStyle.REGULAR);
+            check(!br.ok() && br.specs == null,
+                    "r22 fallback: bad input returns null specs " + k);
+            checkEq(br.category, badCats[k], "r22 fallback: category " + k);
+            boolean ascii = br.category.length() <= 32 && br.category.length() > 0;
+            for (int i = 0; i < br.category.length(); i++) {
+                char c = br.category.charAt(i);
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) ascii = false;
+            }
+            check(ascii, "r22 fallback: category bounded ascii " + k);
+        }
+        HandwrittenFormulaRenderer.Result nullRes = HandwrittenFormulaRenderer.render(
+                null, box, null, 0, 5f, InkStyle.STANDARD, HandStyle.REGULAR);
+        check(!nullRes.ok() && nullRes.specs == null, "r22 fallback: null latex rejected");
+        HandwrittenFormulaRenderer.Result badBox = HandwrittenFormulaRenderer.render(
+                "y=1", new Geom.Box(10f, 10f, 10f, 10f), null, 0, 5f,
+                InkStyle.STANDARD, HandStyle.REGULAR);
+        check(!badBox.ok() && "invalid-box".equals(badBox.category),
+                "r22 fallback: invalid box rejected");
+
+        // HandStyle semantics: uniform scaling + mild skew/rotation, y stays
+        // one stroke and 1 stays a simple compact stroke.
+        for (HandStyle hs : HandStyle.all()) {
+            HandwrittenFormulaRenderer.Layout yl = HandwrittenFormulaRenderer.layout("y", hs);
+            check(yl != null && yl.strokeCount() == 1,
+                    "r22 style: y stays one stroke " + hs.key);
+            HandwrittenFormulaRenderer.Layout ol = HandwrittenFormulaRenderer.layout("1", hs);
+            check(ol != null && ol.strokeCount() == 1,
+                    "r22 style: 1 stays one stroke " + hs.key);
+            if (ol != null) {
+                check(ol.inkWidth() <= 0.25f, "r22 style: 1 stays compact " + hs.key);
+            }
+            HandwrittenFormulaRenderer.Result sr = HandwrittenFormulaRenderer.render(
+                    "y=1", box, null, 0xFF112233, 5f, InkStyle.STANDARD, hs);
+            check(sr.ok() && sr.strokeCount() == 4,
+                    "r22 style: y=1 stays 4 strokes " + hs.key);
+            if (sr.ok()) checkSpecsValid(sr.specs, box, 0xFF112233, 5f, "style " + hs.key);
+        }
+        for (InkStyle is : InkStyle.all()) {
+            HandwrittenFormulaRenderer.Result sr = HandwrittenFormulaRenderer.render(
+                    "y=1", box, null, 0xFF112233, 5f, is, HandStyle.REGULAR);
+            check(sr.ok() && sr.strokeCount() == 4,
+                    "r22 ink: y=1 stays 4 strokes " + is.key);
+            if (sr.ok()) checkSpecsValid(sr.specs, box, 0xFF112233, 5f, "ink " + is.key);
+        }
+        HandwrittenFormulaRenderer.Result defaultPen = HandwrittenFormulaRenderer.render(
+                "y=1", box, null, 0xFF112233, -1f, InkStyle.STANDARD, HandStyle.REGULAR);
+        check(defaultPen.ok(), "r22 renderer: invalid pen size uses cell default");
+        if (defaultPen.ok()) {
+            check(defaultPen.specs.get(0).penSize > 0f,
+                    "r22 renderer: default pen size positive");
+        }
+
+        // Float placement helpers.
+        Geom.Box ink = new Geom.Box(100f, 100f, 300f, 200f);
+        Geom.Box f1 = FormulaPlacement.fit(2f, 1f, ink, 1000f, 1000f);
+        check(f1 != null && Math.abs(f1.width() / f1.height() - 2f) < 0.001f,
+                "r22 placement: float fit preserves aspect");
+        if (f1 != null) {
+            check(Math.abs(f1.left - ink.left) < 0.001f
+                    && Math.abs(f1.centerY() - ink.centerY()) < 0.001f,
+                    "r22 placement: float fit keeps left/center");
+        }
+        Geom.Box small = new Geom.Box(120f, 120f, 180f, 170f);
+        Geom.Box f2 = FormulaPlacement.fitWithin(4f, 1f, ink, small, 1000f, 1000f);
+        check(f2 != null && f2.left >= small.left && f2.right <= small.right
+                && f2.top >= small.top && f2.bottom <= small.bottom,
+                "r22 placement: float fitWithin clamps inside bound");
+    }
+
+    private static void testHandwrittenGlyphsR23() {
+        // r23 -> r24: lowercase y is Kalam-derived and stays ONE continuous
+        // stroke: upper-left -> cup -> upper-right -> descender curving left.
+        List<List<Geom.Point>> yStrokes = HandwrittenMathGlyphs.strokes('y');
+        checkEq(yStrokes.size(), 1, "r23 glyph: y has exactly one stroke");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('y'), 1,
+                "r23 glyph: y logical stroke count is 1");
+        List<Geom.Point> yp = yStrokes.get(0);
+        check(yp.size() >= 12, "r23 glyph: y has a smooth Kalam centreline");
+        Geom.Point yFirst = yp.get(0);
+        check(yFirst.x < 520f && yFirst.y >= 380f && yFirst.y <= 520f,
+                "r23 glyph: y starts upper-left");
+        int apexIdx = -1;
+        for (int i = 1; i < yp.size(); i++) {
+            Geom.Point p = yp.get(i);
+            if (p.x >= yFirst.x + 150f && p.y <= 470f) { apexIdx = i; break; }
+        }
+        check(apexIdx > 0, "r23 glyph: y turns back up to upper-right");
+        boolean cup = false;
+        for (int i = 0; i < apexIdx; i++) if (yp.get(i).y >= 700f) cup = true;
+        check(cup, "r23 glyph: y reaches the cup/baseline region");
+        Geom.Point apex = yp.get(apexIdx);
+        boolean descends = false, leftward = true;
+        float prevX = apex.x, maxDescY = apex.y;
+        for (int i = apexIdx + 1; i < yp.size(); i++) {
+            Geom.Point p = yp.get(i);
+            if (p.y >= 880f) descends = true;
+            if (p.x > apex.x + 6f) leftward = false;
+            if (p.y > maxDescY) maxDescY = p.y;
+            prevX = p.x;
+        }
+        check(descends, "r23 glyph: y reaches a real descender");
+        check(leftward, "r23 glyph: y descender curves down-left after apex");
+        check(maxDescY >= 900f, "r23 glyph: y descender reaches full depth");
+        Geom.Point yLast = yp.get(yp.size() - 1);
+        check(yLast.x <= apex.x - 120f,
+                "r23 glyph: y ends clearly left of upper-right apex");
+        check(yLast.y >= 820f, "r23 glyph: y tail hooks at descender depth");
+        float yMaxGap = 0f;
+        for (int i = 1; i < yp.size(); i++) {
+            yMaxGap = Math.max(yMaxGap, (float) Math.hypot(
+                    yp.get(i).x - yp.get(i - 1).x, yp.get(i).y - yp.get(i - 1).y));
+        }
+        check(yMaxGap <= 220f, "r23 glyph: y remains one continuous path");
+
+        // r24: digit 1 is the natural Kalam one-stroke slanted 1.
+        List<List<Geom.Point>> oneStrokes = HandwrittenMathGlyphs.strokes('1');
+        checkEq(oneStrokes.size(), 1, "r23 glyph: digit 1 has exactly one stroke");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('1'), 1,
+                "r23 glyph: digit 1 logical stroke count is 1");
+        List<Geom.Point> op = oneStrokes.get(0);
+        Geom.Point oFirst = op.get(0);
+        Geom.Point oLast = op.get(op.size() - 1);
+        Geom.Box ob = Geom.bbox(op);
+        check(ob.width() <= 110f, "r23 glyph: digit 1 is compact");
+        check(ob.height() >= 400f, "r23 glyph: digit 1 is full height");
+        float drift = Math.abs(oLast.x - oFirst.x);
+        check(drift >= 25f && drift <= 120f,
+                "r23 glyph: digit 1 keeps the Kalam natural slant");
+        check(drift / ob.height() >= 0.05f && drift / ob.height() <= 0.25f,
+                "r23 glyph: digit 1 slant is natural, not a bar/slash");
+        boolean oneSimple = true;
+        float pY = -1f;
+        for (Geom.Point p : op) {
+            if (p.y <= pY) oneSimple = false;
+            if (p.y >= 780f) oneSimple = false;
+            pY = p.y;
+        }
+        check(oneSimple, "r23 glyph: digit 1 has no hook/base/serif and descends simply");
+        check(oFirst.y <= 300f && oLast.y >= 700f && oLast.y <= 760f,
+                "r23 glyph: digit 1 spans cap height to baseline");
+    }
+
+    private static void testHandwrittenFormulaRendererR23() {
+        float eps = 0.002f;
+        // r23 compact horizontal metrics: ink starts at 0.04em, ends 0.06em
+        // before advance; narrow glyphs use the 0.16em minimum advance.
+        // r24: Kalam-derived narrow glyphs still use compact ink-based metrics.
+        HandwrittenFormulaRenderer.Layout one = HandwrittenFormulaRenderer.layout("1");
+        check(one != null, "r23 layout: 1 parses");
+        if (one != null) {
+            float expectedOne = one.inkWidth() + HandwrittenFormulaRenderer.GLYPH_LEFT_BEARING
+                    + HandwrittenFormulaRenderer.GLYPH_RIGHT_BEARING;
+            check(one.inkWidth() >= 0.05f && one.inkWidth() <= 0.10f,
+                    "r23 layout: 1 ink width stays compact (Kalam)");
+            check(one.advance <= 0.20f, "r23 layout: 1 advance is compact");
+            check(Math.abs(one.advance - Math.max(HandwrittenFormulaRenderer.MIN_GLYPH_ADVANCE,
+                    expectedOne)) < eps, "r23 layout: 1 uses ink-based advance");
+            check(Math.abs(one.minX - HandwrittenFormulaRenderer.GLYPH_LEFT_BEARING) < eps,
+                    "r23 layout: 1 placed at left bearing");
+        }
+        HandwrittenFormulaRenderer.Layout ii = HandwrittenFormulaRenderer.layout("i");
+        check(ii != null, "r23 layout: i parses");
+        if (ii != null) {
+            float expectedI = ii.inkWidth() + HandwrittenFormulaRenderer.GLYPH_LEFT_BEARING
+                    + HandwrittenFormulaRenderer.GLYPH_RIGHT_BEARING;
+            check(ii.inkWidth() >= 0.08f && ii.inkWidth() <= 0.15f,
+                    "r23 layout: i ink width stays compact (Kalam)");
+            check(ii.advance <= 0.25f, "r23 layout: i advance is compact");
+            check(Math.abs(ii.advance - Math.max(HandwrittenFormulaRenderer.MIN_GLYPH_ADVANCE,
+                    expectedI)) < eps, "r23 layout: i uses ink-based advance");
+        }
+        String[] wide = {"a", "0", "m", "x", "y"};
+        for (String key : wide) {
+            HandwrittenFormulaRenderer.Layout l = HandwrittenFormulaRenderer.layout(key);
+            check(l != null, "r23 layout: wide glyph parses " + key);
+            if (l == null) continue;
+            float expected = l.inkWidth() + HandwrittenFormulaRenderer.GLYPH_LEFT_BEARING
+                    + HandwrittenFormulaRenderer.GLYPH_RIGHT_BEARING;
+            check(Math.abs(l.advance - expected) < eps,
+                    "r23 layout: wide glyph advance is ink + bearings " + key);
+            check(Math.abs(l.minX - HandwrittenFormulaRenderer.GLYPH_LEFT_BEARING) < eps,
+                    "r23 layout: wide glyph left bearing " + key);
+            check(Math.abs((l.advance - l.maxX) - HandwrittenFormulaRenderer.GLYPH_RIGHT_BEARING) < eps,
+                    "r23 layout: wide glyph right bearing " + key);
+        }
+
+        // Words like sin stay compact and get no operator gaps inside.
+        HandwrittenFormulaRenderer.Layout sin = HandwrittenFormulaRenderer.layout("\\sin");
+        HandwrittenFormulaRenderer.Layout ls = HandwrittenFormulaRenderer.layout("s");
+        HandwrittenFormulaRenderer.Layout li = HandwrittenFormulaRenderer.layout("i");
+        HandwrittenFormulaRenderer.Layout ln = HandwrittenFormulaRenderer.layout("n");
+        check(sin != null && ls != null && li != null && ln != null,
+                "r23 layout: sin word parses");
+        if (sin != null && ls != null && li != null && ln != null) {
+            float sum = ls.advance + li.advance + ln.advance;
+            check(Math.abs(sin.advance - sum) < eps,
+                    "r23 layout: sin has no gaps inside the operator word");
+            check(sin.advance <= 1.00f, "r23 layout: sin word stays compact");
+        }
+        HandwrittenFormulaRenderer.Layout trig = HandwrittenFormulaRenderer.layout("\\sin x+\\cos y");
+        check(trig != null, "r23 layout: sin x + cos y parses");
+        if (trig != null) {
+            checkEq(trig.strokeCount(), 12, "r23 layout: sin x + cos y stroke count");
+            check(trig.advance <= 3.65f, "r23 layout: sin x + cos y stays compact");
+            check(trig.inkWidth() <= 3.45f, "r23 layout: sin x + cos y ink width compact");
+        }
+
+        // Operator spacing: ~0.08em on both sides, added once per operator.
+        String[] operators = {"+", "-", "=", "<", ">", "\\le", "\\ge", "\\ne",
+                "\\approx", "\\to", "\\times", "\\div", "\\pm"};
+        for (String op : operators) {
+            HandwrittenFormulaRenderer.Layout l = HandwrittenFormulaRenderer.layout(op);
+            check(l != null, "r23 layout: operator parses " + op);
+            if (l == null) continue;
+            float leftGap = l.minX;
+            float rightGap = l.advance - l.maxX;
+            check(Math.abs(leftGap - (HandwrittenFormulaRenderer.GLYPH_LEFT_BEARING
+                    + HandwrittenFormulaRenderer.OPERATOR_SPACING)) < eps,
+                    "r23 layout: operator left spacing " + op);
+            check(Math.abs(rightGap - (HandwrittenFormulaRenderer.GLYPH_RIGHT_BEARING
+                    + HandwrittenFormulaRenderer.OPERATOR_SPACING)) < eps,
+                    "r23 layout: operator right spacing " + op);
+        }
+        HandwrittenFormulaRenderer.Layout xy = HandwrittenFormulaRenderer.layout("xy");
+        HandwrittenFormulaRenderer.Layout xpy = HandwrittenFormulaRenderer.layout("x+y");
+        check(xy != null && xpy != null, "r23 layout: x+y and xy parse");
+        if (xy != null && xpy != null) {
+            check(xpy.advance > xy.advance + 0.60f,
+                    "r23 layout: operator adds visible horizontal room");
+            // x has 2 strokes, + has 2 strokes, y has 1; the ink gap between
+            // x and + is x right bearing + operator pad + operator left bearing.
+            Geom.Box xBox = new Geom.Box(
+                    Math.min(Geom.bbox(xpy.strokes.get(0)).left,
+                            Geom.bbox(xpy.strokes.get(1)).left),
+                    Math.min(Geom.bbox(xpy.strokes.get(0)).top,
+                            Geom.bbox(xpy.strokes.get(1)).top),
+                    Math.max(Geom.bbox(xpy.strokes.get(0)).right,
+                            Geom.bbox(xpy.strokes.get(1)).right),
+                    Math.max(Geom.bbox(xpy.strokes.get(0)).bottom,
+                            Geom.bbox(xpy.strokes.get(1)).bottom));
+            Geom.Box plusBox = new Geom.Box(
+                    Math.min(Geom.bbox(xpy.strokes.get(2)).left,
+                            Geom.bbox(xpy.strokes.get(3)).left),
+                    Math.min(Geom.bbox(xpy.strokes.get(2)).top,
+                            Geom.bbox(xpy.strokes.get(3)).top),
+                    Math.max(Geom.bbox(xpy.strokes.get(2)).right,
+                            Geom.bbox(xpy.strokes.get(3)).right),
+                    Math.max(Geom.bbox(xpy.strokes.get(2)).bottom,
+                            Geom.bbox(xpy.strokes.get(3)).bottom));
+            float gap = plusBox.left - xBox.right;
+            check(gap >= 0.15f && gap <= 0.22f,
+                    "r23 layout: x-to-operator ink gap is modest and readable");
+        }
+
+        // Renderer regression: preview samples still render in-bounds with
+        // one-stroke y and one-stroke compact 1 in every HandStyle.
+        Geom.Box box = new Geom.Box(100f, 100f, 1450f, 280f);
+        String[] samples = {"y=1", "y=1/x", "\\frac{y}{1}", "\\sin x+\\cos y",
+                "\\sqrt{x^2+1}", "\\left(\\frac{y}{1}\\right)"};
+        int[] strokes = {4, 7, 3, 12, 7, 5};
+        for (int k = 0; k < samples.length; k++) {
+            HandwrittenFormulaRenderer.Result res = HandwrittenFormulaRenderer.render(
+                    samples[k], box, box, 0xFF16202E, 5f,
+                    InkStyle.STANDARD, HandStyle.REGULAR);
+            check(res.ok(), "r23 renderer: sample renders " + samples[k]);
+            checkEq(res.strokeCount(), strokes[k],
+                    "r23 renderer: sample stroke count " + samples[k]);
+            if (res.ok()) checkSpecsValid(res.specs, box, 0xFF16202E, 5f, "r23 " + samples[k]);
+        }
+        for (HandStyle hs : HandStyle.all()) {
+            HandwrittenFormulaRenderer.Layout yl = HandwrittenFormulaRenderer.layout("y", hs);
+            HandwrittenFormulaRenderer.Layout ol = HandwrittenFormulaRenderer.layout("1", hs);
+            check(yl != null && yl.strokeCount() == 1,
+                    "r23 style: y stays one stroke " + hs.key);
+            check(ol != null && ol.strokeCount() == 1,
+                    "r23 style: 1 stays one stroke " + hs.key);
+            if (ol != null) {
+                check(ol.inkWidth() <= 0.16f,
+                        "r23 style: 1 stays compact under skew/rotation " + hs.key);
+            }
+            HandwrittenFormulaRenderer.Result sr = HandwrittenFormulaRenderer.render(
+                    "y=1", box, box, 0xFF112233, 5f, InkStyle.STANDARD, hs);
+            check(sr.ok() && sr.strokeCount() == 4,
+                    "r23 style: y=1 renders as 4 strokes " + hs.key);
+            if (sr.ok()) checkSpecsValid(sr.specs, box, 0xFF112233, 5f, "r23 style " + hs.key);
+        }
+        // Unsupported LaTeX still fails over to HME fallback.
+        HandwrittenFormulaRenderer.Result fallback = HandwrittenFormulaRenderer.render(
+                "\\begin{matrix}1&2\\\\3&4\\end{matrix}", box, box,
+                0xFF112233, 5f, InkStyle.STANDARD, HandStyle.REGULAR);
+        check(!fallback.ok() && fallback.specs == null,
+                "r23 renderer: unsupported LaTeX still returns null for HME fallback");
+        checkEq(fallback.category, "unsupported-environment",
+                "r23 renderer: unsupported LaTeX bounded category");
+    }
+
+    private static void testHandwrittenFormulaR24() {
+        // ---- Kalam provenance and full glyph coverage ----
+        check(KalamFormulaData.FONT_SHA256.equals(
+                "57cecb63d4608019371954274ae1d8c397764debd5b19d4a33c1efa4dc923c0b"),
+                "r24: Kalam font SHA-256 provenance");
+        check(KalamFormulaData.EXTRACTED_GLYPH_COUNT >= 100,
+                "r24: Kalam data extracts all digits, Latin, operators, symbols");
+        String[] required = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+                "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+                "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+                "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+                "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+                "+", "-", "=", "/", "*", ".", ",", ":", ";", "!", "(", ")", "[", "]",
+                "\\{", "\\}", "|", "<", ">", "\\times", "\\div", "\\pm", "\\mp",
+                "\\le", "\\ge", "\\ne", "\\approx", "\\to", "\\leftarrow",
+                "\\infty", "\\partial", "\\sum", "\\int", "\\sqrt", "\\pi", "\\Pi",
+                "\\alpha", "\\beta", "\\gamma", "\\delta", "\\epsilon", "\\theta",
+                "\\lambda", "\\mu", "\\rho", "\\sigma", "\\tau", "\\phi",
+                "\\chi", "\\psi", "\\omega", "\\Delta", "\\Gamma", "\\Lambda",
+                "\\Sigma", "\\Phi", "\\Omega"};
+        for (String key : required) {
+            check(HandwrittenMathGlyphs.has(key), "r24: glyph key supported " + key);
+            check(HandwrittenMathGlyphs.logicalStrokeCount(key) >= 1,
+                    "r24: glyph has strokes " + key);
+        }
+        check(HandwrittenMathGlyphs.glyphCount() >= KalamFormulaData.EXTRACTED_GLYPH_COUNT,
+                "r24: registered glyph count covers Kalam data + supplements");
+
+        // Every glyph point is inside the 1000-unit em; no tiny accidental spur
+        // strokes (short strokes must be compact dot-like intentional marks).
+        for (String key : HandwrittenMathGlyphs.keys()) {
+            HandwrittenMathGlyphs.Glyph g = HandwrittenMathGlyphs.glyph(key);
+            check(g != null, "r24: lookup " + key);
+            if (g == null) continue;
+            for (List<Geom.Point> st : g.strokes()) {
+                check(st.size() >= 2, "r24: stroke has >=2 points " + key);
+                float len = 0f;
+                Geom.Box b = Geom.bbox(st);
+                for (int i = 0; i < st.size(); i++) {
+                    Geom.Point p = st.get(i);
+                    check(p.x >= 0f && p.x <= 1000f && p.y >= 0f && p.y <= 1000f,
+                            "r24: glyph point in em bounds " + key);
+                    if (i > 0) {
+                        len += (float) Math.hypot(p.x - st.get(i - 1).x, p.y - st.get(i - 1).y);
+                    }
+                }
+                if (len < 70f) {
+                    check(b.width() <= 130f && b.height() <= 130f,
+                            "r24: short stroke is a dot/small mark not a spur " + key);
+                }
+            }
+        }
+
+        // Key Kalam-derived stroke counts: y/1 one continuous stroke, i/j keep
+        // their font dots, x/+ are two clean crossing strokes.
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('y'), 1, "r24 glyph: y 1 stroke");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('1'), 1, "r24 glyph: 1 1 stroke");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('i'), 2, "r24 glyph: i dot + stem");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('j'), 2, "r24 glyph: j dot + stem");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('x'), 2, "r24 glyph: x 2 strokes");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('+'), 2, "r24 glyph: + 2 strokes");
+        checkEq(HandwrittenMathGlyphs.logicalStrokeCount('='), 2, "r24 glyph: = 2 strokes");
+        for (char ch : new char[]{'i', 'j'}) {
+            List<List<Geom.Point>> ss = HandwrittenMathGlyphs.strokes(ch);
+            boolean shortDot = false, longStem = false;
+            for (List<Geom.Point> st : ss) {
+                Geom.Box b = Geom.bbox(st);
+                if (b.height() < 120f && b.width() < 120f) shortDot = true;
+                if (b.height() >= 200f) longStem = true;
+            }
+            check(shortDot && longStem, "r24 glyph: dot and stem preserved for " + ch);
+        }
+        List<List<Geom.Point>> xStrokes = HandwrittenMathGlyphs.strokes('x');
+        if (xStrokes.size() == 2) {
+            Geom.Box xb0 = Geom.bbox(xStrokes.get(0));
+            Geom.Box xb1 = Geom.bbox(xStrokes.get(1));
+            check(xb0.right > xb1.left && xb1.right > xb0.left
+                    && xb0.bottom > xb1.top && xb1.bottom > xb0.top,
+                    "r24 glyph: x strokes cross");
+        }
+        List<List<Geom.Point>> pStrokes = HandwrittenMathGlyphs.strokes('+');
+        if (pStrokes.size() == 2) {
+            Geom.Box pb0 = Geom.bbox(pStrokes.get(0));
+            Geom.Box pb1 = Geom.bbox(pStrokes.get(1));
+            check(pb0.right > pb1.left && pb1.right > pb0.left
+                    && pb0.bottom > pb1.top && pb1.bottom > pb0.top,
+                    "r24 glyph: + strokes cross");
+        }
+
+        // ---- formula-specific pressure / taper ----
+        check(Math.abs(HandStrokeBuilder.formulaTaper(0f) - 0.76f) < 0.001f,
+                "r24 pressure: entry taper 0.76");
+        check(Math.abs(HandStrokeBuilder.formulaTaper(0.5f) - 1.0f) < 0.001f,
+                "r24 pressure: body 1.0");
+        check(Math.abs(HandStrokeBuilder.formulaTaper(1f) - 0.72f) < 0.001f,
+                "r24 pressure: exit taper 0.72");
+        float downFactor = HandStrokeBuilder.formulaDirection(0f, 100f);
+        float upFactor = HandStrokeBuilder.formulaDirection(0f, -100f);
+        float horizFactor = HandStrokeBuilder.formulaDirection(100f, 0f);
+        float diagFactor = HandStrokeBuilder.formulaDirection(100f, 100f);
+        check(downFactor > horizFactor && downFactor > upFactor,
+                "r24 pressure: downstrokes heavier");
+        check(horizFactor < 1f && upFactor < 1f,
+                "r24 pressure: horizontal/upstrokes lighter");
+        check(diagFactor > horizFactor && diagFactor < downFactor,
+                "r24 pressure: diagonals between horizontal and down");
+        Geom.Box pbox = new Geom.Box(100f, 100f, 700f, 300f);
+        Geom.Box pbound = new Geom.Box(100f, 100f, 700f, 300f);
+        HandwrittenFormulaRenderer.Result pr = HandwrittenFormulaRenderer.render(
+                "y=1/x", pbox, pbound, 0xFF16202E, 8f,
+                InkStyle.STANDARD, HandStyle.REGULAR);
+        check(pr.ok(), "r24 pressure: sample renders");
+        if (pr.ok()) {
+            float pMin = Float.MAX_VALUE, pMax = -Float.MAX_VALUE;
+            float maxJump = 0f, maxWidthJump = 0f;
+            boolean penHonored = true;
+            for (StrokeSpec spec : pr.specs) {
+                if (Math.abs(spec.penSize - 8f) > 0.001f) penHonored = false;
+                for (int i = 0; i < spec.pressures.length; i++) {
+                    pMin = Math.min(pMin, spec.pressures[i]);
+                    pMax = Math.max(pMax, spec.pressures[i]);
+                    if (spec.pressures[i] < 0.5f || spec.pressures[i] > 1.2f) {
+                        penHonored = false;
+                    }
+                    if (i > 0) {
+                        maxJump = Math.max(maxJump, Math.abs(
+                                spec.pressures[i] - spec.pressures[i - 1]));
+                        maxWidthJump = Math.max(maxWidthJump, Math.abs(
+                                spec.penSize * (spec.pressures[i] - spec.pressures[i - 1])));
+                    }
+                }
+            }
+            check(penHonored, "r24 pressure: honors user pen size and pressure range");
+            check(pMax - pMin >= 0.10f, "r24 pressure: visible mild variation");
+            check(maxJump <= HandStrokeBuilder.FORMULA_MAX_SLEW + 0.001f,
+                    "r24 pressure: smooth pressure, no abrupt steps");
+            check(maxWidthJump <= 8f * (HandStrokeBuilder.FORMULA_MAX_SLEW + 0.001f),
+                    "r24 pressure: smooth width, no abrupt steps");
+        }
+        // Synthetic direction test through the formula-only overload.
+        java.util.List<Geom.Point> hPts = new java.util.ArrayList<Geom.Point>();
+        java.util.List<Geom.Point> dPts = new java.util.ArrayList<Geom.Point>();
+        java.util.List<Geom.Point> uPts = new java.util.ArrayList<Geom.Point>();
+        for (int i = 0; i < 6; i++) {
+            float t = i / 5f;
+            hPts.add(new Geom.Point(100f + 400f * t, 200f));
+            dPts.add(new Geom.Point(300f, 80f + 240f * t));
+            uPts.add(new Geom.Point(500f, 320f - 240f * t));
+        }
+        StrokeSpec hSpec = HandStrokeBuilder.build(hPts, pbox, 0xFF112233,
+                HandStyle.REGULAR, 6f);
+        StrokeSpec dSpec = HandStrokeBuilder.build(dPts, pbox, 0xFF112233,
+                HandStyle.REGULAR, 6f);
+        StrokeSpec uSpec = HandStrokeBuilder.build(uPts, pbox, 0xFF112233,
+                HandStyle.REGULAR, 6f);
+        check(hSpec != null && dSpec != null && uSpec != null,
+                "r24 pressure: synthetic strokes build");
+        if (hSpec != null && dSpec != null && uSpec != null) {
+            float hAvg = avgPressure(hSpec), dAvg = avgPressure(dSpec), uAvg = avgPressure(uSpec);
+            check(dAvg > hAvg + 0.02f, "r24 pressure: downstroke heavier than horizontal");
+            check(dAvg > uAvg + 0.02f, "r24 pressure: downstroke heavier than upstroke");
+            check(hAvg < 1f && uAvg < 1f, "r24 pressure: horizontal/up below body");
+        }
+
+        // ---- operator-word thin space ----
+        HandwrittenFormulaRenderer.Layout sinNo = HandwrittenFormulaRenderer.layout("\\sin{x}");
+        HandwrittenFormulaRenderer.Layout sinSp = HandwrittenFormulaRenderer.layout("\\sin x");
+        check(sinNo != null && sinSp != null, "r24 spacing: sin x parses");
+        if (sinNo != null && sinSp != null) {
+            check(sinSp.advance > sinNo.advance + 0.03f,
+                    "r24 spacing: operator word adds thin space when source has one");
+            check(sinSp.inkWidth() > sinNo.inkWidth() + 0.03f,
+                    "r24 spacing: thin space visible in ink bounds");
+            check(Math.abs((sinSp.advance - sinNo.advance)
+                    - HandwrittenFormulaRenderer.WORD_SPACING) < 0.002f,
+                    "r24 spacing: exactly one thin word space");
+            // No gap inside the word itself.
+            HandwrittenFormulaRenderer.Layout ls = HandwrittenFormulaRenderer.layout("s");
+            HandwrittenFormulaRenderer.Layout li = HandwrittenFormulaRenderer.layout("i");
+            HandwrittenFormulaRenderer.Layout ln = HandwrittenFormulaRenderer.layout("n");
+            if (ls != null && li != null && ln != null) {
+                HandwrittenFormulaRenderer.Layout sinWord =
+                        HandwrittenFormulaRenderer.layout("\\sin");
+                check(sinWord != null && Math.abs(sinWord.advance
+                        - (ls.advance + li.advance + ln.advance)) < 0.002f,
+                        "r24 spacing: no gap inside sin");
+            }
+        }
+        String[] wordSpaces = {"\\cos y", "\\tan x", "\\log x", "\\ln x", "\\lim x"};
+        String[] wordTight = {"\\cos{y}", "\\tan{x}", "\\log{x}", "\\ln{x}", "\\lim{x}"};
+        for (int i = 0; i < wordSpaces.length; i++) {
+            HandwrittenFormulaRenderer.Layout a = HandwrittenFormulaRenderer.layout(wordSpaces[i]);
+            HandwrittenFormulaRenderer.Layout b = HandwrittenFormulaRenderer.layout(wordTight[i]);
+            check(a != null && b != null && a.advance > b.advance + 0.03f,
+                    "r24 spacing: operator word space " + wordSpaces[i]);
+        }
+        HandwrittenFormulaRenderer.Layout sinBrace =
+                HandwrittenFormulaRenderer.layout("\\sin{x}");
+        HandwrittenFormulaRenderer.Layout sinOnly =
+                HandwrittenFormulaRenderer.layout("\\sin");
+        HandwrittenFormulaRenderer.Layout xOnly = HandwrittenFormulaRenderer.layout("x");
+        if (sinBrace != null && sinOnly != null && xOnly != null) {
+            check(Math.abs(sinBrace.advance - (sinOnly.advance + xOnly.advance)) < 0.002f,
+                    "r24 spacing: no forced gap when source has no whitespace");
+        }
+
+        // ---- preview sample layouts, bounds and selection-bound clamping ----
+        Geom.Box box = new Geom.Box(100f, 100f, 1500f, 300f);
+        Geom.Box bound = new Geom.Box(100f, 100f, 1500f, 300f);
+        String[] samples = {"y=1", "y=1/x", "\\frac{y}{1}", "\\sin x+\\cos y",
+                "\\sqrt{x^2+1}", "\\lim_{x\\to 0}\\frac{\\sin x}{x}=1",
+                "\\alpha+\\beta\\le\\gamma", "0123456789",
+                "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"};
+        for (String latex : samples) {
+            HandwrittenFormulaRenderer.Result res = HandwrittenFormulaRenderer.render(
+                    latex, box, bound, 0xFF16202E, 6f,
+                    InkStyle.STANDARD, HandStyle.REGULAR);
+            check(res.ok(), "r24 render: sample ok " + latex);
+            if (res.ok()) {
+                checkSpecsStrictInside(res.specs, bound, "r24 bound " + latex);
+                check(res.pointCount() >= 8 && res.pointCount() <= 30000,
+                        "r24 render: bounded points " + latex);
+            }
+        }
+        Geom.Box tight = new Geom.Box(220f, 200f, 420f, 260f);
+        for (String latex : new String[]{"y=1/x", "\\sqrt{x^2+1}",
+                "\\lim_{x\\to 0}\\frac{\\sin x}{x}=1", "\\alpha+\\beta\\le\\gamma"}) {
+            HandwrittenFormulaRenderer.Result res = HandwrittenFormulaRenderer.render(
+                    latex, tight, tight, 0xFF16202E, 5f,
+                    InkStyle.STANDARD, HandStyle.REGULAR);
+            check(res.ok(), "r24 bound: tight selection renders " + latex);
+            if (res.ok()) checkSpecsStrictInside(res.specs, tight,
+                    "r24 tight selection bound " + latex);
+        }
+
+        // ---- HME fallback path unchanged for unsupported/malformed LaTeX ----
+        HandwrittenFormulaRenderer.Result fb = HandwrittenFormulaRenderer.render(
+                "\\begin{matrix}1&2\\\\3&4\\end{matrix}", box, bound,
+                0xFF112233, 5f, InkStyle.STANDARD, HandStyle.REGULAR);
+        check(!fb.ok() && fb.specs == null
+                && "unsupported-environment".equals(fb.category),
+                "r24 fallback: unsupported LaTeX still falls back to HME");
+        HandwrittenFormulaRenderer.Result mal = HandwrittenFormulaRenderer.render(
+                "\\frac{1}{", box, bound, 0xFF112233, 5f,
+                InkStyle.STANDARD, HandStyle.REGULAR);
+        check(!mal.ok() && mal.specs == null && "malformed".equals(mal.category),
+                "r24 fallback: malformed LaTeX still falls back to HME");
+    }
+
+    private static float avgPressure(StrokeSpec spec) {
+        if (spec == null || spec.pressures == null || spec.pressures.length == 0) return 0f;
+        float sum = 0f;
+        for (float p : spec.pressures) sum += p;
+        return sum / spec.pressures.length;
+    }
+
+    private static void checkSpecsValid(List<StrokeSpec> specs, Geom.Box bounds, int color,
+            float pen, String label) {
+        check(specs != null && !specs.isEmpty(), "r22 specs: non-empty " + label);
+        if (specs == null || specs.isEmpty()) return;
+        float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        for (StrokeSpec s : specs) {
+            checkEq(s.penName, GlyphRenderer.FIXED_PEN_NAME, "r22 specs: pen " + label);
+            checkEq(s.color, color, "r22 specs: color " + label);
+            check(s.penSize > 0f && s.penSize <= 40f, "r22 specs: pen size " + label);
+            check(s.xs.length == s.ys.length && s.xs.length == s.pressures.length
+                    && s.xs.length == s.timestamps.length,
+                    "r22 specs: arrays aligned " + label);
+            check(s.xs.length >= 2 && s.xs.length <= HandStrokeBuilder.MAX_POINTS,
+                    "r22 specs: point count bounded " + label);
+            for (int i = 0; i < s.xs.length; i++) {
+                check(s.xs[i] >= bounds.left - 0.02f && s.xs[i] <= bounds.right + 0.02f
+                        && s.ys[i] >= bounds.top - 0.02f && s.ys[i] <= bounds.bottom + 0.02f,
+                        "r22 specs: point inside bounds " + label);
+                check(s.pressures[i] >= 0f && s.pressures[i] <= 2f,
+                        "r22 specs: pressure range " + label);
+                if (i > 0) check(s.timestamps[i] > s.timestamps[i - 1],
+                        "r22 specs: timestamps increase " + label);
+                minX = Math.min(minX, s.xs[i]);
+                maxX = Math.max(maxX, s.xs[i]);
+                minY = Math.min(minY, s.ys[i]);
+                maxY = Math.max(maxY, s.ys[i]);
+            }
+            check(HandStrokeBuilder.maxGap(s) <= HandStrokeBuilder.MAX_STEP + 0.01f,
+                    "r22 specs: continuous point spacing " + label);
+            check(HandStrokeBuilder.maxPressureJump(s) <= 0.06f,
+                    "r22 specs: smooth pressure " + label);
+            check(HandStrokeBuilder.maxWidthJump(s) <= s.penSize * 0.06f + 0.06f,
+                    "r22 specs: smooth width " + label);
+        }
+        check(maxX - minX > 0f && maxY - minY > 0f, "r22 specs: non-degenerate ink " + label);
+    }
+
+    private static void checkSpecsInside(List<StrokeSpec> specs, Geom.Box target, String label) {
+        check(specs != null && !specs.isEmpty(), "r22 placement: specs present " + label);
+        if (specs == null) return;
+        for (StrokeSpec s : specs) {
+            for (int i = 0; i < s.xs.length; i++) {
+                check(s.xs[i] >= target.left - 0.02f && s.xs[i] <= target.right + 0.02f
+                        && s.ys[i] >= target.top - 0.02f && s.ys[i] <= target.bottom + 0.02f,
+                        "r22 placement: point inside target " + label);
+            }
+        }
+    }
+
+    private static void checkSpecsStrictInside(List<StrokeSpec> specs, Geom.Box bound,
+            String label) {
+        check(specs != null && !specs.isEmpty(), "r22 placement: specs present " + label);
+        if (specs == null) return;
+        for (StrokeSpec s : specs) {
+            for (int i = 0; i < s.xs.length; i++) {
+                check(s.xs[i] > bound.left && s.xs[i] < bound.right
+                        && s.ys[i] > bound.top && s.ys[i] < bound.bottom,
+                        "r22 placement: point strictly inside bound " + label);
+            }
+        }
+    }
+
+    private static List<List<Geom.Point>> pointsOf(List<Stroke> strokes) {
+        ArrayList<List<Geom.Point>> out = new ArrayList<List<Geom.Point>>();
+        for (Stroke s : strokes) out.add(s.pts);
+        return out;
+    }
+
+    private static void testConverterFormulaVectorV118() {
+        // Formula conversion now returns several real stroke objects (not one
+        // bitmap/image pseudo object), and the same Replacement transaction
+        // removes originals; a replacement round-trip restores them.
+        List<Stroke> orig = gongStrokes();
+        Fixture f = new Fixture(orig, 0, 2);
+        f.recText = "l+x"; // non-CJK -> formula path (formula enabled)
+        f.formulaEnabled = true;
+        f.latex = "x+1";
+        // Build a small fraction-like bitmap mask and trace it into strokes
+        // placed in the line box.
+        byte[] m = maskOf(80, 40);
+        fillRect(m, 80, 40, 10, 4, 69, 6);
+        fillRect(m, 80, 40, 4, 19, 75, 21);
+        fillRect(m, 80, 40, 10, 34, 69, 36);
+        Geom.Box ink = new Geom.Box(100f, 100f, 400f, 250f);
+        Geom.Box target = FormulaPlacement.fit(80, 40, ink,
+                FormulaPlacement.maxWidthFor(ink), FormulaPlacement.MAX_HEIGHT);
+        check(target != null, "v118 converter formula: placement valid");
+        List<StrokeSpec> specs = FormulaTracer.trace(m, 80, 40, target,
+                0xFF112233, 5f);
+        check(specs.size() >= 3, "v118 converter formula: traced to multiple strokes");
+        ArrayList<Stroke> vec = new ArrayList<Stroke>();
+        int idx = 0;
+        for (StrokeSpec spec : specs) {
+            ArrayList<Geom.Point> pts = new ArrayList<Geom.Point>();
+            for (int i = 0; i < spec.xs.length; i++) {
+                pts.add(new Geom.Point(spec.xs[i], spec.ys[i]));
+            }
+            vec.add(new Stroke("v" + (idx++), pts, spec.color));
+        }
+        f.formulaOverride = vec;
+        Converter.Outcome out = f.run();
+        check(out.converted, "v118 converter formula: vector formula conversion succeeds");
+        checkEq(out.removed, 3, "v118 converter formula: originals removed");
+        checkEq(out.added, vec.size(), "v118 converter formula: all traced strokes added");
+        checkEq(f.page.objects.size(), vec.size(), "v118 converter formula: page holds strokes only");
+        check(f.page.ops.get(0).startsWith("append:")
+                && f.page.ops.get(f.page.ops.size() - 1).startsWith("remove:"),
+                "v118 converter formula: same append-first transaction as CJK");
+        // All replacement objects are stroke-like point objects with bounded arrays.
+        for (Stroke s : f.page.objects) {
+            check(s.id.startsWith("v") && s.pts.size() >= 2,
+                    "v118 converter formula: replacement is a stroke object");
+        }
+        // Undo round trip restores all original strokes.
+        ArrayList<Stroke> added = new ArrayList<Stroke>(f.page.objects);
+        Replacement.Result<Stroke> undone = Replacement.replace(added, orig, f.page, null);
+        check(undone.ok && f.page.sameElements(orig),
+                "v118 converter formula: undo restores originals");
     }
 }

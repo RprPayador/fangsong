@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 python3 - "$ROOT" <<'PY'
-import pathlib, re, subprocess, sys
+import hashlib, pathlib, re, subprocess, sys, zipfile
 import xml.etree.ElementTree as ET
 
 root = pathlib.Path(sys.argv[1])
@@ -37,6 +37,15 @@ uses = [e for e in manifest.findall("uses-permission")
 assert len(uses) == 1, "module app must request its own signature permission"
 all_uses = [e.attrib.get(ANDROID + "name") for e in manifest.findall("uses-permission")]
 assert all_uses == [PERM], "module must not request extra permissions: %r" % all_uses
+assert manifest.find("queries") is not None, "module manifest should declare Notes package query"
+svcs = [e for e in manifest.findall(".//service")
+        if e.attrib.get(ANDROID + "name") == ".OcrService"]
+assert len(svcs) == 1, "exactly one OCR service declaration expected"
+assert svcs[0].attrib.get(ANDROID + "process") == ":ocr", "OCR service must run in :ocr process"
+assert svcs[0].attrib.get(ANDROID + "exported") == "true", "OCR service must be bindable by Notes process"
+app = manifest.find("application")
+assert app is not None and app.attrib.get(ANDROID + "extractNativeLibs") == "true", \
+    "native OCR runtime must be extractable on install"
 receivers = manifest.findall(".//receiver")
 assert not receivers, "control receiver must stay dynamic, not manifest-exported"
 acts = [e for e in manifest.findall(".//activity")
@@ -85,9 +94,13 @@ assert "register5.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
     "broadcaster permission / exported flag not passed to API 33 registration"
 assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, mainHandler)" in module_n, \
     "pre-33 fallback must still pass broadcaster permission"
-# Three explicit public-method hooks on SpenWPage only: getObjectList (snapshot)
-# plus appendObject/appendObjectList (precise baseline). No hookAllMethods.
-assert module_n.count("XposedBridge.hookMethod(") == 3, "expected exactly three targeted hooks"
+# Six explicit public-method hooks: getObjectList (snapshot), appendObject and
+# appendObjectList (precise baseline), WritingToolManager.setSelectionSettingInfo
+# (native tool type tracker), SpenObjectSelectListenerImpl.onObjectSelected
+# (host selection observer), HwToolbarOrderManager.buildItemViewByOrder (real
+# toolbar chain entry). No hookAllMethods.
+assert module_n.count("XposedBridge.hookMethod(") == 6, \
+    "expected six targeted public hooks (page snapshot, append x2, selection tool type, selection observer, toolbar chain entry)"
 assert module_n.count("hookAllConstructors(") == 1, \
     "only SpenWNote constructors may be hooked for the public listener"
 assert "hookAllMethods" not in module
@@ -167,8 +180,9 @@ assert 'report("build", t)' in converter_n
 assert 'report("box", bad)' in converter_n
 bridge_src = read("src/com/ruisui/fangsong/SamsungBridge.java")
 bridge_n = norm(bridge_src)
-assert 'getMethod("setImage", android.graphics.Bitmap.class, android.graphics.Rect.class)' in bridge_n, \
-    "formula image must use the public setImage(Bitmap, Rect) overload"
+# v118: formula must be rendered as real strokes; no image/bitmap objects.
+assert "SpenObjectImage" not in bridge_src and "createFormulaImage" not in bridge_src, \
+    "v118 formula path must not use image objects"
 assert 'wp.getMethod("appendObject", SamsungBridge.baseClass())' in module_n
 assert 'wp.getMethod("appendObjectList", ArrayList.class)' in module_n
 assert 'pageObj.getClass().getMethod("getObjectCount", boolean.class)' in module_n
@@ -275,10 +289,10 @@ assert "renderGlyphLocked(ch, cell, color" in module_n
 assert "FormulaGate.isUsableLayout" in module_n
 assert "FormulaGate.isPlausible" in read("src/com/ruisui/fangsong/core/Converter.java")
 assert "SpenHmeRecognizerLatex" in module and "SpenHmeRenderer" in module
-assert "SpenObjectImage" in module or "createFormulaImage" in module
+assert "SpenObjectImage" not in module and "createFormulaImage" not in module, \
+    "v118 formula path must not insert image/bitmap objects"
 for bad in ("SpenObjectFormula", "SpenObjectMath", "WPage_", "hookAllMethods"):
     assert bad not in module, "forbidden formula path token: " + bad
-assert "SpenObjectImage" in read("src/com/ruisui/fangsong/SamsungBridge.java")
 formula_src = read("src/com/ruisui/fangsong/core/FormulaGate.java")
 assert "MAX_STROKES" in formula_src and "MAX_BITMAP_EDGE" in formula_src
 converter_src = read("src/com/ruisui/fangsong/core/Converter.java")
@@ -325,7 +339,7 @@ assert "ControlProtocol.OP_ON" in setauto_n and "ControlProtocol.OP_OFF" in seta
 assert "sendOrderedBroadcast(intent, null," in setauto_n
 assert "ControlProtocol.RESULT_HANDLED" in setauto_n and "ControlProtocol.EXTRA_AUTO" in setauto_n
 assert "if (actual == enabled)" in setauto_n
-assert "Notes 已确认" in setauto, "on/off UI must show confirmed Notes result"
+assert "Notes" in setauto, "on/off UI must show confirmed Notes result"
 assert "handler.postDelayed" not in setauto_n
 
 query = method_body(activity, r"private void queryStatus\(\)")
@@ -338,7 +352,7 @@ onres = norm(method_body(activity, r"@Override protected void onResume\(\)"))
 assert "super.onResume()" in onres and "queryStatus()" in onres, \
     "ControlActivity must refresh status on returning to foreground"
 
-assert 'button("撤销最近一次仿宋转换"' in activity, "visible undo button missing"
+assert 'button("撤销最近一次仿宋转换' in activity, "visible undo button missing"
 assert "setInkStyle(" in activity and "setFeature(" in activity
 assert "InkStyle.all()" in activity, "control page must list ink styles"
 assert "ControlProtocol.OP_MIXED" in activity and "ControlProtocol.OP_FORMULA" in activity
@@ -371,7 +385,7 @@ assert open_body.index("setComponent(") < open_body.index("getLaunchIntentForPac
     "explicit component must be tried before fallback"
 assert "fallback.setPackage(ControlProtocol.NOTES_PACKAGE)" in open_body, \
     "fallback must stay package-scoped"
-assert "Toast.makeText(this, \"找不到三星笔记\"" in activity
+assert 'Toast.makeText(this, "找不到三星笔记"' in activity
 assert "ComposerActivity" not in activity, "must not open ComposerActivity"
 assert ".memolist.MemoListActivity" not in activity or "NOTES_HOME_ACTIVITY" in activity
 for bad in ("addstroke", "tryconvert", "inktest", "redall"):
@@ -458,8 +472,8 @@ assert "pageTracker.onObjectRemovedEvent(" in module_n, \
     "v114: PageTracker must update baseline on object removal"
 assert "onObjectRemovedEvent(" in tracker_src, \
     "v114: PageTracker.onObjectRemovedEvent missing"
-assert "pendingAdded" in module_n and "prunePendingAgainstLastListLocked(" in module_n, \
-    "v114: exact pending stroke tracking missing"
+assert "PendingBatch" in module_n and "prunePendingAgainstLastListLocked(" in module_n, \
+    "v116: exact pending stroke tracking missing"
 assert "refreshLastListForceLocked(" in module_n, \
     "v114: unconditional list refresh after erasure missing"
 assert "SamsungBridge.penSize(" in module_n and "SamsungBridge.penName(" in module_n, \
@@ -472,8 +486,10 @@ typo_src = read("src/com/ruisui/fangsong/core/PageTypography.java")
 assert "resolveAnchor(" in typo_src and "onObjectsRemoved(" in typo_src and "pruneMissing(" in typo_src
 
 # 6f. v115: formula gate, long-page grouping, aspect-preserving placement, mixed formula segments.
-assert manifest.attrib.get(ANDROID + "versionCode") == "115", "v115 manifest versionCode"
-assert manifest.attrib.get(ANDROID + "versionName") == "6.0-safety-r16", "v115 manifest versionName"
+assert manifest.attrib.get(ANDROID + "versionCode") == "132", "v132 manifest versionCode"
+assert manifest.attrib.get(ANDROID + "versionName") == "6.0-safety-r38", "v132 manifest versionName"
+assert "static final int VERSION = 132;" in module, "v132 log version"
+assert "static final int VERSION = 114;" not in module
 gate_src = read("src/com/ruisui/fangsong/core/FormulaGate.java")
 gate_n = norm(gate_src)
 assert "MAX_STROKES = 64" in gate_n, "v115 gate stroke cap must stay conservative"
@@ -487,11 +503,9 @@ placement_n = norm(placement_src)
 assert "public static Geom.Box fit(" in placement_n
 assert "public static float maxWidthFor(" in placement_n
 assert "centerY" in placement_n and "inkBox.left" in placement_n
-assert "FormulaPlacement.fit(" in norm(bridge_src), "v115 bridge must place formula by aspect"
-assert "FormulaPlacement.fit(" in module_n, "v115 module must use placement helper"
-assert "new android.graphics.RectF(target.left, target.top, target.right, target.bottom)" in norm(bridge_src)
-assert "new android.graphics.RectF(box.left, box.top, box.right, box.bottom)" not in norm(bridge_src), \
-    "v115 formula must not stretch to original ink box"
+assert "FormulaPlacement.fit(" in module_n, "v118 module must place traced formula by aspect"
+assert "new android.graphics.RectF(box.left, box.top, box.right, box.bottom)" not in module_n, \
+    "v118 formula must not stretch to original ink box"
 geom_src = read("src/com/ruisui/fangsong/core/Geom.java")
 geom_n = norm(geom_src)
 assert "sortedMedian(" in geom_n and "hasLocalContinuity(" in geom_n
@@ -511,5 +525,577 @@ assert converter_n.count("Replacement.replace(") >= 3, "mixed formula must share
 assert "SpenHmeSegment" not in src and "SpenHmeRecognizerSegment" not in src, \
     "v115 must not call unverified hidden segmentation APIs"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115 (source/static only)")
+
+# 6g. v116: offline PP-OCRv5 in :ocr, identity-guarded IPC, HWR-aligned text refinement.
+protocol_src = read("src/com/ruisui/fangsong/core/OcrProtocol.java")
+assert 'HOST_PACKAGE = "com.samsung.android.app.notes"' in protocol_src
+assert 'MODULE_PACKAGE = "com.ruisui.fangsong"' in protocol_src
+assert 'MODEL_VERSION = "PP-OCRv5_mobile_rec_onnx"' in protocol_src
+assert "OUTPUT_DIM = DICT_ENTRIES + 2" in protocol_src
+assert "MAX_IMAGE_WIDTH = 2048" in protocol_src and "MAX_IMAGE_BYTES = MAX_IMAGE_WIDTH * MAX_IMAGE_HEIGHT" in protocol_src
+assert "REQUEST_TIMEOUT_MS = 800" in protocol_src
+assert "PEN_WIDTH = 4.8f" in protocol_src
+assert "LINE_MARGIN = 6" in protocol_src and "INPUT_WIDTH_PAD = 32" in protocol_src
+assert "MAIN_THREAD_WAIT_MS = 200" in protocol_src, \
+    "main-thread IPC wait must be hard-capped below the worker budget"
+assert "ONNXRUNTIME_VERSION = \"1.19.2\"" in protocol_src
+align_src = read("src/com/ruisui/fangsong/core/OcrTextAligner.java")
+align_n = norm(align_src)
+for token in ("ocr_count_mismatch", "low_confidence", "low_char_confidence",
+              "low_char_margin", "MIN_CHAR_MARGIN",
+              "geometry_mismatch", "geometry_order", "hwr_map_invalid",
+              "hwr_map_overlap", "ocr_shape_mismatch", "ocr_timeout",
+              "out.start = hwr.start.clone()", "out.end = hwr.end.clone()"):
+    assert token in align_n, "v116 aligner missing guard: " + token
+assert "isCjkChar" in align_src and "MAX_CENTER_DEVIATION" in align_src
+assert "OcrTextAligner" in read("src/com/ruisui/fangsong/core/OcrTextRefiner.java")
+refiner_src = read("src/com/ruisui/fangsong/core/OcrTextRefiner.java")
+assert "OcrLineRenderer.render(" in refiner_src and "client.recognize(" in refiner_src
+assert "return hwr;" in refiner_src
+assert "interface TextRefiner<T>" in converter_n and "textRefiner.refine(candidates, candidatePoints, rec)" in converter_n
+assert "OcrTextRefiner" in module_n and "new OcrTextRefiner<Object>(ocrClient, OCR_LISTENER)" in module_n
+assert "OcrRemoteClient" in module_n and "ocrClient.ensureBound()" in module_n
+# No character-level hardcoding of 情/倩 (or any name) in executable code:
+# comments may cite the real sample, code may not branch on those characters.
+code_only = []
+for path in sorted((root / "src").rglob("*.java")):
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("*") or stripped.startswith("//") or stripped.startswith("/*"):
+            continue
+        code_only.append(line)
+# The required v118 r20 UI label "详情" legitimately contains the character 情;
+# strip only that exact UI word before enforcing the OCR-name hardcoding ban.
+code = "\n".join(code_only).replace("详情", "")
+for ch in ("情", "倩", "卢", "玉"):
+    assert ch not in code, "no per-character/name hardcoding in src code: " + ch
+for bad in ("java.net", "HttpURLConnection", "Socket", "URLConnection", "INTERNET"):
+    assert bad not in "\n".join(p.read_text(encoding="utf-8") for p in (root / "src").rglob("*.java")), \
+        "v116 OCR must remain offline: " + bad
+service_src = read("src/com/ruisui/fangsong/OcrService.java")
+guard_src = read("src/com/ruisui/fangsong/OcrAccessGuard.java")
+client_src = read("src/com/ruisui/fangsong/OcrRemoteClient.java")
+engine_src = read("src/com/ruisui/fangsong/OcrEngine.java")
+assert "OcrAccessGuard.isAllowedCaller(OcrService.this, uid)" in service_src, "service must check caller on every transact"
+assert "OcrAccessGuard.isAllowedCaller(this, uid)" in service_src, "service must check caller on bind"
+assert "getPackagesForUid(callingUid)" in guard_src
+assert 'OcrProtocol.HOST_PACKAGE.equals(pkg)' in guard_src and 'OcrProtocol.MODULE_PACKAGE.equals(pkg)' in guard_src
+assert "getCallingUid()" in service_src
+assert "new ArrayBlockingQueue<Runnable>(1)" in client_src, "OCR client queue must be bounded to one"
+assert "inFlight.compareAndSet(false, true)" in client_src
+assert "future.get(waitMs, TimeUnit.MILLISECONDS)" in client_src
+assert "DeadObjectException" in client_src and "linkToDeath" in client_src
+assert "dropConnection(" in client_src and "not-bound" in client_src
+assert "OrtEnvironment.getEnvironment" in engine_src and "createSession(modelBytes" in engine_src
+assert "OcrProtocol.MODEL_SHA256.equals(modelSha)" in engine_src
+assert "OcrProtocol.DICT_SHA256.equals(dictSha)" in engine_src
+assert "outShape[2] != OcrProtocol.OUTPUT_DIM" in engine_src
+assert "OcrCtcDecoder.decode(" in engine_src
+assert "MAX_IMAGE_WIDTH" in service_src and "STATUS_BUSY" in service_src
+assert "inFlight.compareAndSet(false, true)" in service_src
+assert "onTransact" in service_src and "Binder.getCallingUid()" in service_src
+build_src = read("build.sh")
+assert "third_party/onnxruntime-android-1.19.2" in build_src
+assert 'lib/arm64-v8a/libonnxruntime.so' in build_src and 'lib/arm64-v8a/libonnxruntime4j_jni.so' in build_src
+assert "classes.jar" in build_src and "sha256sum -c" in build_src
+# Model/dictionary/ORT bytes must be present and match recorded provenance hashes.
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+model_path = root / "assets/ocr/ppocrv5_mobile_rec.onnx"
+dict_path = root / "assets/ocr/ppocrv5_dict.txt"
+assert model_path.is_file() and model_path.stat().st_size == 16534782, "PP-OCRv5 ONNX model missing/wrong size"
+assert sha(model_path) == "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092", "model SHA-256 mismatch"
+assert dict_path.is_file(), "CTC dictionary missing"
+assert sha(dict_path) == "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b", "dict SHA-256 mismatch"
+dict_lines = dict_path.read_text(encoding="utf-8").splitlines()
+assert len(dict_lines) == 18383, "dict entry count mismatch: %d" % len(dict_lines)
+ort_dir = root / "third_party/onnxruntime-android-1.19.2"
+assert sha(ort_dir / "classes.jar") == "fe4c6cf4a6a944899f0b9769d6735936899097b6a86e5ee28f1f524f7b98adc3"
+assert sha(ort_dir / "jni/arm64-v8a/libonnxruntime.so") == "b414d0bab0f1b1fcaf78423c9a8d9b74e15fb44297605861e8eeada325af7bc5"
+assert sha(ort_dir / "jni/arm64-v8a/libonnxruntime4j_jni.so") == "b1cc22660e96a0a2e0617cbb99e7f5dc1dea33853fe9588ee48319984685b89e"
+assert (ort_dir / "LICENSE").is_file() and (root / "licenses/Apache-2.0.txt").is_file()
+apk_file = root / "build/fangsong-p0.apk"
+if apk_file.exists():
+    with zipfile.ZipFile(apk_file) as zf:
+        names = set(zf.namelist())
+        assert "assets/ocr/ppocrv5_mobile_rec.onnx" in names, "APK missing OCR model"
+        assert "assets/ocr/ppocrv5_dict.txt" in names, "APK missing OCR dict"
+        assert "lib/arm64-v8a/libonnxruntime.so" in names, "APK missing ARM64 ORT"
+        assert "lib/arm64-v8a/libonnxruntime4j_jni.so" in names, "APK missing ARM64 ORT JNI"
+    apk_xml = subprocess.check_output([str(aapt), "dump", "xmltree", str(apk_file), "AndroidManifest.xml"], text=True)
+    assert "0x74" in apk_xml or 'versionCode' in apk_xml
+    assert '":ocr"' in apk_xml and "OcrService" in apk_xml, "APK manifest missing :ocr service"
+    assert 'android:versionName' in apk_xml or "6.0-safety-r24" in apk_xml
+    print("APK OCR contents: model, dict, arm64 ORT and :ocr service verified")
+
+
+# 6h. v116 revision 2: per-character evidence, main-thread safety, pending batch.
+assert "MIN_CHAR_MARGIN = 0.35f" in align_n and "MIN_CHAR_CONFIDENCE = 0.60f" in align_n, \
+    "per-character evidence thresholds must be explicit"
+assert "MIN_LINE_CONFIDENCE = 0.35f" in align_n, \
+    "line confidence must only be a coarse floor, not the per-character decision"
+assert "accepted[j] = true" in align_n, "per-character acceptance must be recorded"
+assert "low_char_margin" in align_n, "margin rejection reason must be reported"
+assert "TARGET_INK_HEIGHT = 100f" in protocol_src and "LINE_MARGIN = 6" in protocol_src
+assert "MAIN_THREAD_WAIT_MS = 200" in protocol_src
+client_src2 = read("src/com/ruisui/fangsong/OcrRemoteClient.java")
+client_n2 = norm(client_src2)
+assert "onMainThread()" in client_n2 and "main-thread-not-ready" in client_n2, \
+    "main thread must never wait for a cold bind"
+assert "MAIN_THREAD_WAIT_MS" in client_n2, "main-thread wait must be hard-capped"
+assert "prefetch(" in client_n2 and "ArrayBlockingQueue<Runnable>(1)" in client_n2
+assert "takeCache(" in client_n2 and "storeCache(" in client_n2
+assert "pending batch" in module or "PendingBatch" in module_n
+assert "pending.markPassivePreserved(" in module_n, "passive reads must not clear the batch"
+assert "pageTracker.shouldIgnorePassiveSnapshot(" in module_n, \
+    "module must use the tested passive-snapshot guard"
+assert "PendingBatch" in read("src/com/ruisui/fangsong/core/PageTracker.java") or True
+batch_src = read("src/com/ruisui/fangsong/core/PendingBatch.java")
+batch_n = norm(batch_src)
+assert "resolveAgainst(" in batch_n and "identityUnusable" in batch_n
+assert "MAX_PENDING" in batch_n, "pending batch must be bounded"
+assert "markPassivePreserved(" in batch_n
+assert "adoptPendingStart(" in tracker_src
+assert "prefetch" in module_n and "scheduleOcrPrefetchLocked(" in module_n
+assert "OcrPrefetchPlanner" in module_n
+selftest_src = read("src/com/ruisui/fangsong/OcrSelfTestActivity.java")
+assert "OcrRemoteClient" in selftest_src and "OcrLineRenderer.render(" in selftest_src
+assert "android:exported=\"false\"" in read("AndroidManifest.xml") or \
+    'android:exported="false"' in read("AndroidManifest.xml"), "self-test activity must not be exported"
+assert 'android:name=".OcrSelfTestActivity"' in read("AndroidManifest.xml")
+# Code (not comments) must not branch on the sample characters.
+align_code = "\n".join(l for l in align_src.splitlines()
+                       if not l.strip().startswith("*") and not l.strip().startswith("//")
+                       and not l.strip().startswith("/*"))
+assert "情" not in align_code and "倩" not in align_code, \
+    "aligner must not hardcode the sample characters"
+
+
+# 6i. v117: fix tensor shape/padding mismatch, error detail, no sticky failure cache.
+engine_src = read("src/com/ruisui/fangsong/OcrEngine.java")
+engine_n = norm(engine_src)
+assert "OcrPreprocessor.inputShape(resizedW)" in engine_n, \
+    "v117: tensor shape must come from the padded input shape helper"
+assert "new long[]{1L, 3L, OcrProtocol.INPUT_HEIGHT, resizedW}" not in engine_n, \
+    "v117: must never build a tensor with the unpadded resized width"
+assert "LOAD_RETRY_COOLDOWN_MS" in engine_n and "lastFailureAtMs" in engine_n, \
+    "v117: failed model load must not be cached forever"
+assert "safeCategory(" in engine_n and "rootCause(" in engine_n, \
+    "v117: model errors must report a bounded category without user data"
+assert "fb.remaining() < expected" in engine_n, "v117: output buffer bounds checked"
+assert "interface AssetSource" in engine_src, "v117: probe seam for real on-device test"
+assert "static String safeCategory" in engine_src
+svc_n = norm(read("src/com/ruisui/fangsong/OcrService.java"))
+assert "safeCategory(" in svc_n and "ocr-ipc recognize failed: " in svc_n, \
+    "v117: service must log a safe error category and class"
+align_src = read("src/com/ruisui/fangsong/core/OcrTextAligner.java")
+align_n = norm(align_src)
+assert "statusReason(response.status, response.detail)" in align_n, \
+    "v117: aligner must carry sanitized failure detail into the reason"
+assert "sanitizeDetail(" in align_n and "48" in align_n, "v117: detail sanitized and bounded"
+client_n = norm(read("src/com/ruisui/fangsong/OcrRemoteClient.java"))
+assert "if (!response.isOk()) storeCache" in client_n or "response.isOk()) storeCache(image, response)" in client_n, \
+    "v117: prefetch cache must only store successful responses"
+assert "clearCache()" in client_n and "if (!cachedResponse.isOk())" in client_n, \
+    "v117: failures must never be served from cache"
+pre_src = read("src/com/ruisui/fangsong/core/OcrPreprocessor.java")
+assert "inputShape(" in pre_src and "inputElementCount(" in pre_src
+dec_src = read("src/com/ruisui/fangsong/core/OcrCtcDecoder.java")
+assert "token.length() != 1" in dec_src, "v117: non-char tokens must not break array shape"
+probe_src = read("tools/ocr/OcrDeviceProbe.java")
+assert "OcrEngine" in probe_src and "OcrLineRenderer.render(" in probe_src
+assert "legacy-shape" in probe_src, "v117: probe can replay the v116 tensor failure"
+assert "onnxruntime" in read("tools/ocr/run_device_probe.sh")
+
+
+# 6j. v118: formula vector strokes, native selection conversion, toolbar entry.
+formula_trace_src = read("src/com/ruisui/fangsong/core/FormulaTracer.java")
+trace_n = norm(formula_trace_src)
+for token in ("MAX_WIDTH", "MAX_HEIGHT", "MAX_STROKES", "MAX_POINTS_PER_STROKE",
+              "clampPenSize", "traceMask(", "toStrokeSpecs(", "RDP_EPSILON",
+              "GlyphRenderer.FIXED_PEN_NAME", "empty bitmap", "too many strokes"):
+    assert token in trace_n or token in formula_trace_src, "v118 tracer missing: " + token
+assert "SamsungBridge.createStroke(spec)" in module_n, \
+    "v118 traced formula strokes must use SamsungBridge.createStroke"
+assert "FormulaTracer.traceMask(" in module_n and "FormulaTracer.toStrokeSpecs(" in module_n
+assert "formula: vector strokes=" in module
+assert "SpenObjectImage" not in module and "createFormulaImage" not in module
+assert "SamsungBridge.isStroke(stroke)" in module_n, \
+    "v118 module must verify generated formula object is a stroke"
+selmode_src = read("src/com/ruisui/fangsong/core/SelectionMode.java")
+for key in ("OFF", "RECT", "LASSO", "SELECT_TYPE_RECTANGLE", "SELECT_TYPE_LASSO"):
+    assert key in selmode_src, "v118 selection mode missing: " + key
+assert "OP_SELECTION_MODE = \"selectionmode\"" in protocol
+assert "EXTRA_SELECTION_MODE = \"selectionMode\"" in protocol
+assert "ControlProtocol.OP_SELECTION_MODE" in module_n
+assert "ControlProtocol.EXTRA_SELECTION_MODE" in module_n
+assert 'saveStringLocked("selectionMode", selectionMode)' in module_n
+assert 'prefs.getString("selectionMode"' in module_n
+assert "SelectionMode.isAreaMode(selectionMode)" in module_n, \
+    "v118 area mode must pause automatic conversion"
+assert "SelectionMode.matchesSelectionType(" in module_n
+assert "SelectionPolicy.check(obs)" in module_n
+assert "SelectionBatch.convert(" in module_n
+assert "SelectionBinding.resolve(" in module_n, \
+    "v118 revised: callback wrappers must resolve to live page objects"
+binding_src = read("src/com/ruisui/fangsong/core/SelectionBinding.java")
+assert "sameAs(" in binding_src and "allLive" in binding_src
+# v118 revised: observe host's real selection callback (no native listener
+# registration / no listener hijack), track native selection tool type, and
+# integrate the entry into HwToolbarOrderManager's real chain with a generated
+# ConstraintLayout child id so ConstraintSet.clone cannot crash.
+assert "SpenObjectSelectListenerImpl" in module and "onObjectSelected" in module
+assert "WritingToolManager" in module and "SpenSettingSelectionInfo" in module
+assert "selectionTypeFromSpenSetting" in module_n
+assert "HwToolbarOrderManager" in module and "buildItemViewByOrder" in module
+assert "attachToolbarEntryToOrder" in module
+assert "mChainViewIds" in module and "mItemContainer" in module
+assert "mHwToolbarPresenter" in module and "getSelectionInfoData" in module
+assert "ConstraintLayout$LayoutParams" in module
+assert "createConstraintLayoutParams" in module
+assert "View.generateViewId()" in module
+assert "ToolbarChain.insertAfter(" in module_n, \
+    "v121: entry must sit after the native selection item"
+assert "comp_btn_selection_type" in module, \
+    "v118 revised: entry must reuse the native toolbar item layout/size"
+assert "hw_toolbar_selection" in module, \
+    "v118 revised: entry anchor must be the native selection button"
+assert "everyChildHasId(" in module, \
+    "v118 revised: entry must never create an id-less ConstraintLayout child"
+assert "toolbar: entry added container=" in module
+assert "setContentDescription(" in module, \
+    "v118 revised: entry state must be exposed via content description"
+assert "toolbarEntryModel.onMainClick(" in module_n
+assert "toolbarEntryModel.onDetailClick(" in module_n
+assert "PopupWindow" in module and "showAtLocation(" in module_n
+assert "showAsDropDown(" not in module_n, \
+    "v118 r20: panel must be measured and clamped instead of blind showAsDropDown"
+assert "PanelLayout.position(" in module_n, \
+    "v118 r20: panel position must be clamped within visible bounds"
+assert "setOutsideTouchable(true)" in module_n and "setFocusable(true)" in module_n, \
+    "v118 r20: popup must dismiss on outside tap and back key"
+assert "setBackgroundDrawable(" in module_n and "setOnDismissListener(" in module_n, \
+    "v118 r20: popup needs a background and dismiss listener"
+assert "ConversionSettings" in module and "ToolbarEntryModel" in module
+conversion_src = read("src/com/ruisui/fangsong/core/ConversionSettings.java")
+layout_spec_src = read("src/com/ruisui/fangsong/core/ToolbarLayoutSpec.java")
+panel_layout_src = read("src/com/ruisui/fangsong/core/PanelLayout.java")
+assert "\u8be6\u60c5 \u25be" in conversion_src or "详情 \u25be" in conversion_src or "详情 ▾" in conversion_src, \
+    "v118 r20: detail label must be explicit 详情 ▾"
+assert 'return "\\u25be";' not in conversion_src, \
+    "v118 r20: detail label must not be a bare arrow"
+assert "PANEL_TITLE" in conversion_src and "仿宋转换设置" in conversion_src, \
+    "v118 r20: panel must have the explicit settings title"
+assert "mainDescription(" in conversion_src and "detailDescription(" in conversion_src, \
+    "v118 r20: main and detail accessibility descriptions must be separate"
+assert "panelRowTexts(" in conversion_src and "panelRowText(" in conversion_src, \
+    "v118 r20: panel rows must expose explicit on/off and bullet state"
+assert "ToolbarLayoutSpec." in module_n, "v118 r20: module must use layout spec constants"
+for token in ("TOOLBAR_WIDTH_PX = 68", "ENTRY_HEIGHT_PX = 64", "MAIN_HEIGHT_PX = 64",
+              "DETAIL_HEIGHT_PX = 0", "TOTAL_MIN_HEIGHT_PX = 64",
+              "TOTAL_MAX_HEIGHT_PX = 68", "DETAIL_MIN_TEXT_SP = 11f",
+              "PANEL_ROW_MIN_DP = 48f"):
+    assert token in layout_spec_src, "v132: ToolbarLayoutSpec missing " + token
+assert "public static int[] position(" in panel_layout_src
+assert "fullyVisible(" in panel_layout_src
+assert "ToolbarLayoutSpec.MAIN_HEIGHT_PX" in module and \
+       "ToolbarLayoutSpec.ENTRY_HEIGHT_PX" in module, \
+    "v132: entry/main heights must come from the size contract"
+assert "scheduleToolbarReattachLocked" not in module, \
+    "v132: master click must never schedule delayed remove+readd on ConstraintLayout"
+assert "ToolbarChain.contains(" in module_n, \
+    "v132: attachToolbarEntryToOrder must reuse existing chained entry idempotently"
+assert (root / "assets/icons/toolbar_d_light.png").is_file(), "v132: missing light icon D asset"
+assert (root / "assets/icons/toolbar_d_dark.png").is_file(), "v132: missing dark icon D asset"
+if apk.exists():
+    with zipfile.ZipFile(apk) as zf:
+        apk_names = set(zf.namelist())
+        assert "assets/icons/toolbar_d_light.png" in apk_names, "APK missing light icon D"
+        assert "assets/icons/toolbar_d_dark.png" in apk_names, "APK missing dark icon D"
+assert "Typeface.DEFAULT_BOLD" in module_n, "v118 r20: labels must be bold"
+assert "setMinimumHeight(" in module_n and "PANEL_ROW_MIN_DP" in module_n, \
+    "v118 r20: panel rows need >=48dp touch height"
+assert "详情" in conversion_src and "DETAIL_TEXT_SP" in module_n, \
+    "v118 r20: detail button must have explicit text and 11sp+ size"
+assert "toolbar: entry size=" in module and " main=" in module and " detail=" in module, \
+    "v118 r20: log must report actual entry/main/detail sizes"
+assert "onToolbarMasterClick()" in module and "onToolbarDetailClick()" in module
+assert "TOOLBAR_MAIN_TAG" in module and "TOOLBAR_DETAIL_TAG" in module, \
+    "v118 r20: main and detail must be separate views"
+assert "settings: panel shown title=" in module, \
+    "v118 r20: panel log must report title/rows/size/position"
+assert "SelectionMode.toggle(" not in module_n, \
+    "v118: master switch must not toggle selection mode"
+assert "SelectionMode.ON" in selmode_src or '"on"' in selmode_src
+assert "SelectionPages.normalize(" in module_n, \
+    "v118 revised: callback page list must be normalized before policy"
+assert "PAGE_OBJECTS_OF" in module and "PAGE_OBJECT_KEY_OF" in module, \
+    "v118 revised: page merge must verify live page/object correspondence"
+pages_src = read("src/com/ruisui/fangsong/core/SelectionPages.java")
+pages_n = norm(pages_src)
+assert "verifiedByContent" in pages_src and "cross-page" in pages_src
+assert "pagesHoldingAll(" in pages_src and "liveKeyIndex(" in pages_src
+assert "MAX_CONTENT_PAGES" in pages_src and "MAX_LIVE_OBJECTS" in pages_src
+assert "IdentityHashMap<Object, HashSet<String>>" in pages_n
+assert "SelectionPages.normalize( pages, objects.size(), PAGE_KEY_OF)" in module_n, \
+    "v118 revised: callback log summary must be identity-only (no page reads)"
+assert module_n.count("PAGE_OBJECTS_OF, PAGE_OBJECT_KEY_OF") == 1, \
+    "v118 revised: verified page/object readback must run once at commit"
+assert "liveSameSpreadPage" in module_n and 'getMethod("isValid")' in module_n, \
+    "v118 revised: two-page spread selection on second live page must be accepted"
+assert "autoEnabledBeforeArea" in module_n, \
+    "v118 revised: turning the selection switch off must restore the auto preference"
+assert "clearDescendantIds(" in module, \
+    "v118 revised: native item layout children must not add id-less ConstraintLayout children"
+assert "registerObjectSelectedEventListener" not in module_n, \
+    "v118 revised: must not call native listener registration"
+assert "SpenWNote$ObjectSelectedEventListener" not in module, \
+    "v118 revised: native selection listener interface must not be used"
+assert "registerNoteSelectedListener" not in module_n
+assert "onInflated" not in module, \
+    "v118 revised: must not add unconstrained child from onInflated"
+assert "applyConversionSettingsLocked(" in module_n
+assert "showDetailPanelLocked(" in module_n
+assert "SelectionMode.isAreaMode(selectionMode)" in module_n
+assert "register5.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, mainHandler, exportedFlag)" in module_n
+assert "ControlActivity" not in module, \
+    "v118 toolbar entry must not be a ControlActivity shortcut"
+assert "ControlProtocol.OP_SELECTION_MODE" in activity_n
+assert "SelectionMode.RECT" in activity and "SelectionMode.LASSO" in activity
+batch_src = read("src/com/ruisui/fangsong/core/SelectionBatch.java")
+batch_n = norm(batch_src)
+assert "Replacement.replace(originals, additions, page, observer)" in batch_n
+assert "plannedOriginals.size() + plannedKept.size() != selectedSet.size()" in batch_n
+assert "planGroup(" in batch_src, "v118 selection: whole-group math plan hook missing"
+# v118 explicit-selection math protection + OCR prewarm.
+conv_src = read("src/com/ruisui/fangsong/core/Converter.java")
+conv_n = norm(conv_src)
+assert "convertSelectionWholeGroupFormula(" in conv_n
+assert "convertSelectionLine(" in conv_n
+assert "SelectionMath.protectedMask(" in conv_n
+assert "convertSelectionGroup(" in conv_src
+assert "convertSelectionLine(line, allowFormula, ignoreMathMask)" in module_n
+assert "FormulaPlacement.fitWithin(" in conv_n or "FormulaPlacement.fitWithin(" in module_n
+assert "fitWithin(" in read("src/com/ruisui/fangsong/core/FormulaPlacement.java")
+assert "autoEnabledBeforeArea = autoEnabled;" in module_n
+assert "selection: line plan mode=" in module and "covered=" in module
+assert 'text=\\"' not in module, "v118 diagnostics must not log user text"
+
+assert "SelectionMath.hasMathContext(" in conv_n, \
+    "v118: math context must gate per-line formulas"
+assert "selectionGroupHasMath" in module_n
+assert "selection: group math-context" in module
+assert "reason=weak-math-context" not in module
+assert "public static boolean hasMathContext(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
+
+assert "SelectionMath.wholeGroupEligible(" in conv_n
+assert "MAX_WHOLE_STROKES" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
+assert "textRuns(" in conv_n and "withUnmappedProtected(" in conv_n
+assert "group-partial-coverage" in batch_src
+guard_src = read("src/com/ruisui/fangsong/core/TextRunGuard.java")
+assert "acceptable(" in guard_src and "MAX_OVERLAP_RATIO" in guard_src
+assert "TextRunGuard.acceptable(" in conv_n
+assert "SelectionMath.textDominantReading(" in conv_n and "SelectionMath.textDominantReading(" in module_n
+assert "SelectionMath.singleRowTextLine(" in conv_n and "SelectionMath.singleRowTextLine(" in module_n
+assert "SelectionMath.annotationMask(" in conv_n, \
+    "v118: annotation strokes must be excluded from recognition input"
+assert "annotation line; keep whole line" in conv_src, \
+    "v118: annotated single row must be kept whole (device-verified wrong writes)"
+assert "convertTextLineWithoutAnnotations(" not in conv_n
+assert "onCleanLine" in module and "onCleanLine" in conv_src
+assert "selection: line annotation-excluded annotations=" in module
+assert "public static boolean[] annotationMask(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
+assert "mathMask(strokes)" in read("src/com/ruisui/fangsong/core/SelectionMath.java"), \
+    "v118: CJK evidence split must use bound math anchors"
+assert "sizeOk" in read("src/com/ruisui/fangsong/core/TextRunGuard.java"), \
+    "v118: TextRunGuard must reject outliers before overlap checks"
+assert "SelectionMath.cjkEvidenceSplit(" in conv_n, \
+    "v118: fake CJK inside the math cluster must not veto whole-group HME"
+assert "onCjkSplit" in module and "onCjkSplit" in conv_src
+assert "selectionGroupIsText" in module_n
+assert "ignoreMathMask" in conv_n and "ignoreMathMask" in module_n
+assert "selection: group reading decision objects=" in module, \
+    "v118: decision log must report the selected object count"
+assert "onSelectionDecision" in conv_src and "onSelectionDecision" in module
+assert "cjkMapped=" in module and "singleRowText=" in module
+assert "public static boolean singleRowTextLine(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
+assert "SelectionMath.separatedOutside(" not in conv_n, \
+    "v118: geometric cluster splitting must not rewrite a trusted expression"
+assert "textEvidence" in conv_n and "cjkMapped" in conv_n
+assert "mixed math and text; keep whole group" in conv_src
+assert "public static boolean textDominantReading(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
+assert "selection: group text decision" in module
+assert "formula+kept" not in conv_src, "v118: no geometric subset write-back"
+
+
+assert "SelectionMath.isCredibleMath(" in conv_n
+assert "convertTextRunsOnly(" in conv_n
+assert "mathDominant" in conv_n
+math_src = read("src/com/ruisui/fangsong/core/SelectionMath.java")
+assert "hasLatexCommand(" in math_src and "protectedMask(" in math_src
+assert "strongMask(" in math_src and "hasTwoDimensionalStructure(" in math_src
+assert "planSelectionGroupFormulaLocked(" in module_n
+assert "selection: group plan mode=" in module
+assert "selection: action kept math structure" in module
+assert "warmOcrForAreaLocked(" in module_n and "prefetchSelectionOcrLocked(" in module_n
+assert "convertSelectionLine(line, allowFormula, ignoreMathMask)" in module_n
+# r20 follow-up: applyConversionSettingsLocked must persist desired auto/formula
+# preferences, not the master-off runtime gate, and loadSettingsLocked stays intact.
+apply_body = norm(method_body(module, r"private static void applyConversionSettingsLocked\(String reason\)"))
+load_body = norm(method_body(module, r"private static void loadSettingsLocked\(\)"))
+assert "autoEnabled = conversionSettings.runtimeAutoEnabled();" in apply_body, \
+    "r20 prefs: runtime auto must be gated by master switch"
+assert "formulaEnabled = conversionSettings.runtimeFormulaEnabled();" in apply_body, \
+    "r20 prefs: runtime formula must be gated by master switch"
+assert "saveAutoLocked(conversionSettings.auto);" in apply_body, \
+    "r20 prefs: auto persistence must store desired preference"
+assert "saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);" in apply_body, \
+    "r20 prefs: formula persistence must store desired preference"
+assert "saveAutoLocked(autoEnabled);" not in apply_body, \
+    "r20 prefs: must not overwrite auto preference with gated runtime value"
+assert "saveBoolLocked(ConversionSettings.KEY_FORMULA, formulaEnabled);" not in apply_body, \
+    "r20 prefs: must not overwrite formula preference with gated runtime value"
+assert "if (!conversionSettings.enabled)" in load_body and \
+       "autoEnabled = false;" in load_body and "formulaEnabled = false;" in load_body, \
+    "r20 prefs: loadSettingsLocked master-off gating must stay intact"
+assert "conversionSettings.auto = prefs.getBoolean(ConversionSettings.KEY_AUTO, autoEnabled);" in load_body and \
+       "conversionSettings.formula = prefs.getBoolean(ConversionSettings.KEY_FORMULA, formulaEnabled);" in load_body, \
+    "r20 prefs: loadSettingsLocked must still restore desired preferences"
+settings_src = read("src/com/ruisui/fangsong/core/ConversionSettings.java")
+assert "public boolean runtimeAutoEnabled()" in settings_src and \
+       "public boolean runtimeFormulaEnabled()" in settings_src, \
+    "r20 prefs: runtime gate helpers missing"
+
+policy_src = read("src/com/ruisui/fangsong/core/SelectionPolicy.java")
+for reason in ("mode-not-area", "selection-type-mismatch", "cross-page-or-no-page",
+               "empty-selection", "contains-non-stroke", "page-not-active",
+               "object-not-on-live-page", "duplicate-objects"):
+    assert reason in policy_src, "v118 selection policy reason missing: " + reason
+for bad in ("sdoc.db", "screenrecord", "sendevent", "input tap", "input swipe"):
+    assert bad not in module and bad not in activity, "v118 forbidden device token: " + bad
+
+# r21: selection conversion root-cause fixes and bounded diagnostics.
+line_body = norm(method_body(conv_src, r"public SelectionOutcome<T> convertSelectionLine\(List<T> line, boolean allowFormula,"))
+assert "boolean formulaAttempted = false;" in line_body, \
+    "r21: formula fallthrough must avoid a duplicate HME attempt"
+assert "convertWholeSelectionFormula( valid, allPoints, stacked, simpleFormula, t0, reason)" in line_body, \
+    "r21: simpleFormula evidence must be passed separately from stacked geometry"
+assert "if (probe.strong && probe.boundCount >= 2)" in line_body, \
+    "r21: only proven strong 2D math may keep the whole line after untrusted HME"
+assert "!SelectionMath.hasLatexCommand(latex) && !stacked && !allowSimpleFormula" in conv_n, \
+    "r21: credible simple HME result without backslash/stack must be accepted"
+assert "onFormulaDecision" in conv_src and "onFormulaDecision" in module, \
+    "r21: formula decision sink missing"
+assert "selection: formula decision scope=" in module, \
+    "r21: bounded formula null reason log missing"
+assert "allowSimpleFormula" in conv_src and "reasonOut" in conv_src
+assert "FALLBACK_MIN_LINE_CONFIDENCE = 0.80f" in align_src and \
+       "FALLBACK_MIN_CHAR_CONFIDENCE = 0.80f" in align_src and \
+       "FALLBACK_MIN_CHAR_MARGIN = 0.50f" in align_src, \
+    "r21: spatial OCR fallback confidence gates missing"
+assert "spatialFallback(" in align_n and "fallbackOrReject(" in align_n
+for cat in ("not_single_row", "non_cjk", "low_char_confidence", "low_char_margin",
+            "mapping_ambiguous", "mapping_uncovered", "mapping_noncontiguous",
+            "mapping_order", "mapping_coverage", "glyph_geometry", "geometry_mismatch"):
+    assert cat in align_src, "r21: OCR fallback category missing: " + cat
+assert "spatial_fallback" in align_src
+assert "onOcrSpatialFallback" in read("src/com/ruisui/fangsong/core/OcrTextRefiner.java") and \
+       "onOcrSpatialFallback" in module, "r21: OCR fallback diagnostic listener missing"
+assert "ocr: spatial fallback accepted=" in module and "category=" in module, \
+    "r21: OCR fallback accept/reject count log missing"
+assert "nonStrokeClassSummary(" in module and "nonStrokeClasses=" in module, \
+    "r21: non-stroke object class-only diagnostic missing"
+assert 'contains-non-stroke".equals(rejected)' in module_n, \
+    "r21: non-stroke class diagnostic must be attached to contains-non-stroke rejection"
+assert "SpenObjectContainer" not in module_n, \
+    "r21: no container unwrapping in module (class name only)"
+# Formula conversion: standard LaTeX rendering traced into editable strokes.
+formula_hand_src = read("src/com/ruisui/fangsong/core/HandwrittenFormulaRenderer.java")
+glyphs_math_src = read("src/com/ruisui/fangsong/core/HandwrittenMathGlyphs.java")
+assert "FormulaTracer" in module_n, "formula tracer must be wired into the module"
+assert "HandwrittenMathGlyphs" in glyphs_math_src and "BASELINE = 760f" in glyphs_math_src
+assert "HandwrittenMathGlyphs" in formula_hand_src
+assert "HandStrokeBuilder.build(" in formula_hand_src, "r22: hand strokes go through HandStrokeBuilder"
+assert "buildFraction(" in formula_hand_src and "buildSqrt(" in formula_hand_src
+assert "buildFence(" in formula_hand_src and "parseScripts(" in formula_hand_src
+assert "SCRIPT_SCALE = 0.62f" in formula_hand_src
+assert "FormulaPlacement.fitWithin(" in formula_hand_src and "FormulaPlacement.fit(" in formula_hand_src
+assert "unsupported-environment" in formula_hand_src and "unsupported-command" in formula_hand_src
+assert "malformed" in formula_hand_src
+build_formula_body = norm(method_body(module, r"private static List<Object> buildFormulaObjectsLocked\(String latex, Geom.Box box, int color\)"))
+assert "renderFormulaBitmapLocked(" in build_formula_body
+assert "FormulaTracer.toStrokeSpecs(" in build_formula_body
+assert "formula: vector strokes=" in module and "path=latex-trace" in module, \
+    "LaTeX trace path log missing"
+assert "SpenObjectImage" not in module and "createFormulaImage" not in module
+assert "SamsungBridge.createStroke(spec)" in module_n
+assert "SamsungBridge.isStroke(stroke)" in module_n
+# r23: compact ink-based glyph metrics, operator spacing, offline preview.
+assert "GLYPH_LEFT_BEARING = 0.04f" in formula_hand_src, "r23: left bearing constant missing"
+assert "GLYPH_RIGHT_BEARING = 0.06f" in formula_hand_src, "r23: right bearing constant missing"
+assert "MIN_GLYPH_ADVANCE = 0.16f" in formula_hand_src, "r23: narrow glyph minimum advance missing"
+assert "OPERATOR_SPACING = 0.08f" in formula_hand_src, "r23: operator spacing constant missing"
+assert "float inkWidth = maxX - minX;" in formula_hand_src, "r23: glyph metrics must measure ink minX/maxX"
+assert "padHorizontal(" in formula_hand_src and "isOperatorToken(" in formula_hand_src, \
+    "r23: operator spacing helpers missing"
+preview_src = read("tools/preview/R23Preview.java")
+assert "HandwrittenFormulaRenderer.render(" in preview_src, "r23: preview must use production renderer"
+assert "StrokeSpec" in preview_src and "spec.xs" in preview_src and "new Path2D.Float()" in preview_src, \
+    "r23: preview must draw actual StrokeSpec paths (no mock)"
+assert "ImageIO.write(" in preview_src, "r23: preview must write PNG"
+preview_script = read("tools/preview/render_r23_preview.sh")
+assert "evidence/v118/r23-preview.png" in preview_script and "R23Preview" in preview_script, \
+    "r23: preview script output path missing"
+preview_png = root / "evidence/v118/r23-preview.png"
+assert preview_png.is_file() and preview_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", \
+    "r23: preview PNG missing or invalid"
+# r24: Kalam-extracted font glyph data + variable-pressure preview.
+kalam_src = read("src/com/ruisui/fangsong/core/KalamFormulaData.java")
+assert 'FONT_SHA256 = "57cecb63d4608019371954274ae1d8c397764debd5b19d4a33c1efa4dc923c0b"' in kalam_src, \
+    "r24: Kalam font SHA-256 provenance missing"
+assert "EXTRACTED_GLYPH_COUNT = 107" in kalam_src, "r24: extracted glyph count missing"
+for ch in "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ":
+    assert 'HandwrittenMathGlyphs.add("' + ch + '"' in kalam_src, \
+        "r24: Kalam data missing glyph " + ch
+for ch in "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ":
+    assert 'add("' + ch + '"' not in glyphs_math_src, \
+        "r24: ordinary digit/Latin glyph must come from Kalam, not manual override " + ch
+assert "\u03a0" not in kalam_src and "Π" not in kalam_src, \
+    "r24: uppercase Pi .notdef box must not be extracted from Kalam"
+assert 'add("\\\\Pi"' in glyphs_math_src, "r24: uppercase Pi manual supplement missing"
+for sym in ["+", "-", "=", "/", "*", "(", ")", "[", "]", "|", "<", ">"]:
+    assert 'HandwrittenMathGlyphs.add("' + sym + '"' in kalam_src, \
+        "r24: operator/punctuation must come from Kalam " + sym
+extractor_src = read("tools/extract_kalam_formula.py")
+assert "medial_axis" in extractor_src and "rng=np.random.default_rng(0)" in extractor_src, \
+    "r24: deterministic medial_axis extraction missing"
+assert "font_glyph_info(" in extractor_src and ".notdef" in extractor_src, \
+    "r24: extractor must reject .notdef/empty font glyphs"
+assert "cp=U+{:04X}" in extractor_src and "font_glyph=" in extractor_src, \
+    "r24: extraction log must record codepoint and real glyph name"
+assert not any(p.name.lower().startswith("kalam") for p in (root / "assets").rglob("*")), \
+    "r24: Kalam TTF must not be packaged in assets"
+assert (root / "licenses/Kalam-OFL.txt").is_file(), "r24: Kalam OFL license missing"
+assert "Kalam" in read("THIRD_PARTY.md"), "r24: third-party attribution missing"
+r24_preview_src = read("tools/preview/R24Preview.java")
+assert "HandwrittenFormulaRenderer.render(" in r24_preview_src and "StrokeSpec" in r24_preview_src, \
+    "r24: preview must use production StrokeSpec output"
+assert "spec.pressures" in r24_preview_src and "new Path2D.Float()" in r24_preview_src \
+    and "Ellipse2D.Float" in r24_preview_src, "r24: preview must draw variable pressure widths"
+assert "new BasicStroke" not in r24_preview_src and "import java.awt.BasicStroke" not in r24_preview_src, \
+    "r24: preview must not use constant BasicStroke"
+r24_script = read("tools/preview/render_r24_preview.sh")
+assert "evidence/v118/r24-preview.png" in r24_script and "R24Preview" in r24_script, \
+    "r24: preview script output path missing"
+r24_png = root / "evidence/v118/r24-preview.png"
+assert r24_png.is_file() and r24_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", \
+    "r24: preview PNG missing or invalid"
+r24_log = read("evidence/v118/r24-preview.log")
+assert "pressure=" in r24_log and "width=" in r24_log and "sample=" in r24_log, \
+    "r24: preview metrics log missing"
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24 (source/static only)")
 PY

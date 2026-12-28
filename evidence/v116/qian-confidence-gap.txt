@@ -1,0 +1,18 @@
+ink bbox (160, 73, 401, 226) w=241 h=153
+--- v116-before behaviour: whole JPEG, no padding, 16px margins baked in
+whole jpg, no pad (old v116 host verify)       canvas=(645, 252) -> 123x48 pad0  text='卢玉倩'    conf=0.665  [('卢', 0.48, 0.028), ('玉', 0.954, 0.934), ('倩', 0.562, 0.248)]
+--- report-style: ink crop with margin, then resize
+crop 0% pad0 LANCZOS                           canvas=(241, 153) -> 76x48 pad0  text='卢玉倩'    conf=0.846  [('卢', 1.0, 1.0), ('玉', 0.843, 0.699), ('倩', 0.694, 0.564)]
+crop 0% pad32 LANCZOS                          canvas=(241, 153) -> 76x48 pad32  text='卢玉倩'    conf=0.932  [('卢', 0.999, 0.999), ('玉', 0.931, 0.868), ('倩', 0.865, 0.8)]
+crop 0% pad320 LANCZOS                         canvas=(241, 153) -> 76x48 pad320  text='卢玉倩'    conf=0.947  [('卢', 0.999, 0.999), ('玉', 0.932, 0.889), ('倩', 0.911, 0.886)]
+crop 5% pad0 LANCZOS                           canvas=(265, 169) -> 75x48 pad0  text='卢玉倩'    conf=0.905  [('卢', 0.999, 0.999), ('玉', 0.914, 0.849), ('倩', 0.803, 0.752)]
+crop 5% pad32 LANCZOS                          canvas=(265, 169) -> 75x48 pad32  text='卢玉倩'    conf=0.976  [('卢', 1.0, 1.0), ('玉', 0.975, 0.955), ('倩', 0.952, 0.94)]
+crop 5% pad320 LANCZOS                         canvas=(265, 169) -> 75x48 pad320  text='卢玉倩'    conf=0.965  [('卢', 0.999, 0.999), ('玉', 0.937, 0.896), ('倩', 0.96, 0.95)]
+crop 10% pad0 LANCZOS                          canvas=(289, 183) -> 76x48 pad0  text='卢玉倩'    conf=0.967  [('卢', 1.0, 1.0), ('玉', 0.967, 0.941), ('倩', 0.935, 0.921)]
+crop 10% pad32 LANCZOS                         canvas=(289, 183) -> 76x48 pad32  text='卢玉倩'    conf=0.975  [('卢', 1.0, 1.0), ('玉', 0.972, 0.952), ('倩', 0.952, 0.943)]
+crop 10% pad320 LANCZOS                        canvas=(289, 183) -> 76x48 pad320  text='卢玉倩'    conf=0.959  [('卢', 0.999, 0.999), ('玉', 0.928, 0.889), ('倩', 0.949, 0.94)]
+crop 20% pad0 LANCZOS                          canvas=(337, 210) -> 77x48 pad0  text='卢玉倩'    conf=0.951  [('卢', 1.0, 1.0), ('玉', 0.985, 0.978), ('倩', 0.869, 0.829)]
+crop 20% pad32 LANCZOS                         canvas=(337, 210) -> 77x48 pad32  text='卢玉倩'    conf=0.937  [('卢', 1.0, 1.0), ('玉', 0.979, 0.968), ('倩', 0.831, 0.776)]
+crop 20% pad320 LANCZOS                        canvas=(337, 210) -> 77x48 pad320  text='卢玉倩'    conf=0.946  [('卢', 1.0, 1.0), ('玉', 0.945, 0.924), ('倩', 0.894, 0.867)]
+--- new module geometry: ink->100px, 6px margin, pad 32
+module geometry (new v116)                     canvas=(170, 112) -> 73x48 pad32  text='卢玉倩'    conf=0.921  [('卢', 0.999, 0.999), ('玉', 0.918, 0.871), ('倩', 0.847, 0.805)]

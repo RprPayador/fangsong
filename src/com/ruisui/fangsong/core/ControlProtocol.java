@@ -29,6 +29,8 @@ public final class ControlProtocol {
     public static final String OP_MIXED = "mixed";
     /** Enable/disable optional formula conversion; default off. */
     public static final String OP_FORMULA = "formula";
+    /** Select conversion entry mode: off / rect / lasso. */
+    public static final String OP_SELECTION_MODE = "selectionmode";
 
     public static final String EXTRA_OP = "op";
     public static final String EXTRA_AUTO = "auto";
@@ -37,6 +39,7 @@ public final class ControlProtocol {
     public static final String EXTRA_HAND_STYLE = "handStyle";
     public static final String EXTRA_MIXED = "mixed";
     public static final String EXTRA_FORMULA = "formula";
+    public static final String EXTRA_SELECTION_MODE = "selectionMode";
     public static final String EXTRA_VALUE = "value";
     public static final int RESULT_HANDLED = 1;
 
@@ -46,7 +49,7 @@ public final class ControlProtocol {
 
     private static final String[] ALLOWED_OPS = {
             OP_STATUS, OP_ON, OP_OFF, OP_UNDO, OP_INK_STYLE, OP_HAND_STYLE,
-            OP_MIXED, OP_FORMULA};
+            OP_MIXED, OP_FORMULA, OP_SELECTION_MODE};
 
     public static boolean isAllowedOp(String op) {
         if (op == null) return false;

@@ -1,9 +1,34 @@
 package com.ruisui.fangsong;
 
 import android.content.BroadcastReceiver;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PointF;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.util.Size;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.FrameLayout;
+import android.widget.PopupWindow;
+import android.widget.TextView;
+import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -12,21 +37,38 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import com.ruisui.fangsong.core.ControlProtocol;
+import com.ruisui.fangsong.core.ConversionSettings;
+import com.ruisui.fangsong.core.PanelLayout;
+import com.ruisui.fangsong.core.ToolbarEntryModel;
+import com.ruisui.fangsong.core.ToolbarLayoutSpec;
 import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.Geom;
 import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
+import com.ruisui.fangsong.core.BrushProfile;
+import com.ruisui.fangsong.core.FormulaTracer;
+import com.ruisui.fangsong.core.SelectionBatch;
+import com.ruisui.fangsong.core.SelectionBinding;
+import com.ruisui.fangsong.core.SelectionMath;
+import com.ruisui.fangsong.core.SelectionMode;
+import com.ruisui.fangsong.core.SelectionPages;
+import com.ruisui.fangsong.core.SelectionPolicy;
 import com.ruisui.fangsong.core.FormulaGate;
 import com.ruisui.fangsong.core.FormulaSizing;
 import com.ruisui.fangsong.core.GlyphRenderer;
 import com.ruisui.fangsong.core.HandStrokeBuilder;
 import com.ruisui.fangsong.core.HandStyle;
+import com.ruisui.fangsong.core.HandwrittenFormulaRenderer;
 import com.ruisui.fangsong.core.HandWrittenGlyphs;
 import com.ruisui.fangsong.core.HistoryGuard;
 import com.ruisui.fangsong.core.InkStyle;
+import com.ruisui.fangsong.core.OcrPrefetchPlanner;
+import com.ruisui.fangsong.core.OcrTextRefiner;
 import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.PageTypography;
+import com.ruisui.fangsong.core.PendingBatch;
 import com.ruisui.fangsong.core.Replacement;
 import com.ruisui.fangsong.core.StrokeSpec;
+import com.ruisui.fangsong.core.ToolbarChain;
 import com.ruisui.fangsong.core.UndoReconcile;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -37,6 +79,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
@@ -46,7 +89,7 @@ import java.util.List;
  */
 public class FangSongModule implements IXposedHookLoadPackage {
     static final String TAG = "FangSong: ";
-    static final int VERSION = 114;
+    static final int VERSION = 132;
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
@@ -69,6 +112,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean autoEnabled = false;
     static InkStyle inkStyle = InkStyle.STANDARD;
     static HandStyle handStyle = HandStyle.REGULAR;
+    static String activeSourcePenName;
     static boolean mixedEnabled = false;
     static boolean formulaEnabled = false;
     static boolean settingsLoaded = false;
@@ -88,15 +132,333 @@ public class FangSongModule implements IXposedHookLoadPackage {
             new ClosedNoteLogPolicy(ClosedNoteLogPolicy.DEFAULT_REPORT_EVERY, CLOSED_NOTE_LIMIT);
     static GlyphRepository glyphs;
 
+    static OcrRemoteClient ocrClient;
+    static Converter.TextRefiner<Object> ocrRefiner;
+    static String selectionMode = SelectionMode.OFF;
+    /** Auto preference captured when the selection switch pauses auto conversion. */
+    static boolean autoEnabledBeforeArea = false;
+    /** True once the restore value came from a real user state, not a default. */
+    static boolean autoRestoreCaptured = false;
+    /** True when the current selection was judged one 2D math group. */
+    static boolean selectionGroupIsMath = false;
+    /** True when the selection shows any math context (bound/stacked ink). */
+    static boolean selectionGroupHasMath = false;
+    /** True when the selection was decided to be an ordinary text line. */
+    static boolean selectionGroupIsText = false;
+    /** Selection bounding box: generated formula ink must stay inside it. */
+    static Geom.Box selectionFormulaBound = null;
+    static float lastFormulaPenSize = FormulaTracer.DEFAULT_PEN_SIZE;
+    static final ArrayList<WeakReference<View>> toolbarButtons =
+            new ArrayList<WeakReference<View>>();
+    static final LinkedHashSet<Integer> ownedToolbarViewIds =
+            new LinkedHashSet<Integer>();
+    static final String TOOLBAR_ICON_ASSET_LIGHT = "icons/toolbar_d_light.png";
+    static final String TOOLBAR_ICON_ASSET_DARK = "icons/toolbar_d_dark.png";
+    static volatile Bitmap toolbarIconLightBitmap;
+    static volatile Bitmap toolbarIconDarkBitmap;
+    static volatile boolean toolbarIconAssetsAttempted = false;
+    static final String TOOLBAR_ENTRY_TAG = "fangsong_selection_entry";
+    static final String TOOLBAR_MAIN_TAG = "fangsong_entry_main";
+    static final String TOOLBAR_DETAIL_TAG = "fangsong_entry_detail";
+    static final String TOOLBAR_ICON_TAG = "fangsong_entry_icon";
+    static final String PANEL_TITLE_TAG = "fangsong_panel_title";
+    static final String PREF_RECT_TAG = "fangsong_pref_rect";
+    static final String PREF_LASSO_TAG = "fangsong_pref_lasso";
+
+    /** Compact line icon used in the main toolbar region. */
+    static final class ConversionIcon extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int color = 0xFFFFFFFF;
+
+        void setColor(int value) {
+            color = value;
+            invalidateSelf();
+        }
+
+        @Override public void draw(Canvas canvas) {
+            Rect bounds = getBounds();
+            float width = bounds.width();
+            float height = bounds.height();
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1.8f, width * 0.085f));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            float x = bounds.left;
+            float y = bounds.top;
+            Path nib = new Path();
+            nib.moveTo(x + width * 0.17f, y + height * 0.75f);
+            nib.lineTo(x + width * 0.38f, y + height * 0.54f);
+            nib.lineTo(x + width * 0.54f, y + height * 0.71f);
+            nib.lineTo(x + width * 0.33f, y + height * 0.88f);
+            nib.close();
+            canvas.drawPath(nib, paint);
+            canvas.drawLine(x + width * 0.17f, y + height * 0.75f,
+                    x + width * 0.29f, y + height * 0.75f, paint);
+            canvas.drawLine(x + width * 0.46f, y + height * 0.33f,
+                    x + width * 0.83f, y + height * 0.33f, paint);
+            canvas.drawLine(x + width * 0.46f, y + height * 0.50f,
+                    x + width * 0.75f, y + height * 0.50f, paint);
+        }
+
+        @Override public int getIntrinsicWidth() { return 24; }
+        @Override public int getIntrinsicHeight() { return 24; }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) {
+            paint.setColorFilter(filter);
+        }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
+    static final class ConversionToolbarTextView extends TextView {
+        private final ConversionIcon icon = new ConversionIcon();
+
+        ConversionToolbarTextView(Context context) {
+            super(context);
+            setIncludeFontPadding(false);
+            setGravity(Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL);
+            setPadding(1, 27, 1, 3);
+        }
+
+        void setIconColor(int color) {
+            icon.setColor(color);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int size = Math.max(28, Math.min(32, getWidth() - 8));
+            int left = (getWidth() - size) / 2;
+            icon.setBounds(left, 3, left + size, 3 + size);
+            icon.draw(canvas);
+            super.onDraw(canvas);
+        }
+    }
+
+    private static void ensureToolbarIconBitmapsLoaded(Context ctx) {
+        if (toolbarIconAssetsAttempted || ctx == null) return;
+        toolbarIconAssetsAttempted = true;
+        try {
+            Context mod = ctx.createPackageContext(MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY);
+            toolbarIconLightBitmap = decodeModuleAssetBitmap(mod, TOOLBAR_ICON_ASSET_LIGHT);
+            toolbarIconDarkBitmap = decodeModuleAssetBitmap(mod, TOOLBAR_ICON_ASSET_DARK);
+            log("toolbar: icon D assets loaded light="
+                    + (toolbarIconLightBitmap != null ? toolbarIconLightBitmap.getWidth() + "x"
+                            + toolbarIconLightBitmap.getHeight() : "null")
+                    + " dark="
+                    + (toolbarIconDarkBitmap != null ? toolbarIconDarkBitmap.getWidth() + "x"
+                            + toolbarIconDarkBitmap.getHeight() : "null"));
+        } catch (Throwable t) {
+            log("toolbar: icon D asset load fallback: "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    private static Bitmap decodeModuleAssetBitmap(Context modCtx, String assetPath) {
+        InputStream in = null;
+        try {
+            in = modCtx.getAssets().open(assetPath);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeStream(in, null, opts);
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean isContextNightMode(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            int uiMode = ctx.getResources().getConfiguration().uiMode;
+            return (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Detects dark toolbar theme from Notes' own inflated native ImageView tint. */
+    private static Boolean detectDarkToolbarFromNativeView(View root) {
+        if (root == null) return null;
+        if (root instanceof ImageView) {
+            try {
+                ColorStateList tint = ((ImageView) root).getImageTintList();
+                if (tint != null) {
+                    int color = tint.getDefaultColor();
+                    int luma = (299 * Color.red(color)
+                            + 587 * Color.green(color)
+                            + 114 * Color.blue(color)) / 1000;
+                    return luma >= 140 ? Boolean.TRUE : Boolean.FALSE;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                Boolean found = detectDarkToolbarFromNativeView(g.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    static final class ConversionIconView extends View {
+        private static final int LIGHT_ON_PILL = 0x1C1F8A7B;
+        private static final int DARK_ON_PILL = 0x2841C3B0;
+        private static final int OFF_ALPHA = 158;
+        private static final ColorMatrixColorFilter OFF_DESAT_FILTER;
+        static {
+            ColorMatrix cm = new ColorMatrix();
+            cm.setSaturation(0f);
+            OFF_DESAT_FILTER = new ColorMatrixColorFilter(cm);
+        }
+
+        private final ConversionIcon fallbackIcon = new ConversionIcon();
+        private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Rect destRect = new Rect();
+        private final RectF pillRect = new RectF();
+        private boolean enabledState = true;
+        private Boolean nativeDarkToolbar;
+
+        ConversionIconView(Context context) {
+            super(context);
+            setWillNotDraw(false);
+            setClickable(true);
+            setFocusable(true);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            setTag(TOOLBAR_ICON_TAG);
+            ensureToolbarIconBitmapsLoaded(context);
+        }
+
+        void setNativeDarkToolbar(Boolean dark) {
+            nativeDarkToolbar = dark;
+            invalidate();
+        }
+
+        void setEnabledState(boolean enabled) {
+            enabledState = enabled;
+            fallbackIcon.setColor(resolveFallbackColor());
+            invalidate();
+        }
+
+        void setIconColor(int color) {
+            fallbackIcon.setColor(color);
+            invalidate();
+        }
+
+        private boolean isDarkTheme() {
+            if (nativeDarkToolbar != null) return nativeDarkToolbar.booleanValue();
+            return isContextNightMode(getContext());
+        }
+
+        private int resolveFallbackColor() {
+            boolean dark = isDarkTheme();
+            if (enabledState) return dark ? 0xFF41C3B0 : 0xFF1F8A7B;
+            return dark ? 0x99EEF1F7 : 0x994F555A;
+        }
+
+        @Override protected void onConfigurationChanged(Configuration newConfig) {
+            super.onConfigurationChanged(newConfig);
+            nativeDarkToolbar = null;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            boolean dark = isDarkTheme();
+            float density = getResources().getDisplayMetrics().density;
+            if (enabledState) {
+                float insetX = Math.max(4f, 3f * density);
+                float insetY = Math.max(3f, 2f * density);
+                float radius = Math.max(10f, 7f * density);
+                pillPaint.setColor(dark ? DARK_ON_PILL : LIGHT_ON_PILL);
+                pillPaint.setStyle(Paint.Style.FILL);
+                pillRect.set(insetX, insetY, w - insetX, h - insetY);
+                canvas.drawRoundRect(pillRect, radius, radius, pillPaint);
+            }
+            int targetPx = Math.round(24f * density);
+            int maxPx = Math.max(16, Math.min(w - 8, h - 8));
+            int size = Math.min(targetPx, maxPx);
+            int left = (w - size) / 2;
+            int top = (h - size) / 2;
+            Bitmap bmp = dark ? toolbarIconDarkBitmap : toolbarIconLightBitmap;
+            if (bmp != null && !bmp.isRecycled()) {
+                bitmapPaint.setAlpha(enabledState ? 255 : OFF_ALPHA);
+                bitmapPaint.setColorFilter(enabledState ? null : OFF_DESAT_FILTER);
+                destRect.set(left, top, left + size, top + size);
+                canvas.drawBitmap(bmp, null, destRect, bitmapPaint);
+            } else {
+                fallbackIcon.setColor(resolveFallbackColor());
+                fallbackIcon.setBounds(left, top, left + size, top + size);
+                fallbackIcon.draw(canvas);
+            }
+        }
+    }
+
+    /** Master switch + feature settings behind the real toolbar entry. */
+    static final ConversionSettings conversionSettings = new ConversionSettings();
+    static final ToolbarEntryModel toolbarEntryModel = new ToolbarEntryModel();
+    static WeakReference<android.widget.PopupWindow> detailPopupRef;
+    static long SELECTION_SETTLE_MS = 350L;
+    static volatile int nativeSelectionType = -1;
+    static volatile String nativeSelectionTypeName = "";
+    static WeakReference<Object> hostToolbarPresenterRef;
+    static WeakReference<Object> hostToolbarManagerRef;
+    static final ArrayList<Object> pendingSelectionPages = new ArrayList<Object>();
+    static final ArrayList<Object> pendingSelectionObjects = new ArrayList<Object>();
+    static String pendingSelectionType = "";
+    static String pendingSelectionMode = SelectionMode.OFF;
+    static Runnable pendingSelectionTask;
+
+    static final OcrTextRefiner.Listener OCR_LISTENER = new OcrTextRefiner.Listener() {
+        @Override public void onOcrResult(boolean applied, String reason, int changed, long elapsedMs) {
+            log("ocr: applied=" + applied + " reason=" + reason
+                    + " changed=" + changed + " ms=" + elapsedMs);
+        }
+        @Override public void onOcrSpatialFallback(boolean accepted, String category, int chars) {
+            log("ocr: spatial fallback accepted=" + accepted
+                    + " category=" + category + " chars=" + chars);
+        }
+    };
+
     static Object recognizer;
     static Method recClear;
     static Method recAdd;
     static Method recRecognize;
 
     static final ArrayList<UndoEntry> undoStack = new ArrayList<UndoEntry>();
-    static final ArrayList<Object> pendingAdded = new ArrayList<Object>();
-    static final ArrayList<PageTracker.ObjectKey> pendingKeys = new ArrayList<PageTracker.ObjectKey>();
-    static long pendingGroupId = 0L;
+    static final PendingBatch pending = new PendingBatch();
+    static final PendingBatch.KeyOf PENDING_KEY_OF = new PendingBatch.KeyOf() {
+        @Override public PageTracker.ObjectKey keyOf(Object obj) {
+            return SamsungBridge.objectKey(obj);
+        }
+    };
+    static final SelectionBinding.KeyOf SELECTION_KEY_OF = new SelectionBinding.KeyOf() {
+        @Override public PageTracker.ObjectKey keyOf(Object obj) {
+            return SamsungBridge.objectKey(obj);
+        }
+    };
+    static final SelectionPages.Identity PAGE_KEY_OF = new SelectionPages.Identity() {
+        @Override public PageTracker.ObjectKey keyOf(Object obj) {
+            String id = pageIdOf(obj);
+            return new PageTracker.ObjectKey(id, pageRuntimeHandleOf(obj));
+        }
+    };
+    static final SelectionPages.PageObjects PAGE_OBJECTS_OF = new SelectionPages.PageObjects() {
+        @Override public List<?> objectsOf(Object pageObj) throws Exception {
+            Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);
+            return v instanceof List ? (List<?>) v : null;
+        }
+    };
+    static final SelectionPages.ObjectKeyOf PAGE_OBJECT_KEY_OF =
+            new SelectionPages.ObjectKeyOf() {
+        @Override public PageTracker.ObjectKey keyOf(Object obj) {
+            return SamsungBridge.objectKey(obj);
+        }
+    };
     static final PageTypography<Object> pageTypography = new PageTypography<Object>();
     static final PageTypography.KeyOf<Object> OBJECT_KEY_OF = new PageTypography.KeyOf<Object>() {
         @Override public PageTracker.ObjectKey keyOf(Object obj) {
@@ -206,6 +568,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         log("hooked SpenWPage.getObjectList v" + VERSION);
         hookUserAppend(wp);
         hookNoteObjectListener(cl);
+        hookSelectionType(cl);
+        hookSelectionObserver(cl);
+        hookToolbar(cl);
     }
 
     /**
@@ -406,7 +771,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             log("object added: wrapper=@" + Integer.toHexString(
                             System.identityHashCode(pageObj))
                     + " id=" + id + " added=" + added + " after=" + after
-                    + " baseline=" + decision.baseline + " pending=" + pendingAdded.size()
+                    + " baseline=" + decision.baseline + " pending=" + pending.size()
                     + " reason=" + decision.reason);
             if (decision.scheduleAuto) {
                 log("auto: object added " + decision.baseline + "->" + decision.lastSeen
@@ -468,8 +833,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 return;
             }
 
-            int remainingPending = (pendingGroupId == pageTracker.currentGroupId())
-                    ? pendingAdded.size() : 0;
+            int remainingPending = (pending.groupId() == pageTracker.currentGroupId())
+                    ? pending.size() : 0;
             PageTracker.Decision decision = pageTracker.onObjectRemovedEvent(
                     pageObj, id, runtimeHandle, removed, after, remainingPending);
             if (!decision.accepted) {
@@ -492,81 +857,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void clearPendingAddedLocked() {
-        pendingAdded.clear();
-        pendingKeys.clear();
-        pendingGroupId = 0L;
+        pending.clear();
     }
 
     private static void recordPendingAddedLocked(long groupId, List<?> objects) {
-        if (objects == null || objects.isEmpty()) return;
-        if (pendingGroupId != 0L && pendingGroupId != groupId) {
-            clearPendingAddedLocked();
-        }
-        pendingGroupId = groupId;
-        for (Object o : objects) {
-            if (o == null) continue;
-            PageTracker.ObjectKey key = SamsungBridge.objectKey(o);
-            boolean dup = false;
-            for (int i = 0; i < pendingAdded.size(); i++) {
-                if (pendingAdded.get(i) == o
-                        || (key.valid() && pendingKeys.get(i).sameAs(key))) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) {
-                pendingAdded.add(o);
-                pendingKeys.add(key);
-            }
-        }
+        pending.add(groupId, objects, PENDING_KEY_OF);
     }
 
     private static void removePendingObjectsLocked(List<?> removed) {
-        if (removed == null || removed.isEmpty() || pendingAdded.isEmpty()) return;
-        for (Object rem : removed) {
-            if (rem == null) continue;
-            PageTracker.ObjectKey rKey = SamsungBridge.objectKey(rem);
-            for (int i = pendingAdded.size() - 1; i >= 0; i--) {
-                if (pendingAdded.get(i) == rem
-                        || (rKey.valid() && pendingKeys.get(i).sameAs(rKey))) {
-                    pendingAdded.remove(i);
-                    pendingKeys.remove(i);
-                }
-            }
-        }
+        pending.remove(removed, PENDING_KEY_OF);
     }
 
     private static void prunePendingAgainstLastListLocked() {
-        if (pendingAdded.isEmpty() || lastList == null) return;
-        if (lastList.isEmpty()) {
-            clearPendingAddedLocked();
-            return;
-        }
-        ArrayList<PageTracker.ObjectKey> liveKeys =
-                new ArrayList<PageTracker.ObjectKey>(lastList.size());
-        boolean anyValidLiveKey = false;
-        for (Object live : lastList) {
-            PageTracker.ObjectKey lk = SamsungBridge.objectKey(live);
-            liveKeys.add(lk);
-            if (lk.valid()) anyValidLiveKey = true;
-        }
-        for (int i = pendingAdded.size() - 1; i >= 0; i--) {
-            Object p = pendingAdded.get(i);
-            PageTracker.ObjectKey pk = pendingKeys.get(i);
-            Object matchedLive = null;
-            for (int j = 0; j < lastList.size(); j++) {
-                Object live = lastList.get(j);
-                if (live == p || (pk.valid() && pk.sameAs(liveKeys.get(j)))) {
-                    matchedLive = live;
-                    break;
-                }
-            }
-            if (matchedLive != null) {
-                pendingAdded.set(i, matchedLive);
-            } else if (anyValidLiveKey || !pk.valid()) {
-                pendingAdded.remove(i);
-                pendingKeys.remove(i);
-            }
+        PendingBatch.Resolved resolved = pending.resolveAgainst(lastList, PENDING_KEY_OF);
+        if (resolved.identityUnusable) {
+            log("auto: pending identity unusable; dropped " + resolved.dropped);
+        } else if (resolved.dropped > 0) {
+            log("auto: pending resolved dropped=" + resolved.dropped
+                    + " kept=" + resolved.strokes.size());
         }
     }
 
@@ -681,6 +989,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean pageIsValid(Object p) {
+        if (p == null) return false;
+        try {
+            Object v = p.getClass().getMethod("isValid").invoke(p);
+            return !(v instanceof Boolean) || (Boolean) v;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static String pageIdOf(Object p) {
         if (p == null || pageGetIdMethod == null) return null;
         try {
@@ -773,8 +1091,22 @@ public class FangSongModule implements IXposedHookLoadPackage {
             for (Object o : list) objectKeys.add(SamsungBridge.objectKey(o));
             PageTracker.Observation observation = new PageTracker.Observation(
                     p.thisObject, id, runtimeHandle, objectKeys);
-            PageTracker.Decision decision = pageTracker.onObservation(observation, autoEnabled);
             String wrapperTag = "@" + Integer.toHexString(System.identityHashCode(p.thisObject));
+            // A confirmed pending batch means the user is still writing on the
+            // active page. Notes also polls other pages' object lists; such a
+            // passive read must not steal the active page, reset its baseline or
+            // clear the batch. Real page switches always arrive with a user-add
+            // or append event, which is handled separately.
+            if (pageTracker.shouldIgnorePassiveSnapshot(
+                    pending, p.thisObject, id, runtimeHandle)) {
+                pending.markPassivePreserved("passive-page-read id=" + id
+                        + " count=" + list.size());
+                log("snapshot ignored (pending batch preserved); wrapper=" + wrapperTag
+                        + " id=" + id + " runtime=" + runtimeHandle + " count=" + list.size()
+                        + " pending=" + pending.size());
+                return;
+            }
+            PageTracker.Decision decision = pageTracker.onObservation(observation, autoEnabled);
             if (!decision.accepted) {
                 if (!decision.reason.contains("already-known")) {
                     log("snapshot ignored; wrapper=" + wrapperTag + " id=" + id
@@ -858,6 +1190,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             if (appCtx != null) {
                 envFailureLogged = false;
+                if (ocrClient == null) {
+                    ocrClient = new OcrRemoteClient(appCtx);
+                    ocrRefiner = new OcrTextRefiner<Object>(ocrClient, OCR_LISTENER);
+                }
             } else if (!envFailureLogged && (activityError != null || helperError != null)) {
                 envFailureLogged = true;
                 log("application context unavailable after ActivityThread and AndroidAppHelper; "
@@ -904,10 +1240,45 @@ public class FangSongModule implements IXposedHookLoadPackage {
             handStyle = HandStyle.byKey(prefs.getString("handStyle", HandStyle.KEY_REGULAR));
             mixedEnabled = prefs.getBoolean("mixed", false);
             formulaEnabled = prefs.getBoolean("formula", false);
+            selectionMode = SelectionMode.byKey(
+                    prefs.getString("selectionMode", SelectionMode.OFF));
+            // A cold start in area mode must remember the user's own auto
+            // preference, otherwise turning the switch off would overwrite it.
+            autoEnabledBeforeArea = autoEnabled;
+            autoRestoreCaptured = true;
+            // Master switch and detail-panel settings share the same persisted
+            // preferences; a cold start restores exactly what the user chose.
+            conversionSettings.enabled = prefs.getBoolean(ConversionSettings.KEY_ENABLED, true);
+            conversionSettings.auto = prefs.getBoolean(ConversionSettings.KEY_AUTO, autoEnabled);
+            conversionSettings.formula = prefs.getBoolean(ConversionSettings.KEY_FORMULA,
+                    formulaEnabled);
+            conversionSettings.selection = prefs.getBoolean(
+                    ConversionSettings.KEY_SELECTION,
+                    SelectionMode.isAreaMode(selectionMode));
+            conversionSettings.preferred = ConversionSettings.byTool(prefs.getString(
+                    ConversionSettings.KEY_PREFERRED, ConversionSettings.TOOL_RECT));
+            if (!conversionSettings.enabled) {
+                selectionMode = SelectionMode.OFF;
+                autoEnabled = false;
+                formulaEnabled = false;
+            } else {
+                conversionSettings.auto = autoEnabled;
+                conversionSettings.formula = formulaEnabled;
+            }
+            log("settings: loaded enabled=" + conversionSettings.enabled
+                    + " auto=" + autoEnabled + " formula=" + formulaEnabled
+                    + " selection=" + conversionSettings.selection
+                    + " preferred=" + conversionSettings.preferred
+                    + " mode=" + selectionMode);
+            // A cold start in area mode must remember the user's own auto
+            // preference, otherwise turning the switch off overwrites it with
+            // the process default false.
+            autoEnabledBeforeArea = autoEnabled;
             settingsLoaded = true;
             log("settings loaded: auto=" + autoEnabled + " inkStyle=" + inkStyle.key
                     + " handStyle=" + handStyle.key
-                    + " mixed=" + mixedEnabled + " formula=" + formulaEnabled);
+                    + " mixed=" + mixedEnabled + " formula=" + formulaEnabled
+                    + " selectionMode=" + selectionMode);
         } catch (Throwable t) {
             logT("settings load", t);
         }
@@ -953,6 +1324,27 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void scheduleAutoLocked(long delayMs) {
+        if (!conversionSettings.conversionAllowed()) {
+            // Master switch off: no automatic conversion runs.
+            cancelPendingLocked();
+            clearPendingAddedLocked();
+            return;
+        }
+        if (SelectionMode.isAreaMode(selectionMode)) {
+            // Area selection mode pauses automatic per-stroke / debounce
+            // conversion so selected strokes are converted only by the explicit
+            // selection action in one transaction.
+            cancelPendingLocked();
+            clearPendingAddedLocked();
+            if (page != null) {
+                refreshLastListForceLocked();
+                int n = livePageCountLocked();
+                autoBaseline = n;
+                lastSeenSize = n;
+                pageTracker.updateBaseline(n, n);
+            }
+            return;
+        }
         if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
         cancelPendingLocked();
         pendingTask = new Runnable() {
@@ -966,6 +1358,38 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
         };
         mainHandler.postDelayed(pendingTask, delayMs);
+        // Demand-driven OCR: bind and prefetch while the 2500ms debounce is
+        // pending. Prefetch only enqueues a background IPC call, so the
+        // Notes main thread (which also delivers onServiceConnected) never
+        // waits for the model.
+        if (ocrClient != null) {
+            ocrClient.ensureBound();
+            scheduleOcrPrefetchLocked();
+        }
+    }
+
+    /**
+     * Renders the pending line images and hands them to the :ocr client for a
+     * background prefetch. Runs on the main thread but does no IPC wait; any
+     * failure is silent because the conversion still has the HWR fallback.
+     */
+    private static void scheduleOcrPrefetchLocked() {
+        if (ocrClient == null || lastList == null) return;
+        try {
+            ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
+            for (int i = Math.max(0, autoBaseline); i < lastList.size(); i++) {
+                Object o = lastList.get(i);
+                if (!SamsungBridge.isStroke(o)) continue;
+                List<Geom.Point> pts = SamsungBridge.points(o);
+                if (pts != null && pts.size() >= 2) points.add(pts);
+            }
+            if (points.isEmpty()) return;
+            List<com.ruisui.fangsong.core.LineImage> images = OcrPrefetchPlanner.plan(points);
+            for (com.ruisui.fangsong.core.LineImage image : images) ocrClient.prefetch(image);
+            if (!images.isEmpty()) log("ocr: prefetch queued lines=" + images.size());
+        } catch (Throwable t) {
+            logT("ocr prefetch", t);
+        }
     }
 
     private static void processNewGroup() {
@@ -986,6 +1410,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static void processNewGroupLocked() throws Exception {
         if (!autoEnabled || !bridgeReady || page == null || modifying) return;
+        if (SelectionMode.isAreaMode(selectionMode)) return;
         long currentGroup = pageTracker.currentGroupId();
         if (historyGuard.isSuppressedFor(currentGroup)) {
             refreshLastListForceLocked();
@@ -1001,10 +1426,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
         refreshLastListForceLocked();
         ArrayList<Object> newObjects = new ArrayList<Object>();
         boolean usedPending = false;
-        if (!pendingAdded.isEmpty() && pendingGroupId == currentGroup) {
+        if (!pending.isEmpty() && pending.groupId() == currentGroup) {
             usedPending = true;
             prunePendingAgainstLastListLocked();
-            if (pendingAdded.isEmpty()) {
+            if (pending.isEmpty()) {
                 int cur = livePageCountLocked();
                 autoBaseline = cur;
                 lastSeenSize = cur;
@@ -1012,7 +1437,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 log("auto: pending strokes already removed; baseline=" + cur);
                 return;
             }
-            for (Object o : pendingAdded) {
+            PendingBatch.Resolved resolved = pending.resolveAgainst(lastList, PENDING_KEY_OF);
+            for (Object o : resolved.strokes) {
                 if (!SamsungBridge.isStroke(o)) {
                     int cur = livePageCountLocked();
                     log("auto: new range contains non-stroke; keep page");
@@ -1135,8 +1561,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
         for (List<Geom.Point> logical : strokes) {
             if (logical == null || logical.size() < 2) continue;
             List<Geom.Point> placed = placeSkeletonStroke(logical, cell);
+            BrushProfile brush = BrushProfile.forPenName(activeSourcePenName);
+            placed = brush.transform(placed, cell);
             StrokeSpec spec = HandStrokeBuilder.build(placed, cell, color, inkStyle, handStyle,
-                    penSize);
+                    penSize, brush);
             if (spec == null) return new ArrayList<StrokeSpec>();
             out.add(spec);
         }
@@ -1163,7 +1591,32 @@ public class FangSongModule implements IXposedHookLoadPackage {
         log("glyphs loaded " + glyphs.size() + " in " + (System.currentTimeMillis() - t0) + "ms");
     }
 
+    private static String dominantPenName(List<Object> strokes) {
+        if (strokes == null || strokes.isEmpty()) return null;
+        String dominant = null;
+        int dominantCount = 0;
+        for (Object stroke : strokes) {
+            String candidate;
+            try { candidate = SamsungBridge.penName(stroke); } catch (Throwable ignored) { candidate = null; }
+            if (candidate == null || candidate.length() == 0) continue;
+            int count = 0;
+            for (Object other : strokes) {
+                String otherName;
+                try { otherName = SamsungBridge.penName(other); }
+                catch (Throwable ignored) { otherName = null; }
+                if (candidate.equals(otherName)) count++;
+            }
+            if (count >= dominantCount) {
+                dominant = candidate;
+                dominantCount = count;
+            }
+        }
+        return dominant;
+    }
+
     private static Converter.Outcome convertLineLocked(final List<Object> line) {
+        String previousPen = activeSourcePenName;
+        activeSourcePenName = dominantPenName(line);
         final ArrayList<SamsungBridge.StrokeData> snapshot = new ArrayList<SamsungBridge.StrokeData>();
         final float[] lastLayout = new float[]{-1f, -1f, -1f};
         final String[] lastPenName = new String[]{null};
@@ -1237,11 +1690,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 logFormulaFailure(stage, cause);
             }
         };
+        if (ocrClient != null) ocrClient.ensureBound();
         Converter<Object> converter = new Converter<Object>(
                 recognizerAdapter, factory, PAGE_OPS, adapter, observer,
                 formulaFactory, diagnostics, mixedEnabled, formulaEnabled,
-                pageTypography, OBJECT_KEY_OF);
-        Converter.Outcome outcome = converter.convertLine(line);
+                pageTypography, OBJECT_KEY_OF, ocrRefiner);
+        Converter.Outcome outcome;
+        try {
+            outcome = converter.convertLine(line);
+        } finally {
+            activeSourcePenName = previousPen;
+        }
         if (outcome.converted && lastLayout[0] > 0f) {
             String pn = lastPenName[0];
             if (pn != null) {
@@ -1255,6 +1714,1638 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         return outcome;
     }
+
+
+    // ------------------------------------------------------------------
+    // v118: real Samsung Notes toolbar entry, native selection conversion
+    // ------------------------------------------------------------------
+
+    /** Tracks the native selection tool type pushed to the writing view. */
+    private static void hookSelectionType(ClassLoader cl) {
+        try {
+            Class<?> wtm = Class.forName(
+                    "com.samsung.android.support.senl.nt.composer.main.base.model.composer.WritingToolManager",
+                    false, cl);
+            Class<?> infoCls = Class.forName(
+                    "com.samsung.android.sdk.pen.SpenSettingSelectionInfo", false, cl);
+            Method setter = wtm.getMethod("setSelectionSettingInfo", infoCls);
+            XposedBridge.hookMethod(setter, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || p.args == null || p.args.length == 0
+                            || p.args[0] == null) return;
+                    try {
+                        updateNativeSelectionType(XposedHelpers.getIntField(p.args[0], "type"));
+                    } catch (Throwable t) {
+                        logT("selection tool type", t);
+                    }
+                }
+            });
+            log("hooked WritingToolManager.setSelectionSettingInfo selection tracker v"
+                    + VERSION);
+        } catch (Throwable t) {
+            log("selection tool tracker unavailable (fail-closed): "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    /** Observes the host's real selection callback without replacing a host listener. */
+    private static void hookSelectionObserver(ClassLoader cl) {
+        try {
+            Class<?> impl = Class.forName(
+                    "com.samsung.android.support.senl.nt.composer.main.base.presenter.composer.listener.SpenObjectSelectListenerImpl",
+                    false, cl);
+            Method callback = impl.getMethod("onObjectSelected",
+                    ArrayList.class, ArrayList.class, boolean.class);
+            XposedBridge.hookMethod(callback, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args != null && p.args.length == 3) {
+                            onHostObjectSelected(p.args);
+                        }
+                    } catch (Throwable t) {
+                        logT("host selection observer", t);
+                    }
+                }
+            });
+            log("hooked SpenObjectSelectListenerImpl.onObjectSelected observer v" + VERSION);
+        } catch (Throwable t) {
+            log("selection observer unavailable (fail-closed; no listener hijack): "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    private static void updateNativeSelectionType(int type) {
+        String mapped = SelectionMode.selectionTypeFromSpenSetting(type);
+        boolean changed;
+        synchronized (lock) {
+            changed = type != nativeSelectionType
+                    || !mapped.equals(nativeSelectionTypeName);
+            nativeSelectionType = type;
+            nativeSelectionTypeName = mapped;
+            if (changed && pendingSelectionTask != null) {
+                cancelPendingSelectionLocked();
+                log("selection: pending canceled (native tool type changed)");
+            }
+        }
+        if (changed) {
+            log("selection: native-tool type=" + type + " selectionType=" + mapped);
+        }
+    }
+
+    private static Object invokePublicNoArg(Object target, String method) throws Exception {
+        if (target == null) return null;
+        Method m = target.getClass().getMethod(method);
+        m.setAccessible(true);
+        return m.invoke(target);
+    }
+
+    private static void refreshNativeSelectionTypeLocked() {
+        Object presenter = hostToolbarPresenterRef == null
+                ? null : hostToolbarPresenterRef.get();
+        if (presenter == null) return;
+        try {
+            Object setting = invokePublicNoArg(presenter, "getSettingInstance");
+            if (setting == null) return;
+            Object manager = invokePublicNoArg(setting, "getSettingInfoManager");
+            if (manager == null) return;
+            Object data = invokePublicNoArg(manager, "getSelectionInfoData");
+            if (data == null) return;
+            Object info = invokePublicNoArg(data, "getSettingSelectionInfo");
+            if (info == null) return;
+            int type = XposedHelpers.getIntField(info, "type");
+            if (type != nativeSelectionType) updateNativeSelectionType(type);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Hooks the ordering owner so the entry joins the real toolbar chain. */
+    private static void hookToolbar(ClassLoader cl) {
+        try {
+            Class<?> managerClass = Class.forName(
+                    "com.samsung.android.support.senl.nt.composer.main.base.view.menu.toolbar.hw.item.HwToolbarOrderManager",
+                    false, cl);
+            Method build = null;
+            for (Method m : managerClass.getDeclaredMethods()) {
+                if ("buildItemViewByOrder".equals(m.getName())
+                        && m.getParameterTypes().length == 2) {
+                    build = m;
+                    break;
+                }
+            }
+            if (build == null) {
+                log("toolbar: HwToolbarOrderManager.buildItemViewByOrder not found "
+                        + "(fail-closed; no overlay/fallback)");
+                return;
+            }
+            XposedBridge.hookMethod(build, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || p.thisObject == null) return;
+                    try {
+                        attachToolbarEntryToOrder(p.thisObject);
+                    } catch (Throwable t) {
+                        logT("toolbar entry", t);
+                    }
+                }
+            });
+            log("hooked HwToolbarOrderManager.buildItemViewByOrder toolbar entry v"
+                    + VERSION);
+        } catch (Throwable t) {
+            log("toolbar hook unavailable (fail-closed; no overlay/fallback): "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    private static boolean isVerticalLinearLayout(ViewGroup container) {
+        return container instanceof LinearLayout
+                && ((LinearLayout) container).getOrientation() == LinearLayout.VERTICAL;
+    }
+
+    private static boolean isConstraintLayout(ViewGroup container) {
+        Class<?> c = container == null ? null : container.getClass();
+        while (c != null) {
+            if ("androidx.constraintlayout.widget.ConstraintLayout".equals(c.getName())) {
+                return true;
+            }
+            c = c.getSuperclass();
+        }
+        return false;
+    }
+
+    private static ViewGroup.LayoutParams createConstraintLayoutParams(ViewGroup container) {
+        try {
+            Class<?> lpClass = Class.forName(
+                    "androidx.constraintlayout.widget.ConstraintLayout$LayoutParams",
+                    false, container.getClass().getClassLoader());
+            Constructor<?> ctor = lpClass.getConstructor(int.class, int.class);
+            Object lp = ctor.newInstance(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (lp instanceof ViewGroup.LayoutParams) return (ViewGroup.LayoutParams) lp;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void logToolbarUnavailableOnce(String reason) {
+        if (toolbarUnavailableLogged) return;
+        toolbarUnavailableLogged = true;
+        log("toolbar: " + reason + " (selection entry not added; fail-closed)");
+    }
+
+    /** Notes' own toolbar button layout; keeps the native item size/appearance. */
+    private static int nativeToolbarItemLayout() {
+        try {
+            Class<?> rid = Class.forName(
+                    "com.samsung.android.support.senl.nt.composer.R$layout", false, hostCl);
+            return rid.getField("comp_btn_selection_type").getInt(null);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static int nativeToolbarSelectionId() {
+        try {
+            Class<?> rid = Class.forName(
+                    "com.samsung.android.support.senl.nt.composer.R$id", false, hostCl);
+            return rid.getField("hw_toolbar_selection").getInt(null);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static void clearDescendantIds(View view) {
+        if (!(view instanceof ViewGroup)) return;
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child == null) continue;
+            child.setId(View.NO_ID);
+            try {
+                child.setImportantForAccessibility(
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            } catch (Throwable ignored) {}
+            clearDescendantIds(child);
+        }
+    }
+
+    private static boolean everyChildHasId(ViewGroup container) {
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child != null && child.getId() == View.NO_ID) return false;
+        }
+        return true;
+    }
+
+    /** Visual distinction for the main on/off switch and the detail button. */
+    private static void applyToolbarEntryStyle(TextView main, TextView detail) {
+        boolean on = conversionSettings.enabled;
+        if (main != null) {
+            main.setText("");
+            main.setBackgroundColor(0x00000000);
+            main.setTextColor(0x00000000);
+            main.setSelected(on);
+            main.setContentDescription(conversionSettings.mainDescription());
+            if (main instanceof ConversionToolbarTextView) {
+                ((ConversionToolbarTextView) main).setIconColor(on ? 0xFF4F555A : 0xFF777C81);
+            }
+            if (main.getParent() instanceof ViewGroup) {
+                View icon = ((ViewGroup) main.getParent()).findViewWithTag(TOOLBAR_ICON_TAG);
+                if (icon instanceof ConversionIconView) {
+                    ((ConversionIconView) icon).setEnabledState(on);
+                }
+            }
+        }
+        if (detail != null) {
+            detail.setText(conversionSettings.detailLabel());
+            detail.setBackgroundColor(0xFFE0E0E0);
+            detail.setTextColor(0xFF212121);
+            detail.setContentDescription(conversionSettings.detailDescription());
+        }
+    }
+
+    private static void attachToolbarEntryToOrder(Object manager) {
+        hostToolbarManagerRef = new WeakReference<Object>(manager);
+        ViewGroup container = null;
+        try {
+            Object v = XposedHelpers.getObjectField(manager, "mItemContainer");
+            if (v instanceof ViewGroup) container = (ViewGroup) v;
+        } catch (Throwable ignored) {}
+        if (container == null) {
+            logToolbarUnavailableOnce("mItemContainer missing");
+            return;
+        }
+        boolean verticalList = isVerticalLinearLayout(container);
+        if (!isConstraintLayout(container) && !verticalList) {
+            logToolbarUnavailableOnce("mItemContainer is neither ConstraintLayout nor vertical list");
+            return;
+        }
+        int[] chain = null;
+        try {
+            Object c = XposedHelpers.getObjectField(manager, "mChainViewIds");
+            if (c instanceof int[]) chain = (int[]) c;
+        } catch (Throwable ignored) {}
+        if (!verticalList && (chain == null || chain.length == 0)) {
+            logToolbarUnavailableOnce("mChainViewIds empty");
+            return;
+        }
+        // If our entry is already attached in this container and present in the
+        // live ConstraintLayout chain, reuse it in-place instead of removing
+        // and re-adding it (removing a chained child severs neighbor constraints).
+        View existingEntry = null;
+        int existingCount = 0;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                existingEntry = child;
+                existingCount++;
+            }
+        }
+        if (existingCount == 1 && existingEntry != null
+                && (verticalList || ToolbarChain.contains(chain, existingEntry.getId()))) {
+            synchronized (lock) {
+                boolean tracked = false;
+                for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+                    View old = toolbarButtons.get(i).get();
+                    if (old == null || old.getParent() == null) {
+                        toolbarButtons.remove(i);
+                    } else if (old == existingEntry) {
+                        tracked = true;
+                    }
+                }
+                if (!tracked) toolbarButtons.add(new WeakReference<View>(existingEntry));
+                ownedToolbarViewIds.add(existingEntry.getId());
+                updateToolbarButtonTextsLocked();
+            }
+            return;
+        }
+        if (!verticalList) chain = removeOldToolbarIds(chain);
+        // Notes' own layout rebuilds the container; drop only stale children.
+        boolean replacedStale = false;
+        for (int i = container.getChildCount() - 1; i >= 0; i--) {
+            View child = container.getChildAt(i);
+            if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                container.removeViewAt(i);
+                replacedStale = true;
+            }
+        }
+        if (!everyChildHasId(container)) {
+            logToolbarUnavailableOnce("container child without id; skip entry");
+            return;
+        }
+        int layoutId = nativeToolbarItemLayout();
+        if (layoutId == 0) {
+            logToolbarUnavailableOnce("native toolbar item layout not found");
+            return;
+        }
+        View entry;
+        try {
+            entry = android.view.LayoutInflater.from(container.getContext())
+                    .inflate(layoutId, container, false);
+        } catch (Throwable t) {
+            logToolbarUnavailableOnce("native toolbar item inflate failed: "
+                    + t.getClass().getSimpleName());
+            return;
+        }
+        if (entry == null) {
+            logToolbarUnavailableOnce("native toolbar item inflate returned null");
+            return;
+        }
+        int id = View.generateViewId();
+        // Place the entry immediately after Notes' native selection tool so it
+        // stays in the visible toolbar viewport.
+        int[] extended = null;
+        ViewGroup.LayoutParams lp = entry.getLayoutParams();
+        if (verticalList) {
+            lp = new LinearLayout.LayoutParams(
+                    ToolbarLayoutSpec.TOOLBAR_WIDTH_PX, ToolbarLayoutSpec.ENTRY_HEIGHT_PX);
+        } else {
+            extended = ToolbarChain.insertAfter(chain, nativeToolbarSelectionId(), id);
+            if (lp == null || !"androidx.constraintlayout.widget.ConstraintLayout$LayoutParams"
+                    .equals(lp.getClass().getName())) {
+                lp = createConstraintLayoutParams(container);
+            }
+            if (extended == null || lp == null) {
+                logToolbarUnavailableOnce("unable to prepare toolbar chain/layout params");
+                return;
+            }
+            lp.width = ToolbarLayoutSpec.TOOLBAR_WIDTH_PX;
+            lp.height = ToolbarLayoutSpec.ENTRY_HEIGHT_PX;
+        }
+        // Inspect Notes' native toolbar item tint before clearing its children
+        // so our icon matches Samsung Notes' exact light/dark toolbar theme.
+        Boolean nativeDarkToolbar = detectDarkToolbarFromNativeView(entry);
+        clearDescendantIds(entry);
+        entry.setId(id);
+        entry.setTag(TOOLBAR_ENTRY_TAG);
+        entry.setLayoutParams(lp);
+        entry.setContentDescription(conversionSettings.description());
+        entry.setFocusable(true);
+        entry.setClickable(true);
+        entry.setAlpha(1f);
+        entry.setBackground(null);
+        if (Build.VERSION.SDK_INT >= 23) entry.setForeground(null);
+        // Composite native item with TWO independent tap regions (r20):
+        //   main   - "仿宋 开/关" switch (only toggles the master switch)
+        //   detail - explicit full-width "详情 ▾" button below the main region
+        // The detail panel is a PopupWindow anchored to this item.
+        final Context entryCtx = container.getContext();
+        LinearLayout composite = new LinearLayout(entryCtx);
+        composite.setOrientation(LinearLayout.VERTICAL);
+        composite.setGravity(Gravity.CENTER_HORIZONTAL);
+        composite.setBackground(null);
+        final TextView main = new TextView(entryCtx);
+        main.setTag(TOOLBAR_MAIN_TAG);
+        main.setText("");
+        main.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.MAIN_TEXT_SP);
+        main.setTypeface(Typeface.DEFAULT_BOLD);
+        main.setGravity(Gravity.CENTER);
+        main.setIncludeFontPadding(false);
+        main.setSingleLine(true);
+        main.setMaxLines(1);
+        main.setPadding(0, 0, 0, 0);
+        main.setClickable(true);
+        main.setFocusable(true);
+        main.setContentDescription(conversionSettings.mainDescription());
+        final TextView detail = new TextView(entryCtx);
+        detail.setTag(TOOLBAR_DETAIL_TAG);
+        detail.setText(conversionSettings.detailLabel());
+        detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.DETAIL_TEXT_SP);
+        detail.setTypeface(Typeface.DEFAULT_BOLD);
+        detail.setGravity(Gravity.CENTER);
+        detail.setIncludeFontPadding(false);
+        detail.setSingleLine(true);
+        detail.setMaxLines(1);
+        detail.setPadding(1, 0, 1, 0);
+        detail.setClickable(true);
+        detail.setFocusable(true);
+        detail.setContentDescription(conversionSettings.detailDescription());
+        applyToolbarEntryStyle(main, detail);
+        main.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onToolbarMasterClick(); }
+        });
+        detail.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onToolbarDetailClick(); }
+        });
+        FrameLayout mainArea = new FrameLayout(entryCtx);
+        mainArea.setClipChildren(false);
+        mainArea.addView(main, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        ConversionIconView iconView = new ConversionIconView(entryCtx);
+        FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        iconParams.gravity = Gravity.CENTER;
+        mainArea.addView(iconView, iconParams);
+        iconView.setNativeDarkToolbar(nativeDarkToolbar);
+        iconView.setEnabledState(conversionSettings.enabled);
+        iconView.setContentDescription(conversionSettings.mainDescription());
+        iconView.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onToolbarMasterClick(); }
+        });
+        composite.addView(mainArea, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ToolbarLayoutSpec.MAIN_HEIGHT_PX));
+        // Icon-only toolbar. Settings open from the icon click.
+        // Replace the inflated native item's own content so only our composite
+        // remains clickable, keeping the native item's 68px toolbar width.
+        if (entry instanceof ViewGroup) {
+            ((ViewGroup) entry).removeAllViews();
+            ((ViewGroup) entry).addView(composite, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        entry.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onToolbarMasterClick(); }
+        });
+        final ViewGroup parentContainer = container;
+        entry.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            private boolean logged;
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                    int ol, int ot, int or, int ob) {
+                if (logged || (r - l) <= 0) return;
+                logged = true;
+                View parent = (View) v.getParent();
+                View mainV = v.findViewWithTag(TOOLBAR_MAIN_TAG);
+                View detailV = v.findViewWithTag(TOOLBAR_DETAIL_TAG);
+                log("toolbar: entry size=" + (r - l) + "x" + (b - t)
+                        + " main=" + (mainV == null ? 0 : mainV.getWidth()) + "x"
+                        + (mainV == null ? 0 : mainV.getHeight())
+                        + " detail=" + (detailV == null ? 0 : detailV.getWidth()) + "x"
+                        + (detailV == null ? 0 : detailV.getHeight())
+                        + " parent=" + (parent == null ? 0
+                                : parent.getWidth()) + "x"
+                        + (parent == null ? 0 : parent.getHeight())
+                        + " index=" + toolbarIndex(parentContainer, v)
+                        + " count=" + parentContainer.getChildCount()
+                        + " enabled=" + conversionSettings.enabled);
+            }
+        });
+        try {
+            Object presenter = XposedHelpers.getObjectField(manager, "mHwToolbarPresenter");
+            if (presenter != null) {
+                hostToolbarPresenterRef = new WeakReference<Object>(presenter);
+            }
+        } catch (Throwable ignored) {}
+        container.addView(entry, lp);
+        if (!verticalList) {
+            XposedHelpers.setObjectField(manager, "mChainViewIds", extended);
+            if (replacedStale && container.isAttachedToWindow()) {
+                // Re-apply ConstraintSet chain if replacing an entry on an
+                // already-laid-out toolbar outside Notes' initItemLayout flow.
+                try { invokePublicNoArg(manager, "updateGapMargin"); }
+                catch (Throwable ignored) {}
+            }
+        }
+        synchronized (lock) {
+            for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+                View old = toolbarButtons.get(i).get();
+                if (old == null || old.getParent() == null) toolbarButtons.remove(i);
+            }
+            toolbarButtons.add(new WeakReference<View>(entry));
+            ownedToolbarViewIds.add(id);
+            if (ocrClient == null) ensureEnvironmentLocked();
+            warmOcrForAreaLocked();
+            log("toolbar: entry added container="
+                    + container.getClass().getSimpleName()
+                    + (verticalList ? " verticalList=true"
+                            : " chainIds=" + extended.length)
+                    + " viewId=" + id + " index=" + toolbarIndex(container, entry)
+                    + " count=" + container.getChildCount()
+                    + " enabled=" + conversionSettings.enabled);
+        }
+    }
+
+    private static int[] removeOldToolbarIds(int[] chain) {
+        if (chain == null || chain.length == 0) return chain;
+        ArrayList<Integer> keep = new ArrayList<Integer>(chain.length);
+        for (int value : chain) {
+            boolean ours = ownedToolbarViewIds.contains(value);
+            if (!ours) {
+                for (WeakReference<View> ref : toolbarButtons) {
+                    View old = ref.get();
+                    if (old != null && old.getId() == value
+                            && TOOLBAR_ENTRY_TAG.equals(old.getTag())) {
+                        ours = true;
+                        break;
+                    }
+                }
+            }
+            if (!ours) keep.add(value);
+        }
+        int[] out = new int[keep.size()];
+        for (int i = 0; i < keep.size(); i++) out[i] = keep.get(i);
+        return out;
+    }
+
+    private static int toolbarIndex(ViewGroup container, View entry) {
+        for (int i = 0; i < container.getChildCount(); i++) {
+            if (container.getChildAt(i) == entry) return i;
+        }
+        return -1;
+    }
+
+    private static String toolbarEntryDescription() {
+        return conversionSettings.description();
+    }
+
+    /**
+     * Binds and warms the :ocr process in the background as soon as area mode is
+     * armed (and when the toolbar appears in the editor), so the first selection
+     * does not answer main-thread-not-ready. Never waits on the main thread.
+     */
+    private static void warmOcrForAreaLocked() {
+        try {
+            if (ocrClient == null) return;
+            ocrClient.ensureBound();
+            ocrClient.warmUp();
+            log("selection: ocr warmup requested (area mode)");
+        } catch (Throwable t) {
+            logT("ocr warmup", t);
+        }
+    }
+
+    /** Main area tap: toggles the master switch in-place without rebuilding the ConstraintLayout chain. */
+    private static void onToolbarMasterClick() {
+        synchronized (lock) {
+            if (appCtx == null) ensureEnvironmentLocked();
+            ToolbarEntryModel.Action action = toolbarEntryModel.onMainClick(conversionSettings);
+            if (action == ToolbarEntryModel.Action.NONE) {
+                dismissDetailPanelLocked();
+                refreshToolbarButtonsLocked();
+                return;
+            }
+            saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
+            applyConversionSettingsLocked("master");
+            if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
+                showDetailPanelLocked();
+            } else {
+                dismissDetailPanelLocked();
+            }
+            log("toolbar: master enabled=" + conversionSettings.enabled
+                    + " mode=" + selectionMode + " auto=" + autoEnabled
+                    + " details=" + toolbarEntryModel.isDetailsOpen());
+        }
+    }
+
+    /** Detail button tap: expands/collapses the anchored settings panel. */
+    private static void onToolbarDetailClick() {
+        synchronized (lock) {
+            if (appCtx == null) ensureEnvironmentLocked();
+            ToolbarEntryModel.Action action = toolbarEntryModel.onDetailClick();
+            if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
+                showDetailPanelLocked();
+            } else {
+                dismissDetailPanelLocked();
+            }
+        }
+    }
+
+    /**
+     * Applies the master/feature settings to the live module state: selection
+     * mode, auto conversion, formula and preferred native selection tool.
+     */
+    private static void applyConversionSettingsLocked(String reason) {
+        boolean allowed = conversionSettings.conversionAllowed();
+        selectionMode = allowed ? conversionSettings.selectionModeKey() : SelectionMode.OFF;
+        saveStringLocked("selectionMode", selectionMode);
+        autoEnabled = conversionSettings.runtimeAutoEnabled();
+        formulaEnabled = conversionSettings.runtimeFormulaEnabled();
+        if (allowed) {
+            autoEnabledBeforeArea = autoEnabled;
+            autoRestoreCaptured = true;
+        }
+        // Persist the user's desired preferences, never the master-off runtime
+        // gate, so a restart with master off cannot erase auto/formula choices.
+        saveAutoLocked(conversionSettings.auto);
+        saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);
+        saveBoolLocked(ConversionSettings.KEY_SELECTION, conversionSettings.selection);
+        saveStringLocked(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred);
+        saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
+        if ((allowed && conversionSettings.selection) || "panel-preferred".equals(reason)) {
+            applyPreferredSelectionToolLocked();
+        }
+        cancelPendingSelectionLocked();
+        cancelPendingLocked();
+        clearPendingAddedLocked();
+        if (page != null) {
+            refreshLastListForceLocked();
+            int n = livePageCountLocked();
+            autoBaseline = n;
+            lastSeenSize = n;
+            pageTracker.updateBaseline(n, n);
+        }
+        if (SelectionMode.isAreaMode(selectionMode)) warmOcrForAreaLocked();
+        refreshToolbarButtonsLocked();
+        log("settings: reason=" + reason + " enabled=" + conversionSettings.enabled
+                + " auto=" + autoEnabled + " formula=" + formulaEnabled
+                + " selection=" + conversionSettings.selection
+                + " preferred=" + conversionSettings.preferred
+                + " mode=" + selectionMode);
+    }
+
+    /**
+     * Pushes the preferred native selection tool (rectangle or lasso) to Notes
+     * through its own public setting object, so the native tool matches the
+     * user's choice in the detail panel.
+     */
+    private static void applyPreferredSelectionToolLocked() {
+        Object presenter = hostToolbarPresenterRef == null ? null : hostToolbarPresenterRef.get();
+        if (presenter == null) return;
+        try {
+            Object setting = invokePublicNoArg(presenter, "getSettingInstance");
+            if (setting == null) return;
+            Object manager = invokePublicNoArg(setting, "getSettingInfoManager");
+            if (manager == null) return;
+            Object data = invokePublicNoArg(manager, "getSelectionInfoData");
+            if (data == null) return;
+            Object info = invokePublicNoArg(data, "getSettingSelectionInfo");
+            if (info == null) return;
+            int type = ConversionSettings.TOOL_LASSO.equals(conversionSettings.preferred)
+                    ? SelectionMode.SPEN_SETTING_TYPE_LASSO
+                    : SelectionMode.SPEN_SETTING_TYPE_RECT;
+            XposedHelpers.setIntField(info, "type", type);
+            Class<?> infoCls = Class.forName(
+                    "com.samsung.android.sdk.pen.SpenSettingSelectionInfo", false, hostCl);
+            setting.getClass().getMethod("setSelectionSettingInfo", infoCls).invoke(setting, info);
+            log("settings: preferred selection tool applied type=" + type);
+        } catch (Throwable t) {
+            logT("preferred selection tool", t);
+        }
+    }
+
+    /** Settings panel anchored to the real toolbar item. */
+    private static void showDetailPanelLocked() {
+        View anchor = null;
+        for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+            View v = toolbarButtons.get(i).get();
+            if (v != null && v.getParent() != null) { anchor = v; break; }
+        }
+        if (anchor == null) {
+            logToolbarUnavailableOnce("detail panel has no anchored toolbar item");
+            return;
+        }
+        Context ctx = anchor.getContext();
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int margin = Math.round(8f * density);
+        int gap = Math.round(8f * density);
+        LinearLayout panel = new LinearLayout(ctx);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(0xFFFFFFFF);
+        panel.setClickable(true);
+        int pad = Math.round(8f * density);
+        panel.setPadding(pad, pad, pad, pad);
+        // Clear panel title so the popup is self-explanatory.
+        TextView title = new TextView(ctx);
+        title.setTag(PANEL_TITLE_TAG);
+        title.setText(ConversionSettings.PANEL_TITLE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_TITLE_SP);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(0xFF212121);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        int titlePad = Math.round(6f * density);
+        title.setPadding(titlePad, titlePad, titlePad, titlePad);
+        panel.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addPanelToggleRow(panel, ConversionSettings.KEY_ENABLED, "\u603b\u5f00\u5173");
+        addPanelToggleRow(panel, ConversionSettings.KEY_AUTO, "\u81ea\u52a8\u505c\u7b14\u8f6c\u6362");
+        addPanelToggleRow(panel, ConversionSettings.KEY_FORMULA, "\u516c\u5f0f\u8f6c\u6362");
+        addPanelToggleRow(panel, ConversionSettings.KEY_SELECTION, "\u9009\u533a\u8f6c\u6362");
+        addPanelToolRow(panel);
+
+        // Measure the visible window first, then clamp the panel position so
+        // it is always fully on screen even when the vertical toolbar entry is
+        // near the bottom edge (never blind showAsDropDown off-screen).
+        Rect area = new Rect();
+        try { anchor.getWindowVisibleDisplayFrame(area); } catch (Throwable ignored) {}
+        if (area.width() <= 0 || area.height() <= 0) {
+            area.set(0, 0, ctx.getResources().getDisplayMetrics().widthPixels,
+                    ctx.getResources().getDisplayMetrics().heightPixels);
+        }
+        int maxW = Math.max(1, area.width() - 2 * margin);
+        int maxH = Math.max(1, area.height() - 2 * margin);
+        int wSpec = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST);
+        int hSpec = View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST);
+        panel.measure(wSpec, hSpec);
+        int panelW = Math.max(1, Math.min(panel.getMeasuredWidth(), maxW));
+        int panelH = Math.max(1, Math.min(panel.getMeasuredHeight(), maxH));
+        int[] loc = new int[2];
+        anchor.getLocationOnScreen(loc);
+        int[] pos = PanelLayout.position(loc[0], loc[1],
+                loc[0] + anchor.getWidth(), loc[1] + anchor.getHeight(),
+                panelW, panelH, area.left, area.top, area.right, area.bottom, gap, margin);
+        PopupWindow popup;
+        try {
+            popup = new PopupWindow(panel, panelW, panelH, true);
+            popup.setFocusable(true);
+            popup.setOutsideTouchable(true);
+            popup.setTouchable(true);
+            popup.setClippingEnabled(true);
+            popup.setBackgroundDrawable(new ColorDrawable(0xFFFFFFFF));
+            popup.setOnDismissListener(new PopupWindow.OnDismissListener() {
+                @Override public void onDismiss() {
+                    synchronized (lock) {
+                        detailPopupRef = null;
+                        toolbarEntryModel.closeDetails();
+                        log("settings: panel dismissed");
+                    }
+                }
+            });
+            popup.showAtLocation(anchor, Gravity.NO_GRAVITY, pos[0], pos[1]);
+        } catch (Throwable t) {
+            logT("detail panel", t);
+            toolbarEntryModel.closeDetails();
+            return;
+        }
+        detailPopupRef = new WeakReference<PopupWindow>(popup);
+        log("settings: panel shown title=" + ConversionSettings.PANEL_TITLE
+                + " rows=5 size=" + panelW + "x" + panelH
+                + " pos=" + pos[0] + "," + pos[1]
+                + " area=" + area.left + "," + area.top + "," + area.right + "," + area.bottom
+                + " anchor=" + anchor.getWidth() + "x" + anchor.getHeight());
+    }
+
+    private static void addPanelToggleRow(LinearLayout panel, final String key, String label) {
+        final Context ctx = panel.getContext();
+        float density = ctx.getResources().getDisplayMetrics().density;
+        TextView row = new TextView(ctx);
+        row.setTag(key);
+        row.setText(conversionSettings.panelRowText(key));
+        row.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_ROW_SP);
+        row.setTextColor(0xFF212121);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(Math.round(ToolbarLayoutSpec.PANEL_ROW_MIN_DP * density));
+        int pad = Math.round(10f * density);
+        row.setPadding(pad, pad, pad, pad);
+        row.setClickable(true);
+        row.setBackgroundColor(0xFFFAFAFA);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                synchronized (lock) {
+                    boolean current = readSettingBoolLocked(key);
+                    conversionSettings.apply(key, current ? "off" : "on");
+                    applyConversionSettingsLocked("panel-" + key);
+                    refreshPanelLocked();
+                }
+            }
+        });
+        panel.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private static void addPanelToolRow(LinearLayout panel) {
+        final Context ctx = panel.getContext();
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int minH = Math.round(ToolbarLayoutSpec.PANEL_ROW_MIN_DP * density);
+        LinearLayout row = new LinearLayout(ctx);
+        row.setTag(ConversionSettings.KEY_PREFERRED);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(minH);
+        row.setBackgroundColor(0xFFFAFAFA);
+        int pad = Math.round(8f * density);
+        TextView label = new TextView(ctx);
+        label.setText("\u9009\u533a\u65b9\u5f0f");
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_ROW_SP);
+        label.setTextColor(0xFF212121);
+        label.setPadding(pad, 0, pad, 0);
+        final TextView rect = new TextView(ctx);
+        rect.setTag(PREF_RECT_TAG);
+        rect.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_ROW_SP);
+        rect.setGravity(Gravity.CENTER);
+        rect.setMinimumHeight(minH);
+        rect.setMinimumWidth(Math.round(72f * density));
+        rect.setPadding(pad, pad, pad, pad);
+        rect.setClickable(true);
+        final TextView lasso = new TextView(ctx);
+        lasso.setTag(PREF_LASSO_TAG);
+        lasso.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_ROW_SP);
+        lasso.setGravity(Gravity.CENTER);
+        lasso.setMinimumHeight(minH);
+        lasso.setMinimumWidth(Math.round(72f * density));
+        lasso.setPadding(pad, pad, pad, pad);
+        lasso.setClickable(true);
+        applyPreferredOptionStyle(rect, lasso);
+        rect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                synchronized (lock) {
+                    conversionSettings.apply(ConversionSettings.KEY_PREFERRED,
+                            ConversionSettings.TOOL_RECT);
+                    applyConversionSettingsLocked("panel-preferred");
+                    refreshPanelLocked();
+                }
+            }
+        });
+        lasso.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                synchronized (lock) {
+                    conversionSettings.apply(ConversionSettings.KEY_PREFERRED,
+                            ConversionSettings.TOOL_LASSO);
+                    applyConversionSettingsLocked("panel-preferred");
+                    refreshPanelLocked();
+                }
+            }
+        });
+        row.addView(label);
+        row.addView(rect);
+        row.addView(lasso);
+        panel.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private static void applyPreferredOptionStyle(TextView rect, TextView lasso) {
+        boolean isRect = ConversionSettings.TOOL_RECT.equals(conversionSettings.preferred);
+        if (rect != null) {
+            rect.setText((isRect ? "\u25cf " : "\u25cb ") + "\u77e9\u5f62");
+            rect.setTextColor(isRect ? 0xFF1B5E20 : 0xFF616161);
+            rect.setSelected(isRect);
+        }
+        if (lasso != null) {
+            lasso.setText((isRect ? "\u25cb " : "\u25cf ") + "\u5957\u7d22");
+            lasso.setTextColor(isRect ? 0xFF616161 : 0xFF1B5E20);
+            lasso.setSelected(!isRect);
+        }
+    }
+
+    private static boolean readSettingBoolLocked(String key) {
+        if (ConversionSettings.KEY_ENABLED.equals(key)) return conversionSettings.enabled;
+        if (ConversionSettings.KEY_AUTO.equals(key)) return conversionSettings.auto;
+        if (ConversionSettings.KEY_FORMULA.equals(key)) return conversionSettings.formula;
+        if (ConversionSettings.KEY_SELECTION.equals(key)) return conversionSettings.selection;
+        return false;
+    }
+
+    private static void refreshPanelLocked() {
+        PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+        if (popup == null || !popup.isShowing()) {
+            toolbarEntryModel.closeDetails();
+            return;
+        }
+        View content = popup.getContentView();
+        if (content instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) content;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                Object tag = child.getTag();
+                if (!(tag instanceof String)) continue;
+                String key = (String) tag;
+                if (PANEL_TITLE_TAG.equals(key)) continue;
+                if (ConversionSettings.KEY_PREFERRED.equals(key) && child instanceof ViewGroup) {
+                    ViewGroup row = (ViewGroup) child;
+                    TextView rect = null;
+                    TextView lasso = null;
+                    for (int j = 0; j < row.getChildCount(); j++) {
+                        View opt = row.getChildAt(j);
+                        if (PREF_RECT_TAG.equals(opt.getTag()) && opt instanceof TextView) {
+                            rect = (TextView) opt;
+                        } else if (PREF_LASSO_TAG.equals(opt.getTag())
+                                && opt instanceof TextView) {
+                            lasso = (TextView) opt;
+                        }
+                    }
+                    applyPreferredOptionStyle(rect, lasso);
+                } else if (child instanceof TextView) {
+                    ((TextView) child).setText(conversionSettings.panelRowText(key));
+                }
+            }
+        }
+        log("settings: panel refreshed enabled=" + conversionSettings.enabled
+                + " auto=" + conversionSettings.auto + " formula=" + conversionSettings.formula
+                + " selection=" + conversionSettings.selection
+                + " preferred=" + conversionSettings.preferred);
+    }
+
+    private static void dismissDetailPanelLocked() {
+        PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+        if (popup != null && popup.isShowing()) {
+            try { popup.dismiss(); } catch (Throwable ignored) {}
+        }
+        detailPopupRef = null;
+        toolbarEntryModel.closeDetails();
+    }
+
+    private static void refreshToolbarButtonsLocked() {
+        if (toolbarButtons.isEmpty()) return;
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                updateToolbarButtonTextsLocked();
+            } else {
+                if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+                mainHandler.post(new Runnable() {
+                    @Override public void run() {
+                        synchronized (lock) { updateToolbarButtonTextsLocked(); }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void updateToolbarButtonTextsLocked() {
+        String description = toolbarEntryDescription();
+        for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+            View entry = toolbarButtons.get(i).get();
+            if (entry == null) {
+                toolbarButtons.remove(i);
+                continue;
+            }
+            try {
+                entry.setContentDescription(description);
+                entry.setSelected(conversionSettings.enabled);
+                entry.setAlpha(1f);
+                View mainV = entry.findViewWithTag(TOOLBAR_MAIN_TAG);
+                View detailV = entry.findViewWithTag(TOOLBAR_DETAIL_TAG);
+                applyToolbarEntryStyle(mainV instanceof TextView ? (TextView) mainV : null,
+                        detailV instanceof TextView ? (TextView) detailV : null);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void setSelectionModeLocked(String key) {
+        String next = SelectionMode.byKey(key);
+        boolean changed = !next.equals(selectionMode);
+        boolean wasArea = SelectionMode.isAreaMode(selectionMode);
+        boolean nowArea = SelectionMode.isAreaMode(next);
+        if (nowArea && !wasArea) {
+            // Remember the user's auto preference so turning the switch off
+            // restores exactly the previous behaviour instead of enabling auto.
+            autoEnabledBeforeArea = autoEnabled;
+            autoRestoreCaptured = true;
+        } else if (wasArea && !nowArea) {
+            // Cold start in area mode never saw the transition, so fall back to
+            // the persisted auto preference rather than the process default.
+            if (!autoRestoreCaptured) {
+                if (appCtx != null) {
+                    try {
+                        autoEnabledBeforeArea = appCtx
+                                .getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                                .getBoolean("auto", autoEnabledBeforeArea);
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        selectionMode = next;
+        conversionSettings.selection = SelectionMode.isAreaMode(next);
+        if (SelectionMode.isAreaMode(next)) conversionSettings.enabled = true;
+        saveStringLocked("selectionMode", selectionMode);
+        if (nowArea) warmOcrForAreaLocked();
+        if (!nowArea && wasArea) {
+            autoEnabled = autoEnabledBeforeArea;
+            autoRestoreCaptured = false;
+        }
+        cancelPendingSelectionLocked();
+        cancelPendingLocked();
+        clearPendingAddedLocked();
+        if (page != null) {
+            refreshLastListForceLocked();
+            int n = livePageCountLocked();
+            autoBaseline = n;
+            lastSeenSize = n;
+            pageTracker.updateBaseline(n, n);
+        }
+        refreshToolbarButtonsLocked();
+        if (changed || nowArea) {
+            log("selection: mode=" + selectionMode + " label=" + SelectionMode.label(selectionMode)
+                    + " autoPaused=" + nowArea + " autoEnabled=" + autoEnabled
+                    + " autoRestore=" + autoEnabledBeforeArea);
+        }
+    }
+
+    private static String selectionTypeName(Object type) {
+        if (type == null) return "";
+        try {
+            Object name = type.getClass().getMethod("name").invoke(type);
+            if (name instanceof String) return (String) name;
+        } catch (Throwable ignored) {}
+        String s = String.valueOf(type);
+        int dot = s.lastIndexOf('.');
+        return dot >= 0 ? s.substring(dot + 1) : s;
+    }
+
+    private static void cancelPendingSelectionLocked() {
+        if (pendingSelectionTask != null && mainHandler != null) {
+            mainHandler.removeCallbacks(pendingSelectionTask);
+        }
+        pendingSelectionTask = null;
+        clearPendingSelectionDataLocked();
+    }
+
+    private static void clearPendingSelectionDataLocked() {
+        pendingSelectionPages.clear();
+        pendingSelectionObjects.clear();
+        pendingSelectionType = "";
+        pendingSelectionMode = SelectionMode.OFF;
+    }
+
+    private static void onHostObjectSelected(Object[] args) {
+        if (args == null || args.length < 3) return;
+        boolean selected = args[2] instanceof Boolean && (Boolean) args[2];
+        ArrayList<Object> pages = new ArrayList<Object>();
+        if (args[0] instanceof List) {
+            for (Object o : (List<?>) args[0]) pages.add(o);
+        }
+        ArrayList<Object> objects = new ArrayList<Object>();
+        if (args[1] instanceof List) {
+            for (Object o : (List<?>) args[1]) objects.add(o);
+        }
+        synchronized (lock) {
+            String mode = selectionMode;
+            if (!SelectionMode.isAreaMode(mode)) return;
+            refreshNativeSelectionTypeLocked();
+            String type = nativeSelectionTypeName;
+            if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+            if (!selected) {
+                cancelPendingSelectionLocked();
+                log("selection: callback cleared type=" + type + " (no conversion)");
+                return;
+            }
+            if (!SelectionMode.matchesSelectionType(mode, type)) {
+                log("selection: callback ignored mode=" + mode + " type=" + type
+                        + " pages=" + pages.size() + " objects=" + objects.size());
+                return;
+            }
+            if (pendingSelectionTask != null) mainHandler.removeCallbacks(pendingSelectionTask);
+            pendingSelectionPages.clear();
+            pendingSelectionPages.addAll(pages);
+            pendingSelectionObjects.clear();
+            pendingSelectionObjects.addAll(objects);
+            pendingSelectionType = type;
+            pendingSelectionMode = mode;
+            pendingSelectionTask = new Runnable() {
+                @Override public void run() {
+                    synchronized (lock) {
+                        pendingSelectionTask = null;
+                        String currentMode = selectionMode;
+                        if (!SelectionMode.isAreaMode(currentMode)
+                                || !currentMode.equals(pendingSelectionMode)) {
+                            clearPendingSelectionDataLocked();
+                            return;
+                        }
+                        ArrayList<Object> snapPages = new ArrayList<Object>(pendingSelectionPages);
+                        ArrayList<Object> snapObjects = new ArrayList<Object>(pendingSelectionObjects);
+                        String typeNow = pendingSelectionType;
+                        clearPendingSelectionDataLocked();
+                        try {
+                            performSelectionConversionLocked(snapPages, snapObjects, typeNow,
+                                    currentMode);
+                        } catch (Throwable t) {
+                            logT("selection action", t);
+                        }
+                    }
+                }
+            };
+            prefetchSelectionOcrLocked(objects);
+            mainHandler.postDelayed(pendingSelectionTask, SELECTION_SETTLE_MS);
+            SelectionPages.Result pageSummary = SelectionPages.normalize(
+                    pages, objects.size(), PAGE_KEY_OF);
+            log("selection: callback mode=" + mode + " type=" + type
+                    + " pages=" + pages.size() + " pagesDistinct=" + pageSummary.distinctCount
+                    + " paired=" + pageSummary.paired
+                    + " objects=" + objects.size()
+                    + " settleMs=" + SELECTION_SETTLE_MS);
+        }
+    }
+
+    /**
+     * Queues the selection's line images for background OCR during the settle
+     * window so the refiner can use a ready result instead of cold-binding on
+     * the main thread. Only enqueues; never waits.
+     */
+    private static void prefetchSelectionOcrLocked(List<Object> objects) {
+        try {
+            if (ocrClient == null || objects == null || objects.isEmpty()) return;
+            ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
+            for (Object o : objects) {
+                if (!SamsungBridge.isStroke(o)) continue;
+                List<Geom.Point> pts = SamsungBridge.points(o);
+                if (pts != null && pts.size() >= 2) points.add(pts);
+            }
+            if (points.isEmpty()) return;
+            ocrClient.ensureBound();
+            List<com.ruisui.fangsong.core.LineImage> images = OcrPrefetchPlanner.plan(points);
+            for (com.ruisui.fangsong.core.LineImage image : images) ocrClient.prefetch(image);
+            if (!images.isEmpty()) log("selection: ocr prefetch queued lines=" + images.size());
+        } catch (Throwable t) {
+            logT("selection ocr prefetch", t);
+        }
+    }
+
+    private static void performSelectionConversionLocked(ArrayList<Object> pages,
+            ArrayList<Object> selected, String typeName, String mode) throws Exception {
+        if (modifying) {
+            log("selection: action ignored (modifying)");
+            return;
+        }
+        if (!conversionSettings.conversionAllowed()) {
+            log("selection: action rejected reason=master-off");
+            return;
+        }
+        ensureEnvironmentLocked();
+        if (!bridgeReady || appCtx == null) {
+            log("selection: action rejected reason=not-ready");
+            return;
+        }
+        SelectionPages.Result pageNorm = SelectionPages.normalize(
+                pages, selected.size(), PAGE_KEY_OF, selected, PAGE_OBJECTS_OF,
+                PAGE_OBJECT_KEY_OF);
+        if ("invalid-page-object".equals(pageNorm.error)
+                || "page-object-mismatch".equals(pageNorm.error)) {
+            log("selection: action rejected reason=" + pageNorm.error + " mode=" + mode
+                    + " type=" + typeName + " rawPages=" + pageNorm.rawCount
+                    + " pagesDistinct=" + pageNorm.distinctCount
+                    + " selected=" + selected.size());
+            return;
+        }
+        ArrayList<Object> normalizedPages = pageNorm.distinctPages;
+        Object pageObj = normalizedPages.size() == 1 ? normalizedPages.get(0) : null;
+        String id = pageObj == null ? null : pageIdOf(pageObj);
+        int handle = pageObj == null ? 0 : pageRuntimeHandleOf(pageObj);
+        int activeHandle = pageRuntimeHandleOf(page);
+        int strokeCount = 0;
+        for (Object o : selected) {
+            if (SamsungBridge.isStroke(o)) strokeCount++;
+        }
+        List<?> live = null;
+        if (pageObj != null) {
+            try {
+                Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);
+                if (v instanceof List) live = (List<?>) v;
+            } catch (Throwable ignored) {}
+        }
+        SelectionBinding.Result binding = SelectionBinding.resolve(
+                selected, live, SELECTION_KEY_OF);
+        boolean allLive = binding.allLive;
+        int distinct = binding.distinctResolved;
+        boolean trackedActive = pageObj != null && (pageObj == page
+                || pageTracker.matchesActivePage(pageObj, id, handle)
+                || (handle > 0 && activeHandle > 0 && handle == activeHandle)
+                || (id != null && id.equals(lastPageId)));
+        // In two-page display the user may select on the second visible page,
+        // not the module's last tracked page. Accept it only when the page is
+        // valid (not closed/stale) AND every selected object is proven live on
+        // that same page; true cross-page selections are already rejected by
+        // the normalized distinct page count and SelectionBinding.
+        boolean liveSameSpreadPage = pageObj != null && pageIsValid(pageObj) && allLive
+                && binding.liveObjects.size() == selected.size();
+        boolean sameActive = trackedActive || liveSameSpreadPage;
+        SelectionPolicy.Observation obs = new SelectionPolicy.Observation(
+                mode, typeName, pageNorm.distinctCount, selected.size(), strokeCount,
+                sameActive, allLive, distinct);
+        String rejected = SelectionPolicy.check(obs);
+        if (rejected != null) {
+            String extra = "contains-non-stroke".equals(rejected)
+                    ? " nonStrokeClasses=" + nonStrokeClassSummary(selected) : "";
+            log("selection: action rejected reason=" + rejected + " mode=" + mode
+                    + " type=" + typeName + " pages=" + pages.size()
+                    + " pagesDistinct=" + pageNorm.distinctCount
+                    + " selected=" + selected.size() + " strokes=" + strokeCount
+                    + " sameActive=" + sameActive + " allLive=" + allLive
+                    + " distinct=" + distinct + extra);
+            return;
+        }
+        ArrayList<Object> liveSelected = new ArrayList<Object>(selected.size());
+        for (Object o : binding.liveObjects) {
+            if (o == null) {
+                log("selection: action rejected reason=object-not-on-live-page mode=" + mode
+                        + " type=" + typeName);
+                return;
+            }
+            liveSelected.add(o);
+        }
+        ensureGlyphsLocked();
+        page = pageObj;
+        if (id != null) lastPageId = id;
+        refreshLastListForceLocked();
+        modifying = true;
+        try {
+            SelectionBatch.Result<Object> result = convertSelectionLocked(liveSelected, mode);
+            if (result.ok && result.removed == 0 && result.added == 0 && result.kept > 0) {
+                log("selection: action kept math structure mode=" + mode + " type=" + typeName
+                        + " selected=" + selected.size() + " keptMathStrokes=" + result.kept
+                        + " (no ink changed)");
+                refreshLastListForceLocked();
+                int keptCount = livePageCountLocked();
+                autoBaseline = keptCount;
+                lastSeenSize = keptCount;
+                clearPendingAddedLocked();
+                cancelPendingLocked();
+                pageTracker.forceBaseline(page, lastPageId, pageRuntimeHandleOf(page),
+                        keptCount, "selection-" + mode + "-protected");
+                return;
+            }
+            if (!result.ok) {
+                if (result.rollbackIncomplete) {
+                    autoBaseline = -1;
+                    lastSeenSize = -1;
+                    pageTracker.updateBaseline(-1, -1);
+                }
+                log("selection: action failed mode=" + mode + " type=" + typeName
+                        + " selected=" + selected.size() + " lines=" + result.lines
+                        + " reason=" + result.error
+                        + " rollbackIncomplete=" + result.rollbackIncomplete);
+                return;
+            }
+            refreshLastListForceLocked();
+            int n = livePageCountLocked();
+            autoBaseline = n;
+            lastSeenSize = n;
+            clearPendingAddedLocked();
+            cancelPendingLocked();
+            pageTracker.forceBaseline(page, lastPageId, pageRuntimeHandleOf(page), n,
+                    "selection-" + mode);
+            log("selection: action ok mode=" + mode + " type=" + typeName
+                    + " selected=" + selected.size() + " lines=" + result.lines
+                    + " removed=" + result.removed + " addedStrokes=" + result.added
+                    + " keptMathStrokes=" + result.kept
+                    + " undoDepth=" + undoStack.size() + " baseline=" + autoBaseline);
+        } finally {
+            modifying = false;
+        }
+    }
+
+    /** One selection -> spatial lines -> one append-first Replacement transaction. */
+    private static SelectionBatch.Result<Object> convertSelectionLocked(
+            List<Object> selected, String mode) throws Exception {
+        final ArrayList<SamsungBridge.StrokeData> snapshot =
+                new ArrayList<SamsungBridge.StrokeData>();
+        Replacement.Observer<Object> observer = new Replacement.Observer<Object>() {
+            @Override public void beforeRemove(List<Object> originals, List<Object> additions)
+                    throws Exception {
+                snapshot.clear();
+                for (Object o : originals) snapshot.add(SamsungBridge.StrokeData.from(o));
+            }
+            @Override public void onCommitted(List<Object> originals, List<Object> additions) {
+                pushUndo(snapshot, additions);
+            }
+            @Override public void onRolledBack(List<Object> originals, List<Object> additions,
+                    boolean complete) {
+                snapshot.clear();
+            }
+        };
+        selectionGroupIsMath = false;
+        selectionGroupHasMath = false;
+        selectionGroupIsText = false;
+        selectionFormulaBound = selectionBoundsLocked(selected);
+        SelectionBatch.Planner<Object> planner = new SelectionBatch.Planner<Object>() {
+            @Override public SelectionBatch.Plan<Object> planLine(List<Object> line)
+                    throws Exception {
+                // A group already judged one 2D math expression must never be
+                // converted as independent per-line formulas.
+                return planSelectionLineLocked(line,
+                        !selectionGroupIsMath && !selectionGroupHasMath,
+                        selectionGroupIsText);
+            }
+
+            @Override public SelectionBatch.Plan<Object> planGroup(List<Object> all)
+                    throws Exception {
+                return planSelectionGroupFormulaLocked(all);
+            }
+        };
+        try {
+            return SelectionBatch.convert(selected, planner, new Geom.BoxOf<Object>() {
+            @Override public Geom.Box boxOf(Object o) {
+                List<Geom.Point> pts = SamsungBridge.points(o);
+                if (Geom.shapeOf(pts) == null) return null;
+                try {
+                    return Geom.bbox(pts);
+                } catch (IllegalArgumentException e) {
+                    return null;
+                }
+            }
+        }, PAGE_OPS, observer);
+        } finally {
+            selectionFormulaBound = null;
+            selectionGroupIsMath = false;
+            selectionGroupHasMath = false;
+            selectionGroupIsText = false;
+        }
+    }
+
+    private static Geom.Box selectionBoundsLocked(List<Object> selected) {
+        Geom.Box bound = null;
+        for (Object o : selected) {
+            if (!SamsungBridge.isStroke(o)) continue;
+            List<Geom.Point> pts = SamsungBridge.points(o);
+            if (Geom.shapeOf(pts) == null) continue;
+            Geom.Box b;
+            try {
+                b = Geom.bbox(pts);
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            if (bound == null) bound = b.copy();
+            else bound.include(b);
+        }
+        return bound;
+    }
+
+    /**
+     * Whole-selection math attempt before spatial line splitting: a limit or
+     * fraction spans rows, so HME must see all selected strokes together.
+     * Returns null when there is no credible whole-group math evidence.
+     */
+    private static SelectionBatch.Plan<Object> planSelectionGroupFormulaLocked(
+            List<Object> all) throws Exception {
+        if (all == null || all.isEmpty()) return null;
+        ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
+        for (Object o : all) {
+            if (!SamsungBridge.isStroke(o)) continue;
+            List<Geom.Point> pts = SamsungBridge.points(o);
+            if (Geom.shapeOf(pts) != null) points.add(pts);
+        }
+        if (points.isEmpty()) return null;
+        SelectionMath.Structure probe = SelectionMath.analyze(points);
+        // Any math context (bound super/subscript, fraction bar or several
+        // stacked pairs) means this selection is one math expression: per-line
+        // independent formulas and CJK rewrites of math ink are both forbidden.
+        boolean mathContext = SelectionMath.hasMathContext(points);
+        boolean strongMath = probe.strong && probe.boundCount >= 2;
+        // Text-first override: a mostly-CJK reading with a small math cluster is
+        // a numbered CJK line, not an expression. HME must not rewrite it.
+        if (mathContext) {
+            String reading = "";
+            try {
+                Converter.Recognition r = recognizeStrokes(new ArrayList<Object>(all));
+                if (r != null && r.text != null) reading = r.text;
+            } catch (Throwable ignored) {
+                reading = "";
+            }
+            boolean textDominant = SelectionMath.textDominantReading(
+                    reading, points, probe.protect);
+            boolean singleRowText = SelectionMath.singleRowTextLine(reading, points);
+            // One bounded line per decision: the object count lets the device
+            // log be matched to the intended selection (a scrolled page can
+            // select fewer strokes), and no recognized text is logged.
+            log("selection: group reading decision objects=" + points.size()
+                    + " cjkChars=" + SelectionMath.cjkCharCount(reading)
+                    + " rows=" + SelectionMath.spatialRows(points)
+                    + " textDominant=" + textDominant
+                    + " singleRowText=" + singleRowText
+                    + " bound=" + probe.boundCount);
+            if (textDominant || singleRowText) {
+                log("selection: group text decision; math context ignored"
+                        + " strokes=" + points.size() + " bound=" + probe.boundCount
+                        + " reason=" + (singleRowText ? "single-row-text" : "text-dominant"));
+                mathContext = false;
+            }
+        }
+        selectionGroupHasMath = mathContext;
+        if (mathContext) {
+            Geom.Box cluster = SelectionMath.clusterBox(points, probe.protect);
+            log("selection: group math-context strokes=" + points.size()
+                    + " bound=" + probe.boundCount + " strong=" + probe.strong
+                    + " rows=" + SelectionMath.spatialRows(points)
+                    + " cluster=" + (cluster == null ? "none"
+                            : Math.round(cluster.width()) + "x" + Math.round(cluster.height())));
+        }
+        if (!mathContext) {
+            // Not a 2D math group: let per-line planning convert text.
+            selectionGroupIsMath = false;
+            selectionGroupIsText = true;
+            log("selection: group plan text strokes=" + points.size()
+                    + " strong=" + probe.strong + " bound=" + probe.boundCount
+                    + " rows=" + SelectionMath.spatialRows(points));
+            return null;
+        }
+        // Once a 2D math group is proven, sub-lines must never be converted as
+        // independent formulas (even when the whole group is over HME bounds).
+        selectionGroupIsMath = true;
+        final CollectingPageOps collector = new CollectingPageOps();
+        Converter<Object> converter = buildSelectionConverter(collector);
+        String previousPen = activeSourcePenName;
+        activeSourcePenName = dominantPenName(all);
+        Converter.SelectionOutcome<Object> sel;
+        try {
+            sel = converter.convertSelectionGroup(all);
+        } finally {
+            activeSourcePenName = previousPen;
+        }
+        if (sel == null) {
+            log("selection: group plan unavailable strokes=" + points.size());
+            return null;
+        }
+        if (sel.outcome != null && sel.outcome.converted
+                && !collector.removed.isEmpty() && !collector.added.isEmpty()) {
+            // Coverage: cluster strokes replaced, separated neighbour ink kept.
+            int covered = collector.removed.size() + sel.kept.size();
+            log("selection: group coverage removed=" + collector.removed.size()
+                    + " added=" + collector.added.size()
+                    + " kept=" + sel.kept.size()
+                    + " total=" + points.size() + " covered=" + covered);
+            for (Object o : collector.removed) {
+                if (!SamsungBridge.isStroke(o)) {
+                    return SelectionBatch.Plan.failure("group-non-stroke-original");
+                }
+            }
+            for (Object o : collector.added) {
+                if (!SamsungBridge.isStroke(o)) {
+                    return SelectionBatch.Plan.failure("group-non-stroke-addition");
+                }
+            }
+            log("selection: group plan mode=" + sel.mode
+                    + " strokes=" + points.size()
+                    + " removed=" + collector.removed.size()
+                    + " addedStrokes=" + collector.added.size()
+                    + " kept=" + sel.kept.size()
+                    + " latexLen=" + (sel.outcome.text == null ? 0 : sel.outcome.text.length()));
+            return SelectionBatch.Plan.success(sel.outcome.text, collector.removed,
+                    collector.added, sel.kept);
+        }
+        // Strong 2D math group that could not be converted as a whole: keep the
+        // entire group. Per-line independent formulas must never be committed
+        // for a group that was recognised as one expression.
+        log("selection: group plan keep-whole mode=" + sel.mode
+                + " strokes=" + points.size()
+                + " bound=" + probe.boundCount
+                + " rows=" + SelectionMath.spatialRows(points)
+                + " reason=" + (sel.outcome == null ? "null" : sel.outcome.error));
+        return SelectionBatch.Plan.success("", null, null, new ArrayList<Object>(all));
+    }
+
+    /** Builds the explicit-selection Converter writing into a collecting page. */
+    private static Converter<Object> buildSelectionConverter(CollectingPageOps collector) {
+        Converter.StrokeAdapter<Object> adapter = new Converter.StrokeAdapter<Object>() {
+            @Override public List<Geom.Point> points(Object stroke) {
+                return SamsungBridge.points(stroke);
+            }
+            @Override public int color(Object stroke) {
+                try {
+                    return SamsungBridge.color(stroke);
+                } catch (Throwable t) {
+                    throw new IllegalStateException("color read failed", t);
+                }
+            }
+            @Override public float penSize(Object stroke) {
+                return SamsungBridge.penSize(stroke);
+            }
+            @Override public String penName(Object stroke) {
+                return SamsungBridge.penName(stroke);
+            }
+        };
+        Converter.GlyphFactory<Object> factory = new Converter.GlyphFactory<Object>() {
+            @Override public boolean hasGlyph(char ch) {
+                return glyphs != null && glyphs.hasGlyph(ch);
+            }
+            @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color)
+                    throws Exception {
+                return render(ch, cell, color, -1f);
+            }
+            @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color, float penSize)
+                    throws Exception {
+                if (glyphs == null) throw new IllegalStateException("glyph repository not loaded");
+                return renderGlyphLocked(ch, cell, color, penSize);
+            }
+            @Override public Object create(StrokeSpec spec) throws Exception {
+                return SamsungBridge.createStroke(spec);
+            }
+        };
+        Converter.Recognizer<Object> recognizerAdapter = new Converter.Recognizer<Object>() {
+            @Override public Converter.Recognition recognize(List<Object> strokes)
+                    throws Exception {
+                return recognizeStrokes(strokes);
+            }
+        };
+        Converter.FormulaFactory<Object> formulaFactory = new Converter.FormulaFactory<Object>() {
+            @Override public String recognizeLatex(List<Object> strokes) throws Exception {
+                return recognizeLatexLocked(strokes);
+            }
+            @Override public List<Object> buildObjects(String latex, Geom.Box box, int color)
+                    throws Exception {
+                return buildFormulaObjectsLocked(latex, box, color);
+            }
+        };
+        Converter.Diagnostics diagnostics = new Converter.Diagnostics() {
+            @Override public void onFormulaFailure(String stage, Throwable cause) {
+                logFormulaFailure(stage, cause);
+            }
+        };
+        // Explicit selection conversion honours the same safety gates for
+        // CJK/formula/mixed runs regardless of the auto-conversion toggles.
+        Converter<Object> converter = new Converter<Object>(
+                recognizerAdapter, factory, collector, adapter, null,
+                formulaFactory, diagnostics, true, true,
+                pageTypography, OBJECT_KEY_OF, ocrRefiner);
+        converter.setDecisionSink(new Converter.DecisionSink() {
+            @Override public void onSelectionDecision(String scope, int cjkChars,
+                    int cjkMapped, boolean textEvidence, boolean singleRowText) {
+                log("selection: " + scope + " decision cjkChars=" + cjkChars
+                        + " cjkMapped=" + cjkMapped
+                        + " textEvidence=" + textEvidence
+                        + " singleRowText=" + singleRowText);
+            }
+            @Override public void onCjkSplit(int outside, int inside, int mapped) {
+                log("selection: group cjk split outside=" + outside
+                        + " inside=" + inside + " mapped=" + mapped);
+            }
+            @Override public void onCleanLine(int annotations, int replaced, int keptChars,
+                    String reason) {
+                log("selection: line annotation-excluded annotations=" + annotations
+                        + " removed=" + replaced + " keptChars=" + keptChars
+                        + " reason=" + reason);
+            }
+            @Override public void onFormulaDecision(String scope, boolean accepted,
+                    String reason) {
+                log("selection: formula decision scope=" + scope
+                        + " accepted=" + accepted
+                        + " reason=" + (reason == null || reason.isEmpty() ? "none" : reason));
+            }
+        });
+        return converter;
+    }
+
+    /** Plans one selected line on a collecting page (no real page mutation). */
+    private static SelectionBatch.Plan<Object> planSelectionLineLocked(List<Object> line)
+            throws Exception {
+        return planSelectionLineLocked(line, true, false);
+    }
+
+    private static SelectionBatch.Plan<Object> planSelectionLineLocked(List<Object> line,
+            boolean allowFormula) throws Exception {
+        return planSelectionLineLocked(line, allowFormula, false);
+    }
+
+    private static SelectionBatch.Plan<Object> planSelectionLineLocked(List<Object> line,
+            boolean allowFormula, boolean ignoreMathMask) throws Exception {
+        final CollectingPageOps collector = new CollectingPageOps();
+        Converter<Object> converter = buildSelectionConverter(collector);
+        // Explicit selection: whole-group math first (keeps 2D structure), then
+        // proven CJK text runs with math structure protected. Never flatten a
+        // math block into the wrong HWR CJK reading.
+        String previousPen = activeSourcePenName;
+        activeSourcePenName = dominantPenName(line);
+        Converter.SelectionOutcome<Object> sel;
+        try {
+            sel = converter.convertSelectionLine(line, allowFormula, ignoreMathMask);
+        } finally {
+            activeSourcePenName = previousPen;
+        }
+        Converter.Outcome outcome = sel == null ? null : sel.outcome;
+        if (outcome == null || !outcome.converted) {
+            ArrayList<Object> protectedStrokes = new ArrayList<Object>();
+            if (sel != null && sel.kept != null) {
+                for (Object o : sel.kept) if (SamsungBridge.isStroke(o)) protectedStrokes.add(o);
+            }
+            int usable = 0;
+            for (Object o : line) {
+                if (Geom.shapeOf(SamsungBridge.points(o)) != null) usable++;
+            }
+            if (!protectedStrokes.isEmpty() && protectedStrokes.size() == usable) {
+                // Whole line is math structure with no trustworthy text: keep it.
+                log("selection: line plan mode=" + sel.mode + " kept="
+                        + protectedStrokes.size() + " (whole line protected)");
+                return SelectionBatch.Plan.success("", null, null, protectedStrokes);
+            }
+            log("selection: line plan mode=" + (sel == null ? "" : sel.mode)
+                    + " total=" + line.size() + " removed=0 added=0"
+                    + " kept=" + (sel == null ? 0 : sel.kept.size())
+                    + " reason=" + (outcome == null ? "null-outcome" : outcome.error));
+            return SelectionBatch.Plan.failure(
+                    outcome == null ? "null-outcome"
+                            : (sel.mode.isEmpty() ? "" : sel.mode + ":") + outcome);
+        }
+        if (collector.removed.isEmpty() || collector.added.isEmpty()) {
+            log("selection: line plan mode=" + sel.mode
+                    + " total=" + line.size() + " removed=0 added=0"
+                    + " kept=" + sel.kept.size() + " reason=empty-plan");
+            return SelectionBatch.Plan.failure("empty-plan");
+        }
+        // Diagnostics only: counts and coverage, never user text.
+        log("selection: line plan mode=" + sel.mode
+                + " total=" + line.size()
+                + " removed=" + collector.removed.size()
+                + " added=" + collector.added.size()
+                + " kept=" + sel.kept.size()
+                + " covered=" + (collector.removed.size() + sel.kept.size()));
+        for (Object o : collector.removed) {
+            if (!SamsungBridge.isStroke(o)) {
+                return SelectionBatch.Plan.failure("non-stroke-original");
+            }
+        }
+        for (Object o : collector.added) {
+            if (!SamsungBridge.isStroke(o)) {
+                return SelectionBatch.Plan.failure("non-stroke-addition");
+            }
+        }
+        ArrayList<Object> kept = new ArrayList<Object>();
+        if (sel.kept != null) {
+            for (Object o : sel.kept) {
+                if (o == null) continue;
+                if (SamsungBridge.isStroke(o)) kept.add(o);
+            }
+        }
+        return SelectionBatch.Plan.success(outcome.text, collector.removed,
+                collector.added, kept);
+    }
+
+    private static final class CollectingPageOps implements Replacement.PageOps<Object> {
+        final ArrayList<Object> added = new ArrayList<Object>();
+        final ArrayList<Object> removed = new ArrayList<Object>();
+        @Override public boolean append(Object obj) {
+            if (obj == null) return false;
+            added.add(obj);
+            return true;
+        }
+        @Override public boolean remove(Object obj) {
+            if (obj == null) return false;
+            removed.add(obj);
+            return true;
+        }
+    }
+
+    private static boolean toolbarUnavailableLogged = false;
 
     private static void pushUndo(ArrayList<SamsungBridge.StrokeData> snapshot, List<Object> additions) {
         if (snapshot == null || snapshot.isEmpty() || additions == null || additions.isEmpty()) return;
@@ -1274,6 +3365,39 @@ public class FangSongModule implements IXposedHookLoadPackage {
      * exception class/message and the unwrapped root are logged; no ink text,
      * coordinates or other handwriting content is added.
      */
+    /**
+     * Bounded class-name-only summary for a rejected non-stroke selection.
+     * Never reads object content/geometry and never unwraps containers: the
+     * installed Notes public page API exposes container getObjectList but no
+     * safe transaction/undo model for replacing child strokes in place, so
+     * real text/image/container objects stay untouched.
+     */
+    private static String nonStrokeClassSummary(List<?> selected) {
+        if (selected == null || selected.isEmpty()) return "none";
+        LinkedHashSet<String> names = new LinkedHashSet<String>();
+        for (Object o : selected) {
+            if (o == null || SamsungBridge.isStroke(o)) continue;
+            String raw = o.getClass().getName();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < raw.length() && sb.length() < 96; i++) {
+                char c = raw.charAt(i);
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '.' || c == '$' || c == '_') {
+                    sb.append(c);
+                }
+            }
+            if (sb.length() > 0) names.add(sb.toString());
+            if (names.size() >= 4) break;
+        }
+        if (names.isEmpty()) return "none";
+        StringBuilder out = new StringBuilder();
+        for (String name : names) {
+            if (out.length() > 0) out.append(',');
+            out.append(name);
+        }
+        return out.toString();
+    }
+
     private static void logFormulaFailure(String stage, Throwable t) {
         Throwable root = t;
         int depth = 0;
@@ -1309,6 +3433,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return "";
         }
         ArrayList<ArrayList<PointF>> paths = new ArrayList<ArrayList<PointF>>();
+        ArrayList<Float> penSizes = new ArrayList<Float>();
         for (Object o : strokes) {
             if (!SamsungBridge.isStroke(o)) continue;
             PointF[] pts = (PointF[]) SamsungBridge.strokeClass().getMethod("getPoints").invoke(o);
@@ -1316,8 +3441,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             ArrayList<PointF> one = new ArrayList<PointF>(pts.length);
             for (PointF p : pts) one.add(new PointF(p.x, p.y));
             paths.add(one);
+            float ps = SamsungBridge.penSize(o);
+            if (Geom.finite(ps) && ps > 0f) penSizes.add(ps);
         }
         if (paths.isEmpty()) return "";
+        lastFormulaPenSize = FormulaTracer.clampPenSize(
+                Geom.median(penSizes, FormulaTracer.DEFAULT_PEN_SIZE));
         Class<?> hc = Class.forName(
                 "com.samsung.android.sdk.pen.recogengine.hme.SpenHmeRecognizerLatex", false, hostCl);
         Object h = null;
@@ -1330,31 +3459,93 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Renders the HME LaTeX with the Samsung renderer, then converts the
+     * rendered ink bitmap into real InkPen2 strokes (FormulaTracer skeleton
+     * polylines -> StrokeSpec -> SamsungBridge.createStroke). No bitmap/image
+     * object is ever inserted into the page; every generated object is an
+     * ordinary SpenObjectStroke that goes through the same Replacement / undo
+     * transaction as generated Chinese strokes.
+     */
+    private static String safeCategoryToken(String raw) {
+        if (raw == null) return "error";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length() && sb.length() < 32; i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                sb.append(c);
+            }
+        }
+        return sb.length() == 0 ? "error" : sb.toString();
+    }
+
     private static List<Object> buildFormulaObjectsLocked(String latex, Geom.Box box, int color)
             throws Exception {
+        // Use Samsung's actual LaTeX renderer for the visual result. Its
+        // transparent bitmap is immediately thinned and converted to ordinary
+        // InkPen2 strokes, so Notes receives editable stroke objects rather
+        // than a bitmap while the appearance stays typeset.
         Bitmap bitmap = renderFormulaBitmapLocked(latex, color, box);
-        Geom.Box target = com.ruisui.fangsong.core.FormulaPlacement.fit(
-                bitmap.getWidth(), bitmap.getHeight(), box,
-                com.ruisui.fangsong.core.FormulaPlacement.maxWidthFor(box),
-                com.ruisui.fangsong.core.FormulaPlacement.MAX_HEIGHT);
-        if (target == null) {
-            try { bitmap.recycle(); } catch (Throwable ignored) {}
-            throw new IllegalStateException("unsafe formula placement");
-        }
-        log("formula: place ink=" + Math.round(box.width()) + "x" + Math.round(box.height())
-                + " target=" + Math.round(target.width()) + "x" + Math.round(target.height())
-                + " bitmap=" + bitmap.getWidth() + "x" + bitmap.getHeight());
-        Object image;
         try {
-            image = SamsungBridge.createFormulaImage(bitmap, box, color, latex,
-                    com.ruisui.fangsong.core.FormulaPlacement.maxWidthFor(box));
-        } catch (Throwable t) {
+            int bw = bitmap.getWidth();
+            int bh = bitmap.getHeight();
+            if (bw <= 0 || bh <= 0 || bw > FormulaTracer.MAX_WIDTH
+                    || bh > FormulaTracer.MAX_HEIGHT
+                    || (long) bw * bh > FormulaTracer.MAX_PIXELS) {
+                throw new IllegalStateException("formula bitmap over trace limit "
+                        + bw + "x" + bh);
+            }
+            Geom.Box target;
+            if (selectionFormulaBound != null) {
+                // Explicit selection: keep generated formula ink inside the
+                // selection's own bounding box so neighbouring page ink can
+                // never be covered by a wide formula.
+                target = com.ruisui.fangsong.core.FormulaPlacement.fitWithin(
+                        bw, bh, box, selectionFormulaBound,
+                        com.ruisui.fangsong.core.FormulaPlacement.maxWidthFor(box),
+                        com.ruisui.fangsong.core.FormulaPlacement.MAX_HEIGHT);
+            } else {
+                target = com.ruisui.fangsong.core.FormulaPlacement.fit(
+                        bw, bh, box,
+                        com.ruisui.fangsong.core.FormulaPlacement.maxWidthFor(box),
+                        com.ruisui.fangsong.core.FormulaPlacement.MAX_HEIGHT);
+            }
+            if (target == null) throw new IllegalStateException("unsafe formula placement");
+            int[] pixels = new int[bw * bh];
+            bitmap.getPixels(pixels, 0, bw, 0, 0, bw, bh);
+            byte[] mask = new byte[bw * bh];
+            int ink = 0;
+            for (int i = 0; i < pixels.length; i++) {
+                if ((pixels[i] >>> 24) >= 32) {
+                    mask[i] = 1;
+                    ink++;
+                }
+            }
+            if (ink == 0) throw new IllegalStateException("formula bitmap has no ink");
+            float penSize = FormulaTracer.clampPenSize(lastFormulaPenSize);
+            List<StrokeSpec> specs = FormulaTracer.toStrokeSpecs(
+                    FormulaTracer.traceMask(mask, bw, bh), bw, bh, target, color, penSize);
+            ArrayList<Object> out = new ArrayList<Object>(specs.size());
+            int points = 0;
+            for (StrokeSpec spec : specs) {
+                Object stroke = SamsungBridge.createStroke(spec);
+                if (!SamsungBridge.isStroke(stroke)) {
+                    throw new IllegalStateException("formula object is not a stroke");
+                }
+                out.add(stroke);
+                points += spec.xs.length;
+            }
+            if (out.isEmpty()) throw new IllegalStateException("formula produced no strokes");
+            log("formula: vector strokes=" + out.size() + " points=" + points
+                    + " penSize=" + penSize + " path=latex-trace"
+                    + " place ink=" + Math.round(box.width()) + "x" + Math.round(box.height())
+                    + " target=" + Math.round(target.width()) + "x" + Math.round(target.height())
+                    + " bitmap=" + bw + "x" + bh);
+            return out;
+        } finally {
             try { bitmap.recycle(); } catch (Throwable ignored) {}
-            throw t;
         }
-        ArrayList<Object> out = new ArrayList<Object>();
-        out.add(image);
-        return out;
     }
 
     private static Bitmap renderFormulaBitmapLocked(String latex, int color, Geom.Box box)
@@ -1467,9 +3658,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 out.end[i] = e;
                 map.append(i).append(":").append(out.text.charAt(i)).append("=").append(s).append("-").append(e).append(" ");
             }
-            log("recog: added=" + added + " text=\"" + out.text + "\" map=" + map);
+            log("recog: added=" + added + " textLen=" + out.text.length()
+                    + " mappedChars=" + len);
         } else {
-            log("recog: added=" + added + " text=\"\"");
+            log("recog: added=" + added + " textLen=0");
         }
         return out;
     }
@@ -1553,7 +3745,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 //                  String broadcastPermission, Handler, int flags)
                 // RECEIVER_EXPORTED (not a public compile-time symbol in the
                 // old android-23 compile SDK) is required for the separate
-                // module-app ControlActivity process to reach this receiver.
+                // module-app control UI process to reach this receiver.
                 // broadcastPermission limits senders to holders of the
                 // signature-level module permission; third-party apps cannot
                 // toggle/undo or query state. Fail closed if either API is absent.
@@ -1593,13 +3785,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 if (ControlProtocol.OP_STATUS.equals(op)) {
                     String state = "auto=" + autoEnabled + ",inkStyle=" + inkStyle.key
                             + ",handStyle=" + handStyle.key
-                            + ",mixed=" + mixedEnabled + ",formula=" + formulaEnabled;
+                            + ",mixed=" + mixedEnabled + ",formula=" + formulaEnabled
+                            + ",selectionMode=" + selectionMode;
                     Bundle values = new Bundle();
                     values.putBoolean(ControlProtocol.EXTRA_AUTO, autoEnabled);
                     values.putString(ControlProtocol.EXTRA_INK_STYLE, inkStyle.key);
                     values.putString(ControlProtocol.EXTRA_HAND_STYLE, handStyle.key);
                     values.putBoolean(ControlProtocol.EXTRA_MIXED, mixedEnabled);
                     values.putBoolean(ControlProtocol.EXTRA_FORMULA, formulaEnabled);
+                    values.putString(ControlProtocol.EXTRA_SELECTION_MODE, selectionMode);
                     self.setResultCode(ControlProtocol.RESULT_HANDLED);
                     self.setResultData(state);
                     self.setResultExtras(values);
@@ -1610,6 +3804,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 } else if (ControlProtocol.OP_ON.equals(op) || ControlProtocol.OP_OFF.equals(op)) {
                     boolean enable = ControlProtocol.OP_ON.equals(op);
                     autoEnabled = enable;
+                    conversionSettings.enabled = true;
+                    conversionSettings.auto = enable;
+                    if (SelectionMode.isAreaMode(selectionMode)) {
+                        // Area mode pauses auto conversion; remember the user's
+                        // choice so turning the switch off restores it exactly.
+                        autoEnabledBeforeArea = enable;
+                        autoRestoreCaptured = true;
+                    }
                     saveAutoLocked(enable);
                     clearPendingAddedLocked();
                     if (enable) {
@@ -1673,7 +3875,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         || ControlProtocol.OP_FORMULA.equals(op)) {
                     boolean formulaOp = ControlProtocol.OP_FORMULA.equals(op);
                     boolean enable = intent.getBooleanExtra(ControlProtocol.EXTRA_VALUE, false);
-                    if (formulaOp) formulaEnabled = enable; else mixedEnabled = enable;
+                    if (formulaOp) {
+                        formulaEnabled = enable;
+                        conversionSettings.formula = enable;
+                    } else {
+                        mixedEnabled = enable;
+                    }
                     saveBoolLocked(formulaOp ? "formula" : "mixed", enable);
                     Bundle values = new Bundle();
                     values.putBoolean(ControlProtocol.EXTRA_MIXED, mixedEnabled);
@@ -1682,6 +3889,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     self.setResultData("mixed=" + mixedEnabled + ",formula=" + formulaEnabled);
                     self.setResultExtras(values);
                     log("op " + op + " -> mixed=" + mixedEnabled + " formula=" + formulaEnabled);
+                } else if (ControlProtocol.OP_SELECTION_MODE.equals(op)) {
+                    String key = intent.getStringExtra(ControlProtocol.EXTRA_VALUE);
+                    if (!SelectionMode.isKnownKey(key)) {
+                        Bundle values = new Bundle();
+                        values.putString(ControlProtocol.EXTRA_SELECTION_MODE, selectionMode);
+                        self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                        self.setResultData("selectionMode=" + selectionMode + " rejected");
+                        self.setResultExtras(values);
+                        log("selectionmode rejected: " + key);
+                        return;
+                    }
+                    setSelectionModeLocked(key);
+                    Bundle values = new Bundle();
+                    values.putString(ControlProtocol.EXTRA_SELECTION_MODE, selectionMode);
+                    self.setResultCode(ControlProtocol.RESULT_HANDLED);
+                    self.setResultData("selectionMode=" + selectionMode);
+                    self.setResultExtras(values);
+                    log("op " + op + " -> selectionMode=" + selectionMode);
                 } else if (ControlProtocol.OP_UNDO.equals(op)) {
                     String undo = doUndoLocked();
                     Bundle values = new Bundle();

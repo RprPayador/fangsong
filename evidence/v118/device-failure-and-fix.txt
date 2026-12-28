@@ -1,0 +1,408 @@
+Real-device failures observed on the coordinator test install of earlier v118
+(coordinator test copy only; no note database read/write by this worker):
+
+A. Toolbar ConstraintLayout crash (fixed in revised v118):
+   12-19 02:01:08.817 log: "toolbar: selection entry added container=ConstraintLayout label=仿宋:关闭"
+   12-19 02:01:08.889 crash: java.lang.RuntimeException: All children of ConstraintLayout
+     must have ids to use ConstraintSet
+     at androidx.constraintlayout.widget.ConstraintSet.clone
+     at ...HwToolbarOrderManager.connectConstraint
+     at ...HwToolbarOrderManager.applyGapMargin
+     at ...HwToolbarOrderManager$1.onLayoutChange
+   Cause: earlier build added the Button via HwToolbarMenu.onInflated with no view id and no
+   ConstraintLayout.LayoutParams/chain membership.
+   Fix (source/static only): hook HwToolbarOrderManager.buildItemViewByOrder after; add Button with
+   View.generateViewId(), ConstraintLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT), and extend
+   mChainViewIds via ToolbarChain.appendUnique so both horizontal/vertical connectConstraint chains
+   include it. HwToolbarMenu.onInflated child-add path removed. Not yet device-verified.
+
+B. Selection listener registration failure (fixed by removing native registration):
+   12-19 02:01:07.879 log: "selection listener unavailable (fail-closed): InvocationTargetException: null"
+   (the target exception was not unwrapped by the earlier build's log).
+   Fix (source/static only): no longer calls SpenWNote.registerObjectSelectedEventListener and does
+   not create a SpenWNote$ObjectSelectedEventListener proxy. Instead observes the host's public
+   SpenObjectSelectListenerImpl.onObjectSelected(ArrayList,ArrayList,boolean) after-hook and tracks
+   native selection tool type through WritingToolManager.setSelectionSettingInfo /
+   HwSettingPresenter.getSettingSelectionInfo().type before SelectionPolicy checks. Not yet
+   device-verified.
+
+Both entries are real-device failures of the prior candidate; revised candidate has only
+source/JVM/static/build evidence until the coordinator installs it and reproduces real UI flows.
+Additional defensive fix in the revised candidate (not a separately observed device error):
+SelectionBinding resolves callback object wrappers to the live page.getObjectList() instances by
+public object id/runtime handle before SelectionBatch's single Replacement transaction, so fresh
+SDK wrapper instances cannot cause false object-not-on-live-page rejection or removal mismatch.
+
+C. Toolbar width/clipping failure (fixed in this revision):
+   Real device (SM-X900, PID 29055, coordinator test copy of 《9.偏导》): the module Button
+   stretched the 84px vertical side toolbar container to 176px and the native icons were
+   centered at x=56..120 and clipped; the added button also sat at the end of the chain, so
+   the user had to scroll to reach it. dumpsys activity top showed
+   AllSideToolbarContainerLayout / LinearLayout / horizontal ScrollView width 84px while the
+   inner vertical ScrollView and the menu ConstraintLayout became 176px.
+   Fix (source/static only, not yet device-verified): the entry now inflates Notes' own
+   R$layout.comp_btn_selection_type (ComposerImageClickButton style, 32dp item / 24dp icon), so
+   it occupies the same size as a native toolbar icon and cannot widen either bar. It is
+   inserted with ToolbarChain.insertAfter(chain, R$id.hw_toolbar_selection, id) right next to
+   the native selection item (front of chain when the anchor is absent, so it is always visible
+   without scrolling). Descendant ids of the inflated layout are cleared to NO_ID and the
+   container is guarded by everyChildHasId() so ConstraintSet.clone can never see an id-less
+   child. A one-shot log "toolbar: entry size=WxH parent=WxH" reports the real measured size.
+
+D. One-switch selection mode (fixed in this revision):
+   Previously the user had to set the module shape (rect or lasso) AND the native selection tool
+   to the same shape. Real device evidence: rect and lasso both triggered correctly but needed
+   double configuration. The toolbar entry is now a single on/off switch (no text label; state is
+   exposed through content description, alpha and selected) that accepts both native rectangle
+   and lasso results while ON, pauses auto conversion while ON, and on OFF restores the auto
+   preference captured when it was switched on (autoEnabledBeforeArea). Legacy stored values
+   rect/lasso are still honoured by SelectionMode and the control page.
+
+E. Selection page-list misclassification (fixed in this revision):
+   Real device: box-selecting about two lines on page 1 of the copy produced
+   "selection: callback mode=rect type=SELECT_TYPE_RECTANGLE pages=76 objects=76" and then
+   "selection: action rejected reason=cross-page-or-no-page"; a real lasso on page 2 produced
+   pages=62 objects=62 with the same rejection. The native callback therefore reports one page
+   entry per selected object, and entries can be fresh wrappers of the same page.
+   Fix (source/static only): new core/SelectionPages merges repeated page references by proven
+   page identity (same wrapper / same native runtime handle / same page id) and, when identity is
+   unusable, by verified page/object correspondence (that page's own getObjectList() contains
+   every selected object; wrappers with identical object content also merge). SelectionPolicy
+   then sees the real distinct page count. Selections that no single page fully holds, or that
+   resolve to more than one distinct holder page, still return cross-page and leave all ink
+   untouched. Regression tests cover 76/76, 62/62, alias wrappers, true cross-page and
+   page/object mismatch.
+
+F. Selection page merge cost (fixed in this revision):
+   Review finding: the first SelectionPages version ran pagesHoldingAll() unconditionally whenever
+   rawCount>1, both in the callback log and again at commit. With 76 selected strokes, 76 page
+   references and a ~1320-object page that meant millions of reflective calls on the main thread.
+   Fix (source/static only): the callback log now uses the identity-only overload (zero page
+   reads). The content fallback only runs when page identity is unusable and more than one
+   distinct wrapper remains, reads each distinct wrapper at most once (object-key index cached per
+   wrapper), is bounded by MAX_CONTENT_PAGES=4 / MAX_LIVE_OBJECTS=8192, and runs exactly once on
+   the commit path. Two-page-spread selection on the second visible page is accepted only when the
+   page isValid() and every selected object is proven live on that page; closed/stale pages and
+   true cross-page selections are still rejected.
+
+G. Explicit math selection flattened into wrong CJK (fixed in this revision):
+   Real device (test copy of 《9.偏导》 page 2): lasso selection of one formula group
+   (1765,1198)-(2019,1276), pages=34->1, one transaction 34->66, undoDepth=1, but the result was
+   a partial formula plus wrong HWR Chinese ("加强加的和"): HWR read the top 4 strokes as "lim"
+   and the next 30 as CJK; the two spatial lines were traced separately (18 and 10 strokes) and
+   the rest was written back as CJK glyphs.
+   Fix (source/static only): core/SelectionMath detects stacked 2D math structure (small
+   supra/subscript bound to a larger glyph; fraction bar with ink above and below) and expands
+   the protected cluster to adjacent math strokes. Explicit selection now calls
+   SelectionBatch.Planner.planGroup before spatial line splitting, so a math-dominant selection
+   goes to whole-group HME first (keeping fractions/limit stacks). If the whole-group HME result
+   is credible (math command/token, FormulaGate plausible) the whole group is replaced in one
+   transaction; if it is not credible, the selection fails closed with
+   "math-group-untrusted-keep-ink" and keeps every original math stroke. For genuine CJK+formula
+   mixed selections (math not dominant), per-line planning converts CJK text runs while protecting
+   the math cluster (Plan.kept), never writing the wrong CJK reading over math ink.
+
+H. Ordinary numbered heading rejected as formula (fixed in this revision):
+   Real device: a rectangle around the numbered title produced 17/17, page 1, HWR "2、内去,外点..";
+   PP-OCRv5 aligned one char, but digits/punctuation were treated as a formula segment and
+   "mixed formula latex not plausible" rejected the whole area. Fix (source/static only):
+   core/MixedFormulaPlanner.plan(..., formulaSegmentsAllowed=false) treats digits, letters and
+   punctuation as ordinary untouched text when no proven 2D math structure exists, so normal CJK
+   runs convert and numbering/punctuation stay as ink; the explicit selection path
+   (Converter.convertTextRunsOnly) uses this text-only plan, and whole-group HME is skipped for
+   CJK lines without stacked structure.
+
+I. Area-mode OCR not prewarmed (fixed in this revision):
+   Real device: first selection OCR returned main-thread-not-ready before the :ocr process was
+   bound. Fix (source/static only): warmOcrForAreaLocked() calls ensureBound()+warmUp() in the
+   background when the area switch turns on or the toolbar appears in the editor, and
+   prefetchSelectionOcrLocked() queues the selected line images during the 350ms settle window.
+   Main-thread OCR wait remains capped at MAIN_THREAD_WAIT_MS=200.
+
+J. Math group partially converted (fixed in this revision):
+   Real device: the 34-stroke limit expression lasso still split into 4 strokes read as "lim" plus
+   30 strokes read as CJK, and wrote back removed=17 added=39 keptMathStrokes=17, so math was still
+   partly destroyed. Fix (source/static only): SelectionMath.analyze() exposes boundCount (only a
+   bound super/subscript or a fraction bar counts), and Converter keeps the WHOLE group when the
+   math cluster is proven but the whole-group HME result is not credible ("math-keep"), including
+   the neighbouring baseline and subscript rows. SelectionBatch accepts a kept-only group plan, so
+   the page is untouched and the log reads "selection: action kept math structure".
+
+K. 134-stroke two-line mixed selection sent to HME (fixed in this revision):
+   Real device: a rectangle over two real mixed rows was treated as math-group-untrusted and the
+   commit took 17.5s. Fix (source/static only): MAX_WHOLE_STROKES = FormulaGate.MAX_STROKES (64)
+   and spatialRows() <= 2 are hard limits for whole-group HME; anything larger is never sent as one
+   expression. Protected clusters are computed locally so credible CJK runs still convert in one
+   transaction (the 100+ stroke regression stays under 5s in JVM).
+
+L. One missed stroke failed an 87-stroke lasso (fixed in this revision):
+   Real device: partial-coverage rejected the whole area because one stroke was not in the HWR map.
+   Fix (source/static only): withUnmappedProtected() protects every unmapped stroke, textRuns()
+   bridges a gap only when all skipped strokes are protected, and buildCjkRun receives only the
+   mapped strokes, so the area converts and the missed stroke is never removed.
+
+M. Plain numbered heading vetoed by geometry (fixed in this revision):
+   Real device: "9. 多元函数的连续性" (34 strokes) returned group-not-convertible after 0.46s with no
+   math content. Fix (source/static only): geometry alone never vetoes text; boundCount (not bands)
+   is the math evidence, compact() rejects wide clusters, and isPlainTextReading() routes ordinary
+   CJK/numbering readings to the HWR+OCR text plan. A simple 5-stroke "x=1" selection (HWR "X= 1")
+   now qualifies through its relation token and is sent to HME.
+
+N. Partial-coverage contract mismatch (fixed in this revision):
+   PID 30651 logs 06:58:09/06:58:42/06:59:44/07:00:43: line plans reported kept=0 and SelectionBatch
+   failed line-N-partial-coverage. Root cause: the converter reported only the protected math mask
+   as kept, leaving non-CJK / skipped / unmapped strokes out of both originals and kept.
+   Fix (source/static only): convertSelectionLine now returns kept as the exact complement of the
+   replaced originals (still disjoint, still covering the line), and line diagnostics log
+   total/removed/added/kept/covered counts without user text.
+
+O. Pure 2D expression split into independent per-line formulas (fixed in this revision):
+   PID 30651 07:01: seam between lines produced two independent formulas and the second widened
+   past the selection over neighbouring ink (undone by user). Fix (source/static only):
+   Converter.convertSelectionGroup and module planSelectionGroupFormulaLocked treat any strong 2D
+   math cluster (boundCount>=2) as one group before line splitting: outside genuine CJK text is
+   converted while the cluster is protected; otherwise whole-group HME (<=64 strokes and <=2
+   rows) replaces the whole group or keeps the whole group (math-keep). Once a group is math,
+   per-line formulas are disabled (allowFormula=false). FormulaPlacement.fitWithin clamps generated
+   formula ink inside the selection bounding box so adjacent ink cannot be covered.
+
+P. Cold-start selection switch lost auto preference (fixed in this revision):
+   PID 30651 cold start loaded auto=true selectionMode=on, then the first switch-off logged
+   autoEnabled=false. Fix (source/static only): loadSettingsLocked initializes
+   autoEnabledBeforeArea from the loaded auto preference and tracks autoRestoreCaptured, so
+   switching off restores the persisted auto preference in both true and false cases.
+
+Q. Nested-limit math split by line (fixed in this revision):
+   PID 14156 07:13: 29-stroke nested limits reported strong=false bound=8 rows=2, were split into
+   4+25 strokes and each line converted by HME (78 strokes written, first lim overlapping x->x0);
+   34-stroke version with an adjacent CJK connector also split; 89-stroke 4-row selection wrote
+   184 strokes of fragment formulas + CJK. Root cause: analyze() vetoed bound evidence when the
+   grown cluster exceeded MAX_CLUSTER_WIDTH_RATIO, and per-line planning was the fallback.
+   Fix (source/static only): analyze() treats boundCount>=2 as strong regardless of width;
+   SelectionMath.hasMathContext(strokes) gates the whole selection when any bound ink or >=4
+   stacked pairs exist. Group planning runs before line splitting: outside genuine CJK text is
+   converted while the cluster is protected; otherwise whole-group HME (<=64 strokes and <=2
+   rows) replaces the whole group or keeps it (math-keep). Once a selection has math context,
+   line plans get allowFormula=false so sub-lines cannot become independent formulas or rewrite
+   math ink as CJK. Diagnostic log reports only geometry counts (strokes/bound/strong/rows/
+   cluster bbox), no user content.
+
+R. Wrong glyph write-back after coverage fix (fixed in this revision):
+   PID 14156 07:16: 134-stroke mixed rectangle and 34-stroke numbered title passed coverage but
+   wrote wrong characters (a single glyph split into two characters). Fix (source/static only):
+   core/TextRunGuard checks each recognized character's own ink box (glyph-like size and
+   aspect ratio, neighbour overlap <=30%) before replacement; rejected characters keep original
+   ink while accepted neighbours still convert.
+
+S. Neighbouring connector rewritten as math (fixed in this revision):
+   PID 25490 07:45:12: 34 strokes = double limit + connector "和"; whole-group HME rewrote the
+   connector as a prime ("2'"). Fix (source/static only): SelectionMath.separatedOutside marks
+   non-cluster strokes whose ink box is fully separated from the math cluster; a strong cluster
+   with separated neighbour ink sends only cluster strokes to HME and keeps the neighbour
+   untouched (mode "formula+kept"). Interspersed non-cluster strokes still keep the whole group.
+
+T. Numbered CJK text rewritten by HME (fixed in this revision):
+   PID 25490 07:45:22 "8. 二次极限" (19 strokes, bound=3, OCR aligned) became "=12*2/p_R", and
+   07:43:23 "9. 多元函数的连续性" (34 strokes, bound=19) was kept whole as math. Fix
+   (source/static only): SelectionMath.textDominantReading treats a reading with >=70% CJK
+   characters and a math cluster below 25% of strokes as text; both the module group planner and
+   Converter.convertSelectionGroup short-circuit to the text plan, so numbering/punctuation ink is
+   preserved and HME is not called. Pure 21/29-stroke formulas keep converting whole (device
+   verified) because their readings are non-CJK.
+
+U. Geometric cluster splitting broke a trusted expression (fixed in this revision):
+   PID 15636 07:59: 29-stroke pure double limit was split by separatedOutside into "f(x,y)" and
+   part of the limit strokes (21->43, 8 kept, double subscripts merged); the 34-stroke
+   "double limit + 和" group had its cluster cover all 34 strokes and still wrote 和 as a prime.
+   Fix (source/static only): the geometric subset write-back path ("formula+kept") is removed and
+   the r7 whole-group HME path is restored, so a trusted expression is always sent as all its
+   strokes. Mixed groups never rewrite math ink from a CJK reading; when the cluster covers the
+   whole selection the group is kept unchanged.
+
+V. CJK lines sent to HME (fixed in this revision):
+   PID 15636 07:59 "8. 二次极限" (19 strokes, OCR aligned) became math symbols, and 08:01 the
+   34-stroke numbered CJK heading was written as 56 math strokes. Fix (source/static only): both
+   the single-line and the group planners run HWR/OCR first; any CJK character with a real stroke
+   mapping (or a text-dominant reading) is text evidence, so HME is never attempted and the text
+   plan (with TextRunGuard per-character verification) is used. Pure formulas read as non-CJK and
+   keep the whole-group HME path that the device verified for 21/29 strokes.
+
+W. Single-row CJK lines held back as untrusted math (fixed in this revision):
+   PID 27081 08:09: 19-stroke "8. 二次极限" logged group math-context strokes=19 bound=3
+   strong=true, OCR aligned one char, then "group plan keep-whole mode=math-keep" with no text
+   converted; the 34-stroke numbered heading behaved the same (bound=19). Root cause:
+   textDominantReading needs >=70% CJK characters AND a math cluster under 25% of strokes; with
+   only one OCR-aligned character the CJK share was far below 70% and the geometric cluster covered
+   most strokes, so neither condition held.
+   Fix (source/static only): SelectionMath.singleRowTextLine treats a reading with >=2 CJK
+   characters on a single spatial row as ordinary text (real stacked math spans rows). Both the
+   module group planner and Converter.convertSelectionGroup short-circuit to the text plan, which
+   converts only characters with a proven stroke map and keeps the rest via TextRunGuard. New
+   decision logging reports cjkChars/cjkMapped/textDominant/singleRowText counts only, never the
+   recognized text.
+
+X. Invalid device sample (no code change on this basis):
+   After the v10 install a retry with the old coordinates selected only 6 strokes because the page
+   had scrolled; the log showed group reading decision cjkChars=0. That is not a CJK test case and
+   no algorithm change was made from it. The decision log now includes objects=<n> so a real sample
+   can be recognised by objects=19/34 together with cjkChars>0, and regression
+   testSelectionEvidenceRulesV118 pins that an empty or latin-only reading never becomes a text line
+   while the same geometry with a CJK reading does.
+
+Y. Text-decided single-row lines still kept whole by geometry mask (fixed in this revision):
+   PID 19563 09:00: 20/35-stroke titles logged singleRowText=true and "group plan text", but the
+   line plan reused the geometry math mask and returned "keep whole line protected" (kept=20/35);
+   the independent 34-stroke title at 09:03 did the same. Fix (source/static only): the module
+   marks a text-decided group and passes ignoreMathMask=true to Converter.convertSelectionLine,
+   which then protects only unmapped strokes and characters rejected by TextRunGuard. Mapped
+   characters convert, stray intersecting/annotation strokes stay as ink.
+
+Z. Fake CJK inside the math cluster vetoed whole-group HME (fixed in this revision):
+   PID 19563 09:00:46: an accurate 29-stroke double limit read back with 2 CJK characters whose
+   ink lies inside the math cluster, so it was kept whole instead of converting like r7. Fix
+   (source/static only): SelectionMath.cjkEvidenceSplit counts CJK characters outside vs inside
+   the cluster; only outside CJK (or a text-dominant reading) is independent text evidence. Fake
+   inside-cluster CJK no longer blocks a credible whole-group HME. Genuine mixed 2D math plus
+   outside text (the 34-stroke formula + connector case) is conservatively kept whole, with no
+   geometric subset write-back. New log line reports outside/inside/mapped counts only.
+
+AA. Grown cluster swallowed the connector (fixed in this revision):
+   PID 31442 09:14:35: 34-stroke double limit + connector logged cluster=351x91, outside=0,
+   inside=3, and credible HME (latexLen=69) wrote 81 strokes with the connector as "2'". The
+   grown cluster flooded over the whole expression. Fix (source/static only):
+   SelectionMath.cjkEvidenceSplit now classifies CJK characters against the bound math anchor
+   box (mathMask strokes: super/subscript bindings or a fraction bar), not the grown cluster.
+   A character overlapping the anchor is fake CJK (inside); a character outside it is independent
+   text evidence (outside>=1) and the group is conservatively kept whole. Pure 29-stroke formula
+   still has outside=0 and converts whole (device-verified 67-char latex / 77 strokes).
+
+AB. Long intersecting line in a title blocked all conversion (fixed in this revision):
+   PID 31442 09:00/09:03: 20/35-stroke titles with a long intersecting line logged
+   singleRowText=true but stayed fully kept. Fix (source/static only): TextRunGuard now does a
+   two-pass check: first size/aspect rejection (the oversized character formed by the long line is
+   rejected on its own), then overlap only among size-accepted characters. The unmapped long line
+   stays protected ink while the mapped glyphs convert.
+
+AC. Annotation line corrupted neighbouring character readings (fixed in this revision):
+   PID 8213 09:21:48: a 35-stroke title with one independent diagonal line across the row was
+   read with cjk=9/mapped=9 and written back as 29 removed / 63 added, changing the text
+   ("多兔函数的连续…" instead of "多元函数的连续性"); 09:21:42 the 20-stroke header with the same
+   long line was kept whole. Fix (source/static only): SelectionMath.annotationMask flags strokes
+   that are long, straight (>=0.95) and pass within tolerance of >=3 other strokes' paths; on the
+   already-decided single-row text path such strokes are excluded from the HWR/OCR input and the
+   remaining clean ink is re-read. Annotation strokes are always kept as ink and never removed,
+   the per-character TextRunGuard and mapping rules are unchanged, and a clean reading without
+   text evidence keeps the whole line instead of guessing. Coverage stays exact
+   (removed + kept == line) and the new log line reports annotation/removed/kept counts only.
+
+AD. Re-reading after removing the annotation still wrote wrong text (fixed in this revision):
+   PID 17213 09:31:24 a 20-stroke header with one crossing line re-read with annotations=1
+   removed=17 added=28 kept=3 and changed the last character; 09:31:32 a 35-stroke title
+   re-read with OCR count mismatch, annotations=1 removed=32 added=65 kept=3 and split one glyph
+   into two. Neither annotation removal, OCR count alignment nor applied=true is evidence of a
+   correct write. Fix (source/static only): an annotated single row is now kept whole - the
+   annotation stroke and every character stay exactly as drawn and nothing is written back. The
+   clean-ink re-read write path was removed, and the log reports
+   "selection: line annotation-excluded annotations=N removed=0 keptChars=N reason=annotation-line"
+   with counts only. Rows without an annotation, pure formulas, mixed groups and the erase path are
+   unchanged.
+
+AE. Toolbar entry interaction redesign (user correction, source/static only):
+   The entry was previously placed next to the native selection tool in a horizontal chain
+   (parent=204x68). It is now appended at the end of the real toolbar chain (bottom of the
+   vertical button list), and the container may also be a vertical LinearLayout. The main tap
+   region is a master conversion switch ("仿宋开/关" with accessibility description) and a small
+   arrow region opens a PopupWindow anchored below the real toolbar item with rows for master,
+   auto-stop conversion, formula conversion, selection conversion and preferred selection tool
+   (rectangle/lasso). Every change is persisted immediately in the fangsong preferences. Legacy
+   control ops stay compatible and sync the same settings; master off gates auto and selection
+   conversion while remembering the auto/formula preferences. No floating overlay entry, no
+   Activity shortcut, no foreground stealing.
+
+AF. Toolbar detail entry undiscoverable / panel invisible (user feedback, fixed in r20, source/static only):
+   User feedback on r19 candidate 1e81690f: "哪有详情页啊，只有开和关啊". The real device
+   hierarchy showed the entry at the end of the vertical toolbar scroll chain around
+   y=1972..2040 while the visible viewport ended at 1688 (only reachable after scrolling to the
+   bottom), and inside the entry the main text was about 58x42px while the detail area was only a
+   16x26px bare "▾". Fix (source/static only): the entry stays at the end/bottom of the real
+   vertical toolbar chain with the 68px toolbar width, but the same real toolbar item is now a
+   two-section control: (1) main region "仿宋 开/关" (9sp bold, distinct dark-green on / dark-gray
+   off background, accessibility "仿宋转换：开/关，点击切换") that only toggles the master switch
+   and never opens details or changes selection/formula settings; (2) a full-width explicit
+   "详情 ▾" button below it (11sp bold, 48px high, light background/divider, accessibility
+   "展开仿宋转换详情") that only toggles the settings panel. Total entry size is 68x112px
+   (main 68x64 + detail 68x48, inside the allowed 104..116px height range) and the layout log now
+   reports entry/main/detail actual sizes. The anchored PopupWindow now has the title
+   "仿宋转换设置", five rows (master, auto-stop, formula, selection, preferred rect/lasso) with
+   >=48dp touch height and explicit 开/关 plus ●/○ marks, persists immediately, ignores invalid
+   preference values, measures its content and visible window bounds, positions to the right of
+   the anchor with left fallback and clamps both axes (PanelLayout.position), and uses
+   showAtLocation with focusable/outsideTouchable/ColorDrawable background/OnDismissListener so
+   outside tap or back closes it without passing through, switching pages or pausing background
+   work. Tests: bash test.sh -> 7423 assertions passed (no regression from 7352) plus static
+   checks toolbar_visibility_r20 and toolbar_prefs_persistence_r20; bash build.sh ->
+   build/fangsong-p0.apk 23,708,488 bytes, SHA-256
+   426a45036dddeb0c1c2ed49a2a93306e489fd2c5f230076b890c3be814c4c096, versionCode 118 /
+   versionName 6.0-safety-r20, same signing cert e055b368...fe70. Not installed, not touched,
+   and not device-verified in this round.
+   r20 follow-up (source/static only): applyConversionSettingsLocked used to save the master-off
+   runtime gate (autoEnabled=false/formulaEnabled=false) into the auto/formula preferences, so a
+   Notes restart with master off erased the user's auto/formula choices. It now persists
+   conversionSettings.auto and conversionSettings.formula (desired preferences) while runtime
+   autoEnabled/formulaEnabled stay gated false via ConversionSettings.runtimeAutoEnabled()/
+   runtimeFormulaEnabled() when master is off; loadSettingsLocked behavior is unchanged. Added
+   JVM regression testConversionPreferencePersistenceR20 proving off -> reload -> on preserves
+   auto/formula/selection while off stays blocked, plus static check
+   toolbar_prefs_persistence_r20. Rebuilt APK keeps versionCode 118 / versionName 6.0-safety-r20,
+   23,708,488 bytes, new SHA-256 426a45036dddeb0c1c2ed49a2a93306e489fd2c5f230076b890c3be814c4c096;
+   all r20 toolbar changes remain intact. Still not installed, not touched, not committed.
+
+
+AG. r20 ordinary 26-stroke selection unchanged (fixed in r21, source/static only):
+   User feedback: after enabling selection in the detail panel and selecting
+   handwritten ink with native rectangle/lasso, nothing happens. Installed r20
+   log: callback objects=26, group plan text strokes=26 strong=false bound=0
+   rows=1, recog added=26 textLen=19 mappedChars=19, ocr applied=false
+   reason=ocr_count_mismatch changed=0, line decision cjkChars=0 cjkMapped=0
+   textEvidence=false singleRowText=false, line plan mode=math-keep kept=26,
+   action kept math structure keptMathStrokes=26. Root cause: OcrTextAligner
+   rejected at count mismatch/no_cjk before OCR could rescue a real CJK line,
+   then an optional unproven HME attempt returned null and convertSelectionLine
+   returned math-keep unconditionally. Fix (source/static only):
+   convertSelectionLine now passes simpleFormula evidence separately from
+   stacked geometry so a credible HME result without a backslash command or 2D
+   geometry converts; if HME is null/untrusted, only proven strong 2D math
+   (probe.strong && boundCount>=2) keeps the whole line, otherwise planning
+   falls through to the text plan; duplicate HME attempts are suppressed.
+   OcrTextAligner adds a conservative single-row whole-line spatial fallback
+   (high line/per-char confidence and margin, CJK-only visible text, inverse
+   LineImage x mapping to ordered contiguous stroke groups, every stroke covered
+   once, glyph-size/order checks via TextRunGuard; ambiguity keeps ink) producing
+   a normal Recognition map for the existing text/Replacement/undo path.
+   Formula null reasons and OCR fallback accept/reject categories are logged
+   without recognized text. Regression: testSelectionOcrFallbackR21 and
+   testSelectionFormulaFallbackR21 (26-stroke convert once + coverage + one
+   undo restore, HME null not math-keep, simple credible HME, strong 2D and
+   mixed group keep, ambiguous OCR keeps ink).
+
+AH. contains-non-stroke single-object selection (inspected, r21 source/static only):
+   Installed r20 log: callback objects=1 then action rejected
+   reason=contains-non-stroke selected=1 strokes=0. Read-only inspection of the
+   installed Notes APK confirms public final SpenObjectContainer extends
+   SpenObjectBase with public getObjectList(), but the module's single
+   Replacement transaction and undo snapshot only handle SpenObjectStroke
+   originals; there is no safe public page/undo API to replace child strokes of
+   a container without removing non-stroke siblings or restoring the container.
+   Fix (source/static only): no unwrapping; real text/image/container objects
+   stay untouched and the rejection log now includes nonStrokeClasses=<bounded
+   class names only>, with no content, id, geometry or text.
+
+AI. r21 build/test (source/static only, not installed, no device UI actions):
+   bash test.sh -> OK: 7467 assertions passed + static checks
+   selection_ocr_fallback_r21, formula_fallthrough_r21,
+   nonstroke_class_log_r21; bash build.sh -> build/fangsong-p0.apk
+   23,712,584 bytes, SHA-256
+   8189a6d88caab9b89b2624c859c1d5111a3b043b5eead6e25ff13929005f6326,
+   versionCode 118 / versionName 6.0-safety-r21, same signing cert
+   e055b368fbabdc0ccf3390fcc2f670ad025ea0f43b06b88d64417b69a6d9fe70;
+   tools/ocr/check_android_packaging.sh passed.

@@ -1,0 +1,14 @@
+Name
+----
+AndroidManifest.xml
+assets/glyphs.txt
+assets/ocr/SHA256SUMS
+assets/ocr/ppocrv5_dict.txt
+assets/ocr/ppocrv5_mobile_rec.onnx
+assets/xposed_init
+classes.dex
+lib/arm64-v8a/libonnxruntime.so
+lib/arm64-v8a/libonnxruntime4j_jni.so
+META-INF/KEY.SF
+META-INF/KEY.RSA
+META-INF/MANIFEST.MF

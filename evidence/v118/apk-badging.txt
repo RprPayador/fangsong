@@ -1,0 +1,4 @@
+package: name='com.ruisui.fangsong' versionCode='118' versionName='6.0-safety-r24' platformBuildVersionName='6.0.1' platformBuildVersionCode='23'
+sdkVersion:'24'
+targetSdkVersion:'33'
+uses-permission: name='com.ruisui.fangsong.permission.CONTROL'

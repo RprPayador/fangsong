@@ -1,0 +1,3 @@
+package: name='com.ruisui.fangsong' versionCode='116' versionName='6.0-safety-r17' platformBuildVersionName='6.0.1' platformBuildVersionCode='23'
+sdkVersion:'24'
+targetSdkVersion:'33'

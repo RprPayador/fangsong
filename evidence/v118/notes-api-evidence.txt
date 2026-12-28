@@ -1,0 +1,107 @@
+Installed Samsung Notes APK inspected read-only: /tmp/notes.apk (208,215,597 bytes; SHA-256 in notes-apk.sha256)
+Package: com.samsung.android.app.notes versionName 4.4.46.22 (aapt badging)
+
+Verified by baksmali 2.5.2 on decompiled classes*.dex:
+
+0. Toolbar item resources used by the entry (read-only from the same APK):
+   R$layout.comp_btn_selection_type -> res/DHr.xml: FrameLayout (ComposerImageClickButton style,
+     ripple size 32dp) with one ImageView; style ComposerImageButton sets 24dp width/height, so a
+     native toolbar item is 32dp with a 24dp icon.
+   R$id.hw_toolbar_selection / R$id.hw_toolbar_selection_type exist, so the module entry can be
+     inserted directly after the native selection item and reuse the native item size.
+
+1. Composer toolbar container + real order/constraint owner (hook targets):
+   class Lcom/samsung/android/support/senl/nt/composer/main/base/view/menu/toolbar/hw/HwToolbarMenu;
+   .method public onInflated(Landroid/view/View;)V  (symbols reference R$id.hw_toolbar_menu_container,
+       R$id.hw_toolbar_scroll_view, R$id.hw_toolbar_menu_item_container)
+   field mMenuItems: Landroid/view/ViewGroup; assigned from R$id.hw_toolbar_menu_item_container
+   class Lcom/samsung/android/support/senl/nt/composer/main/base/view/menu/toolbar/hw/item/HwToolbarOrderManager;
+   .method public varargs buildItemViewByOrder(HwToolbarItemContract, DefaultItemOrder$ItemInfo[])Ljava/util/LinkedHashMap;
+   fields mItemContainer: Landroid/view/ViewGroup; mChainViewIds: [I; mHwToolbarPresenter: HwToolbarPresenterImpl;
+   private buildItemLayout removes all children then fills mChainViewIds with each child id;
+   private connectConstraint(ZII) clones ConstraintSet when mItemContainer is ConstraintLayout and
+   mChainViewIds is non-empty, applies connectToHorizon/connectToVertical over the chain and applyTo.
+   -> Revised v118 hooks buildItemViewByOrder (public, after) and adds one Button to mItemContainer
+      (real HwToolbarOrderManager ConstraintLayout) with a generated view id, valid
+      ConstraintLayout.LayoutParams, and appends the same id to mChainViewIds via ToolbarChain.
+      It therefore participates in both horizontal and vertical real chain constraints instead of
+      being an unconstrained child. No floating window / overlay / Activity shortcut is used.
+   -> Earlier v118 attached the Button inside HwToolbarMenu.onInflated with no id, which caused the
+      real-device ConstraintLayout crash recorded in device-failure-and-fix.txt; that path is removed.
+
+2. Host selection callback (observation point; no listener registration/hijack):
+   class Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/composer/listener/SpenObjectSelectListenerImpl;
+   extends Lcom/samsung/android/sdk/composer/listener/SpenObjectSelectListener;
+   .method public onObjectSelected(Ljava/util/ArrayList;Ljava/util/ArrayList;Z)V
+      args: pageList ArrayList<SpenWPage>, selectedObjectList ArrayList<SpenObjectBase>, selected boolean
+   It updates ObjectManager.updateSelectedObject(pages, objects) when selected and forwards the same
+   (pages, objects, selected) arguments unchanged to mBridgeListenerList (SpenObjectSelectListener).
+   App bridge callbacks verified in same APK:
+      Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/menu/toolbar/hwtoolbar/HwToolbarPresenter$1;
+      Lcom/samsung/android/support/senl/nt/composer/main/base/presenter/menu/toolbar/directwrite/DwToolbarPresenter$3;
+   both extend Lcom/samsung/android/sdk/composer/listener/SpenObjectSelectListener and implement public
+   onObjectSelected(ArrayList,ArrayList,boolean).
+   -> Revised v118 registers NO SpenWNote listener at all. It hooks the public host callback
+      SpenObjectSelectListenerImpl.onObjectSelected after the original method and only observes args;
+      selected=false clears pending, selected=true snapshots pages/objects for the settle+policy path.
+   -> The native 4-arg interface Lcom/samsung/android/sdk/pen/worddoc/SpenWNote$ObjectSelectedEventListener
+      onObjectSelected(ArrayList,ArrayList,boolean,SpenWNote$SelectionType) exists, but direct module
+      registration failed on the real device (InvocationTargetException; see device-failure-and-fix.txt);
+      it was removed rather than second-guessed.
+
+3. Native selection tool type (tracked instead of guessing selection geometry):
+   class Lcom/samsung/android/support/senl/nt/composer/main/base/model/composer/WritingToolManager;
+   .method public setSelectionSettingInfo(Lcom/samsung/android/sdk/pen/SpenSettingSelectionInfo;)V
+      when mInit is true calls ISpenNoteWritingViewManager.setSelectionType(p1.type)
+      and setIntersectSelection(p1.includePartiallySelected)
+   class Lcom/samsung/android/sdk/pen/SpenSettingSelectionInfo;
+      public field type:I
+      public static final TYPE_LASSO = 0, TYPE_RECT = 1, TYPE_CIRCLE = 2,
+                         TYPE_MAGIC_WAND = 3, TYPE_OBJECT = 4
+   public getters used as read-only fallback at callback time:
+      HwSettingPresenter.getSettingInfoManager() -> SettingInfoManager.getSelectionInfoData()
+      -> SettingSelectionInfoData.getSettingSelectionInfo() -> SpenSettingSelectionInfo.type.
+   -> Revised v118 hooks public WritingToolManager.setSelectionSettingInfo after to cache the applied
+      native tool type and maps it with SelectionMode.selectionTypeFromSpenSetting: 0 -> SELECT_TYPE_LASSO,
+      1 -> SELECT_TYPE_RECTANGLE, 2/3/4 -> circle/magic-wand/object, unknown -> "" (policy rejects).
+      HwSettingPresenter fallback reads the live setting on the callback path. SelectionPolicy still
+      requires mode and native tool type to match exactly (no geometry guessing).
+   -> Callback SpenObjectBase wrappers may be fresh Java objects for the same native object; the
+      revised module resolves them to live page.getObjectList() instances via public object
+      id/runtimeHandle keys (SelectionBinding) before a single Replacement transaction, rejecting
+      missing or duplicate mappings fail-closed.
+   -> Real device: the callback returns one page entry per selected object (76 objects on one
+      page -> pages=76; 62 objects -> pages=62) and entries may be fresh wrappers of the same
+      page. SelectionPages merges them by proven page identity or by verified page/object
+      correspondence (page.getObjectList() contains every selected object) and still rejects a
+      selection that spans distinct holder pages.
+
+4. HME formula renderer API (no vector/outline API in this Notes build):
+   class Lcom/samsung/android/sdk/pen/recogengine/hme/SpenHmeRenderer;
+   public constructors: (String,float,float) and (String,float,float,SpenHmeRendererSettings)
+   public methods: layout(String)->android.util.Size, render(Bitmap,PointF,float)->boolean, close()
+   native methods are Native_init/Native_layout/Native_render only (bitmap output)
+   class Lcom/samsung/android/sdk/pen/recogengine/hme/SpenHmeRendererSettings; get/setTextColor,
+      get/setBgColor, get/setOutlineColor/Width, has/setOutline
+   -> no path/glyph/outline output API exists. v118 keeps HME layout/renderer and applies the
+      pure-Java FormulaTracer to the rendered transparent bitmap, then creates real InkPen2
+      SpenObjectStroke via SamsungBridge.createStroke; no SpenObjectImage anywhere in formula path.
+   class Lcom/samsung/android/sdk/pen/worddoc/SpenWNote; carries registerObjectEventListener (public)
+      and worddoc SpenWPage public getObjectList / appendObject / removeObject remain the only page
+      access used.
+
+
+5. Container inspection for r21 contains-non-stroke case (read-only):
+   class Lcom/samsung/android/sdk/pen/document/SpenObjectContainer;
+     public final class, extends Lcom/samsung/android/sdk/pen/document/SpenObjectBase
+     public final getObjectList()Ljava/util/ArrayList;  (returns ArrayList<SpenObjectBase>)
+     public final getObject(I)Lcom/samsung/android/sdk/pen/document/SpenObjectBase;
+     public final appendObject(SpenObjectBase)V / removeObject(SpenObjectBase)V
+   SpenObjectBase.TYPE_CONTAINER = 4; TYPE_STROKE = 1; TYPE_IMAGE = 3; TYPE_TEXT_BOX = 2.
+   -> The public API can read a container's children, but the module's single
+      Replacement/undo transaction snapshots only SpenObjectStroke objects and
+      removes page originals; there is no safe public page API to replace only
+      stroke children of a live container without deleting/altering non-stroke
+      siblings or restoring the whole container on undo. r21 therefore does not
+      unwrap containers: a non-stroke selection stays untouched and the log
+      records only the bounded object class name (nonStrokeClasses=...).

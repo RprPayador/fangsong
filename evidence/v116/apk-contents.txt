@@ -1,0 +1,17 @@
+Archive:  build/fangsong-p0.apk
+  Length      Date    Time    Name
+---------  ---------- -----   ----
+     3560  1980-01-01 00:00   AndroidManifest.xml
+  2857198  1980-01-01 00:00   assets/glyphs.txt
+      173  1980-01-01 00:00   assets/ocr/SHA256SUMS
+    74012  1980-01-01 00:00   assets/ocr/ppocrv5_dict.txt
+ 16534782  1980-01-01 00:00   assets/ocr/ppocrv5_mobile_rec.onnx
+       35  1980-01-01 00:00   assets/xposed_init
+   304312  1980-01-01 00:00   classes.dex
+ 17575696  1980-01-01 00:00   lib/arm64-v8a/libonnxruntime.so
+   866128  1980-01-01 00:00   lib/arm64-v8a/libonnxruntime4j_jni.so
+     1015  1980-01-01 00:00   META-INF/KEY.SF
+     1161  1980-01-01 00:00   META-INF/KEY.RSA
+      888  1980-01-01 00:00   META-INF/MANIFEST.MF
+---------                     -------
+ 38218960                     12 files

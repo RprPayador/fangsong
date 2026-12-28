@@ -101,6 +101,7 @@ final class SamsungBridge {
     }
 
     static Object createStroke(StrokeSpec spec) throws Exception {
+        if (spec == null) throw new IllegalArgumentException("null stroke spec");
         if (!GlyphRenderer.FIXED_PEN_NAME.equals(spec.penName)) {
             throw new IllegalArgumentException("generated strokes must use InkPen2");
         }
@@ -124,52 +125,6 @@ final class SamsungBridge {
             strokeClass.getMethod("setCurveEnabled", boolean.class).invoke(stroke, true);
         } catch (Throwable ignored) {}
         return stroke;
-    }
-
-    /**
-     * Builds a visible SpenObjectImage for a rendered formula bitmap. Only
-     * public SpenObjectImage/SpenObjectBase methods are used; no native hook,
-     * no hidden page API and no Formula/Math container (the historical
-     * Formula+Image path is not needed to show a result and its editor bridge
-     * was never verified on this device).
-     *
-     * The target box preserves the rendered bitmap's aspect ratio (see
-     * FormulaPlacement) instead of stretching it into the handwriting box.
-     */
-    static Object createFormulaImage(android.graphics.Bitmap bitmap, Geom.Box box, int color,
-            String latex) throws Exception {
-        return createFormulaImage(bitmap, box, color, latex, -1f);
-    }
-
-    static Object createFormulaImage(android.graphics.Bitmap bitmap, Geom.Box box, int color,
-            String latex, float maxWidth) throws Exception {
-        if (bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) {
-            throw new IllegalArgumentException("invalid formula bitmap");
-        }
-        if (!Geom.validBox(box)) throw new IllegalArgumentException("invalid formula box");
-        float widthLimit = maxWidth > 0f ? maxWidth : com.ruisui.fangsong.core.FormulaPlacement.maxWidthFor(box);
-        Geom.Box target = com.ruisui.fangsong.core.FormulaPlacement.fit(
-                bitmap.getWidth(), bitmap.getHeight(), box, widthLimit,
-                com.ruisui.fangsong.core.FormulaPlacement.MAX_HEIGHT);
-        if (target == null) throw new IllegalArgumentException("unsafe formula placement");
-        Class<?> imageClass = Class.forName(
-                "com.samsung.android.sdk.pen.document.SpenObjectImage", false, hostCl());
-        Object image = imageClass.getConstructor().newInstance();
-        // Public SpenObjectImage.setImage(Bitmap, Rect) also supplies the source
-        // rect; the single-argument overload leaves it null and Notes may drop
-        // the object when it is appended.
-        android.graphics.Rect src = new android.graphics.Rect(0, 0,
-                bitmap.getWidth(), bitmap.getHeight());
-        imageClass.getMethod("setImage", android.graphics.Bitmap.class,
-                android.graphics.Rect.class).invoke(image, bitmap, src);
-        baseClass().getMethod("setRect", android.graphics.RectF.class, boolean.class)
-                .invoke(image, new android.graphics.RectF(target.left, target.top,
-                        target.right, target.bottom), true);
-        if (latex != null && latex.length() > 0) {
-            baseClass().getMethod("setExtraDataString", String.class, String.class)
-                    .invoke(image, "com.ruisui.fangsong.latex", latex);
-        }
-        return image;
     }
 
     private static ClassLoader hostCl() {

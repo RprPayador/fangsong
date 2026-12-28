@@ -1,0 +1,3 @@
+fe4c6cf4a6a944899f0b9769d6735936899097b6a86e5ee28f1f524f7b98adc3  classes.jar
+b414d0bab0f1b1fcaf78423c9a8d9b74e15fb44297605861e8eeada325af7bc5  jni/arm64-v8a/libonnxruntime.so
+b1cc22660e96a0a2e0617cbb99e7f5dc1dea33853fe9588ee48319984685b89e  jni/arm64-v8a/libonnxruntime4j_jni.so

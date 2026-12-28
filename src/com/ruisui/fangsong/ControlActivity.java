@@ -20,6 +20,7 @@ import android.widget.Toast;
 import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.HandStyle;
 import com.ruisui.fangsong.core.InkStyle;
+import com.ruisui.fangsong.core.SelectionMode;
 
 /** A real launcher entry for users who should never need adb to stay safe. */
 public class ControlActivity extends Activity {
@@ -27,6 +28,8 @@ public class ControlActivity extends Activity {
     private TextView styleView;
     private TextView handView;
     private TextView featureView;
+    private TextView selectionView;
+    private String currentSelectionMode = SelectionMode.OFF;
     private String currentStyle = InkStyle.KEY_STANDARD;
     private boolean currentMixed = false;
     private boolean currentFormula = false;
@@ -110,6 +113,25 @@ public class ControlActivity extends Activity {
             @Override public void onClick(View v) { setFeature(ControlProtocol.OP_FORMULA, false); }
         }));
         content.addView(text("混排只替换映射可靠的连续中文段，英文/数字/标点保持原笔迹；公式仅在 HME 模型存在、结果可验证时替换，否则保留原笔迹。公式与混排默认关闭。", 16,
+                Color.rgb(100, 100, 100)));
+        selectionView = text("框选转换入口：读取中…", 20, Color.rgb(25, 25, 25));
+        content.addView(selectionView);
+        content.addView(button("仿宋选区转换：开/关（矩形+套索都接受）", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                setSelectionMode(SelectionMode.isAreaMode(currentSelectionMode)
+                        ? SelectionMode.OFF : SelectionMode.ON);
+            }
+        }));
+        content.addView(button("选择转换：关闭（恢复自动）", new View.OnClickListener() {
+            @Override public void onClick(View v) { setSelectionMode(SelectionMode.OFF); }
+        }));
+        content.addView(button("选择转换：矩形框选", new View.OnClickListener() {
+            @Override public void onClick(View v) { setSelectionMode(SelectionMode.RECT); }
+        }));
+        content.addView(button("选择转换：套索框选", new View.OnClickListener() {
+            @Override public void onClick(View v) { setSelectionMode(SelectionMode.LASSO); }
+        }));
+        content.addView(text("工具栏上的「仿宋」按钮现在是一个开关：开启后同时接受三星原生矩形与套索的真实选区，无需再切模块形状；此处的矩形/套索按钮仅用于兼容旧偏好值。开关打开时暂停自动转换，选中区域后一次事务替换；公式输出为可擦除的普通笔画对象。", 16,
                 Color.rgb(100, 100, 100)));
         content.addView(text("撤销仅作用于当前 Samsung Notes 页面、当前 Notes 进程内最近一次转换；退出 Notes 或切换页面后历史清空。", 16,
                 Color.rgb(100, 100, 100)));
@@ -226,6 +248,12 @@ public class ControlActivity extends Activity {
                 featureView.setText("当前：混排" + (currentMixed ? "已开启" : "已关闭")
                         + "，公式" + (currentFormula ? "已开启（实验）" : "已关闭（安全）"));
                 featureView.setTextColor(currentFormula ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
+                currentSelectionMode = SelectionMode.byKey(
+                        extras.getString(ControlProtocol.EXTRA_SELECTION_MODE, SelectionMode.OFF));
+                selectionView.setText("框选转换入口：" + SelectionMode.label(currentSelectionMode)
+                        + (SelectionMode.isAreaMode(currentSelectionMode) ? "（自动转换已暂停）" : ""));
+                selectionView.setTextColor(SelectionMode.isAreaMode(currentSelectionMode)
+                        ? Color.rgb(170, 85, 0) : Color.rgb(0, 110, 55));
             }
         }, handler, Activity.RESULT_CANCELED, null, null);
     }
@@ -311,6 +339,33 @@ public class ControlActivity extends Activity {
                 boolean formula = extras.getBoolean(ControlProtocol.EXTRA_FORMULA, false);
                 stateView.setText("已确认：混排" + (mixed ? "开启" : "关闭")
                         + "，公式" + (formula ? "开启（实验）" : "关闭（安全）"));
+                stateView.setTextColor(Color.rgb(0, 110, 55));
+                queryStatus();
+            }
+        }, handler, Activity.RESULT_CANCELED, null, null);
+    }
+
+
+    private void setSelectionMode(final String key) {
+        if (!hasControlPermission()) {
+            stateView.setText("缺少同签名控制权限，无法修改框选模式。");
+            return;
+        }
+        Intent intent = new Intent(ControlProtocol.ACTION)
+                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_SELECTION_MODE)
+                .putExtra(ControlProtocol.EXTRA_VALUE, key);
+        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                if (getResultCode() != ControlProtocol.RESULT_HANDLED || extras == null
+                        || !extras.containsKey(ControlProtocol.EXTRA_SELECTION_MODE)) {
+                    stateView.setText("未收到三星笔记回应，框选模式未确认。请先打开三星笔记，再返回这里操作。");
+                    stateView.setTextColor(Color.rgb(170, 85, 0));
+                    return;
+                }
+                String actual = SelectionMode.byKey(
+                        extras.getString(ControlProtocol.EXTRA_SELECTION_MODE, SelectionMode.OFF));
+                stateView.setText("已确认框选模式：" + SelectionMode.label(actual));
                 stateView.setTextColor(Color.rgb(0, 110, 55));
                 queryStatus();
             }

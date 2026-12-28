@@ -4,3 +4,6 @@ build/
 ks.jks
 
 .worktrees/
+__pycache__/
+*.pyc
+

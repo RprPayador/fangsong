@@ -130,6 +130,21 @@ public final class PageTracker {
     }
 
     /** True when the given public identity belongs to the active visual page. */
+    /**
+     * True when a snapshot must be treated as a passive read of another page
+     * and ignored entirely: a confirmed pending batch exists for the active
+     * group and the snapshot's identity is not the active page. Notes polls
+     * other pages' object lists while the user keeps writing here; dropping
+     * the batch then is what broke continue-after-partial-erase in v115.
+     * A real page switch arrives through a user-add/append event instead.
+     */
+    public boolean shouldIgnorePassiveSnapshot(PendingBatch pending,
+            Object wrapper, String pageId, int runtimeHandle) {
+        if (pending == null || pending.isEmpty()) return false;
+        if (pending.groupId() != currentGroupId()) return false;
+        return !matchesActivePage(wrapper, pageId, runtimeHandle);
+    }
+
     public boolean matchesActivePage(Object wrapper, String pageId, int runtimeHandle) {
         if (!hasGroup || wrapper == null) return false;
         String id = (pageId != null && pageId.length() > 0) ? pageId : null;
@@ -286,6 +301,47 @@ public final class PageTracker {
             contentKeys.clear();
         }
         return onUserAppend(wrapper, pageId, runtimeHandle, before, afterCount, autoEnabled);
+    }
+
+    /**
+     * Re-anchors the conversion range at the first confirmed stroke of a pending
+     * user batch. Called after a passive read of another page replaced the
+     * active group: the batch strokes were each confirmed by a real user-add
+     * event, so they are new ink and must stay inside the range. Never lowers
+     * the baseline below the batch start, and never applies to history ink.
+     */
+    public Decision adoptPendingStart(Object wrapper, String pageId, int runtimeHandle,
+            int batchStart, int totalCount, boolean autoEnabled) {
+        if (wrapper == null) throw new IllegalArgumentException("wrapper required");
+        if (batchStart < 0 || totalCount < batchStart) {
+            return ignored("pending-start-unusable");
+        }
+        String id = (pageId != null && pageId.length() > 0) ? pageId : null;
+        boolean same = hasGroup && sameIdentity(wrapper, id, runtimeHandle);
+        if (!same) {
+            if (hasGroup) preserveEmptyActiveAsCandidates();
+            hasGroup = true;
+            currentGroupId = nextGroupId++;
+            activePage = wrapper;
+            aliases.clear();
+            addAlias(wrapper, id, runtimeHandle);
+            baseline = batchStart;
+            lastSeen = totalCount;
+            authoritative = true;
+            contentKeys.clear();
+            removeCandidate(wrapper, id, runtimeHandle);
+            return new Decision(true, true, true, autoEnabled && totalCount > batchStart,
+                    baseline, lastSeen, currentGroupId, activePage,
+                    "pending-start-" + batchStart);
+        }
+        if (baseline < 0 || baseline > batchStart) baseline = batchStart;
+        lastSeen = Math.max(lastSeen, totalCount);
+        authoritative = true;
+        activePage = wrapper;
+        addAlias(wrapper, id, runtimeHandle);
+        return new Decision(true, false, false, autoEnabled && totalCount > baseline,
+                baseline, lastSeen, currentGroupId, activePage,
+                "pending-start-resumed-" + batchStart);
     }
 
     /**

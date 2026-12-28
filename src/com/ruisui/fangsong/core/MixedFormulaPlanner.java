@@ -64,6 +64,17 @@ public final class MixedFormulaPlanner {
      */
     public static List<Segment> plan(String text, int[] start, int[] end, int strokeCount,
             GlyphLookup glyphs, BoxLookup boxes) {
+        return plan(text, start, end, strokeCount, glyphs, boxes, true);
+    }
+
+    /**
+     * When formulaSegmentsAllowed is false (a selection with no proven 2D math
+     * structure), digits/punctuation are treated as ordinary text: they are
+     * never sent to HME and never make the plan ambiguous, so normal numbered
+     * titles still convert their CJK runs instead of rejecting the whole area.
+     */
+    public static List<Segment> plan(String text, int[] start, int[] end, int strokeCount,
+            GlyphLookup glyphs, BoxLookup boxes, boolean formulaSegmentsAllowed) {
         if (text == null || text.length() == 0 || start == null || end == null
                 || start.length != text.length() || end.length != text.length()
                 || strokeCount <= 0 || glyphs == null) {
@@ -74,7 +85,7 @@ public final class MixedFormulaPlanner {
         int prevCharEnd = -1;
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
-            int cls = classify(ch);
+            int cls = classify(ch, formulaSegmentsAllowed);
             if (cls == 0) continue; // whitespace
             int s = start[i];
             int e = end[i];
@@ -96,7 +107,7 @@ public final class MixedFormulaPlanner {
         ArrayList<Segment> segments = new ArrayList<Segment>();
         int i = 0;
         while (i < text.length()) {
-            int cls = classify(text.charAt(i));
+            int cls = classify(text.charAt(i), formulaSegmentsAllowed);
             if (cls != 1 && cls != 2) {
                 i++;
                 continue;
@@ -106,7 +117,8 @@ public final class MixedFormulaPlanner {
             int strokeStart = start[i];
             int strokeEnd = end[i];
             StringBuilder run = new StringBuilder();
-            while (i < text.length() && classify(text.charAt(i)) == cls) {
+            while (i < text.length()
+                    && classify(text.charAt(i), formulaSegmentsAllowed) == cls) {
                 char ch = text.charAt(i);
                 int s = start[i];
                 int e = end[i];
@@ -155,9 +167,14 @@ public final class MixedFormulaPlanner {
     }
 
     /** 0 = whitespace, 1 = CJK, 2 = formula char, 3 = other visible text. */
-    private static int classify(char ch) {
+    private static int classify(char ch, boolean formulaSegmentsAllowed) {
         if (Character.isWhitespace(ch)) return 0;
         if (Converter.isCjkChar(ch)) return 1;
+        if (!formulaSegmentsAllowed) {
+            // No proven 2D math: numbering, letters and punctuation are plain
+            // text that stays untouched, never an HME candidate.
+            return 3;
+        }
         if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
                 || (ch >= '0' && ch <= '9')) return 2;
         return "+-*/=^_{}()[]|<>.,;:!?'\\\"%&$#~".indexOf(ch) >= 0 ? 2 : 3;

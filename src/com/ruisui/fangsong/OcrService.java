@@ -1,0 +1,162 @@
+package com.ruisui.fangsong;
+
+import android.app.Service;
+import android.content.Intent;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.SystemClock;
+import android.util.Log;
+import com.ruisui.fangsong.core.OcrProtocol;
+import com.ruisui.fangsong.core.OcrResult;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Offline PP-OCRv5 service living in the module's own ":ocr" process.
+ * Notes only binds after a new line appears (lazy), sends one small grayscale
+ * line image per transaction, and waits with a bounded timeout. Every bind and
+ * every transaction re-checks caller identity through OcrAccessGuard. One
+ * request is processed at a time; a concurrent request gets STATUS_BUSY
+ * immediately instead of queueing. No sockets, no network permissions, no
+ * off-device recognition requests.
+ */
+public class OcrService extends Service {
+    private static final String TAG = "FangSong";
+    private final AtomicBoolean inFlight = new AtomicBoolean(false);
+    private OcrEngine engine;
+
+    @Override public void onCreate() {
+        super.onCreate();
+        engine = new OcrEngine(this);
+        Log.i(TAG, "ocr-service created (lazy model load)");
+    }
+
+    @Override public IBinder onBind(Intent intent) {
+        int uid = Binder.getCallingUid();
+        if (!OcrAccessGuard.isAllowedCaller(this, uid)) {
+            Log.w(TAG, "ocr-service bind rejected uid=" + uid);
+            return null;
+        }
+        Log.i(TAG, "ocr-service bound by uid=" + uid);
+        return new OcrBinder();
+    }
+
+    @Override public void onDestroy() {
+        if (engine != null) engine.close();
+        Log.i(TAG, "ocr-service destroyed");
+        super.onDestroy();
+    }
+
+    private final class OcrBinder extends Binder {
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws RemoteException {
+            int uid = Binder.getCallingUid();
+            if (!OcrAccessGuard.isAllowedCaller(OcrService.this, uid)) {
+                Log.w(TAG, "ocr-ipc rejected uid=" + uid + " code=" + code);
+                return false;
+            }
+            switch (code) {
+                case OcrProtocol.TRANSACTION_PING:
+                    data.enforceInterface(OcrProtocol.DESCRIPTOR);
+                    reply.writeInt(OcrProtocol.STATUS_OK);
+                    reply.writeString("ok");
+                    return true;
+                case OcrProtocol.TRANSACTION_WARMUP:
+                    return handleWarmup(data, reply);
+                case OcrProtocol.TRANSACTION_RECOGNIZE:
+                    return handleRecognize(data, reply);
+                default:
+                    return super.onTransact(code, data, reply, flags);
+            }
+        }
+    }
+
+    private boolean handleWarmup(Parcel data, Parcel reply) {
+        data.enforceInterface(OcrProtocol.DESCRIPTOR);
+        if (!inFlight.compareAndSet(false, true)) {
+            reply.writeInt(OcrProtocol.STATUS_BUSY);
+            reply.writeString("busy");
+            return true;
+        }
+        long t0 = SystemClock.elapsedRealtime();
+        try {
+            engine.ensureLoaded();
+            reply.writeInt(OcrProtocol.STATUS_OK);
+            reply.writeString("ok");
+            Log.i(TAG, "ocr-ipc warmup ok ms=" + (SystemClock.elapsedRealtime() - t0));
+        } catch (Throwable t) {
+            String cat = OcrEngine.safeCategory(t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : ": " + t.getMessage()), 140);
+            reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+            reply.writeString(cat);
+            Log.w(TAG, "ocr-ipc warmup failed: " + cat + " ms="
+                    + (SystemClock.elapsedRealtime() - t0));
+        } finally {
+            inFlight.set(false);
+        }
+        return true;
+    }
+
+    private boolean handleRecognize(Parcel data, Parcel reply) {
+        data.enforceInterface(OcrProtocol.DESCRIPTOR);
+        int width = data.readInt();
+        int height = data.readInt();
+        int declared = data.readInt();
+        if (width <= 0 || height <= 0
+                || width > OcrProtocol.MAX_IMAGE_WIDTH
+                || height > OcrProtocol.MAX_IMAGE_HEIGHT
+                || declared != width * height
+                || declared <= 0 || declared > OcrProtocol.MAX_IMAGE_BYTES) {
+            reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
+            reply.writeString("dimensions");
+            return true;
+        }
+        byte[] gray = data.createByteArray();
+        if (gray == null || gray.length != declared) {
+            reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
+            reply.writeString("payload");
+            return true;
+        }
+        if (!inFlight.compareAndSet(false, true)) {
+            reply.writeInt(OcrProtocol.STATUS_BUSY);
+            reply.writeString("busy");
+            return true;
+        }
+        long t0 = SystemClock.elapsedRealtime();
+        try {
+            OcrResult result = engine.recognize(gray, width, height);
+            if (result == null || result.text == null
+                    || result.text.length() > OcrProtocol.MAX_TEXT_CHARS
+                    || result.charConfidence.length != result.text.length()
+                    || result.charMargin.length != result.text.length()
+                    || result.charStartX.length != result.text.length()
+                    || result.charEndX.length != result.text.length()) {
+                reply.writeInt(OcrProtocol.STATUS_ERROR);
+                reply.writeString("result-shape");
+                return true;
+            }
+            reply.writeInt(OcrProtocol.STATUS_OK);
+            reply.writeString(result.text);
+            reply.writeFloat(result.confidence);
+            reply.writeInt(result.charConfidence.length);
+            reply.writeFloatArray(result.charConfidence);
+            reply.writeFloatArray(result.charMargin);
+            reply.writeFloatArray(result.charStartX);
+            reply.writeFloatArray(result.charEndX);
+            Log.i(TAG, "ocr-ipc recognize ok chars=" + result.text.length()
+                    + " conf=" + Math.round(result.confidence * 100f) / 100f
+                    + " ms=" + (SystemClock.elapsedRealtime() - t0));
+        } catch (Throwable t) {
+            String cat = OcrEngine.safeCategory(t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : ": " + t.getMessage()), 140);
+            reply.writeInt(OcrProtocol.STATUS_ERROR);
+            reply.writeString(cat);
+            Log.w(TAG, "ocr-ipc recognize failed: " + cat
+                    + " ms=" + (SystemClock.elapsedRealtime() - t0));
+        } finally {
+            inFlight.set(false);
+        }
+        return true;
+    }
+}

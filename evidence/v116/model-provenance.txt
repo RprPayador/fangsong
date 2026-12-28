@@ -1,0 +1,17 @@
+PP-OCRv5 Mobile rec model
+source: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx
+revision: ed152b8b495f84de93cda5709d768548a9127622
+license: Apache-2.0 (licenses/Apache-2.0.txt)
+file: assets/ocr/ppocrv5_mobile_rec.onnx
+bytes: 16534782
+sha256: da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092
+dict: extracted from inference.yml character_dict (licenses/ppocrv5_mobile_rec_inference.yml)
+entries: 18383 (+ blank index 0 + ASCII space index 18384 = 18385 output dim)
+dict sha256: d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b
+
+ONNX Runtime Android 1.19.2 (Maven Central com.microsoft.onnxruntime:onnxruntime-android:1.19.2)
+license: MIT (third_party/onnxruntime-android-1.19.2/LICENSE)
+aar sha256: 84737dd1fdb715f0ee695c0a9864f6949b66ecb4c46ca733bc9211bf0c2a7b5f
+classes.jar sha256: fe4c6cf4a6a944899f0b9769d6735936899097b6a86e5ee28f1f524f7b98adc3
+lib/arm64-v8a/libonnxruntime.so sha256: b414d0bab0f1b1fcaf78423c9a8d9b74e15fb44297605861e8eeada325af7bc5
+lib/arm64-v8a/libonnxruntime4j_jni.so sha256: b1cc22660e96a0a2e0617cbb99e7f5dc1dea33853fe9588ee48319984685b89e

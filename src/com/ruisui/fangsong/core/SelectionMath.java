@@ -1,0 +1,862 @@
+package com.ruisui.fangsong.core;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Math evidence for an explicit user selection.
+ *
+ * A selection gesture is the user pointing at a whole expression, so the
+ * module must keep the two-dimensional structure of math (fractions,
+ * superscripts/subscripts, limit stacks) instead of flattening it through
+ * handwriting text recognition. This class only answers two bounded questions
+ * with pure geometry / token checks:
+ *
+ *  - does the LaTeX/token stream look like math at all (so a whole-group HME
+ *    result may be trusted), and
+ *  - which strokes belong to stacked math structure (so they are never
+ *    overwritten by a wrong HWR CJK reading while text runs around them may
+ *    still be converted).
+ */
+public final class SelectionMath {
+    public static final int MAX_STROKES = 512;
+    /** A stacked glyph is at most this fraction of the line height. */
+    public static final float SMALL_RATIO = 0.78f;
+    /** Vertical offset from the line center that marks super/subscript. */
+    public static final float STACK_OFFSET_RATIO = 0.30f;
+    /** Horizontal overlap needed to bind a small glyph to a big one. */
+    public static final float OVERLAP_RATIO = 0.45f;
+    /** A fraction bar is at least this many times wider than tall. */
+    public static final float BAR_ASPECT = 2.5f;
+    /**
+     * Whole-group HME cap. HME latency grows nonlinearly, so a selection above
+     * this is never sent as one group (a real 134-stroke two-line selection
+     * took 17.5s and returned nothing usable).
+     */
+    public static final int MAX_WHOLE_STROKES = FormulaGate.MAX_STROKES;
+    /** Vertical band merge threshold, as a fraction of the line size. */
+    public static final float BAND_RATIO = 0.55f;
+    /** Bands at or above this count prove stacked 2D structure by themselves. */
+    public static final int STACKED_BANDS = 3;
+    /**
+     * A math cluster must be compact: its ink width stays within this many line
+     * sizes. A full-width CJK heading spans many columns, so its incidental
+     * vertical stroke overlaps never count as math.
+     */
+    public static final float MAX_CLUSTER_WIDTH_RATIO = 4.0f;
+
+    /** One bounded analysis of a stroke group's 2D structure. */
+    public static final class Structure {
+        public final boolean[] protect;
+        public final boolean strong;
+        public final int bands;
+        public final int strokes;
+        public final int protectedCount;
+        /**
+         * Strokes proven by a bound super/subscript or a fraction bar. This is
+         * real 2D math evidence; plain vertical stroke overlap inside an
+         * ordinary glyph is not.
+         */
+        public final int boundCount;
+
+        Structure(boolean[] protect, boolean strong, int bands, int strokes, int boundCount) {
+            this.protect = protect == null ? new boolean[0] : protect;
+            this.strong = strong;
+            this.bands = bands;
+            this.strokes = strokes;
+            this.protectedCount = count(this.protect);
+            this.boundCount = boundCount;
+        }
+
+        public boolean empty() {
+            return strokes == 0 || protectedCount == 0;
+        }
+    }
+
+    private SelectionMath() {}
+
+    public static boolean isMathChar(char c) {
+        if (c >= '0' && c <= '9') return true;
+        switch (c) {
+            case '+': case '-': case '*': case '/': case '=': case '<': case '>':
+            case '^': case '_': case '{': case '}': case '(': case ')':
+            case '[': case ']': case '|': case '.': case ',': case '\\':
+            case '\u00d7': case '\u00f7': case '\u221a': case '\u2211':
+            case '\u222b': case '\u2264': case '\u2265': case '\u2192':
+            case '\u03c0': case '\u03b1': case '\u03b2': case '\u03b8':
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** True when the string carries at least one math operator/structure token. */
+    public static boolean hasMathToken(String text) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '+': case '-': case '*': case '/': case '=': case '<':
+                case '>': case '^': case '_': case '{': case '}': case '\\':
+                case '\u2264': case '\u2265': case '\u221a': case '\u2211':
+                case '\u222b': case '\u2192': case '\u03c0':
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    /** Known LaTeX math commands that make a HME result credible. */
+    public static boolean hasLatexCommand(String latex) {
+        if (latex == null) return false;
+        String[] commands = {"frac", "sqrt", "lim", "sum", "int", "left", "right",
+                "cdot", "times", "div", "alpha", "beta", "theta", "pi", "infty",
+                "rightarrow", "leq", "geq", "neq", "pm", "partial", "sin", "cos",
+                "tan", "log", "ln", "exp", "Delta", "delta", "to"};
+        for (String c : commands) {
+            int at = latex.indexOf("\\" + c);
+            if (at >= 0) {
+                int after = at + 1 + c.length();
+                if (after >= latex.length() || !Character.isLetter(latex.charAt(after))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A credible math result: it has structure/operator evidence and is not a
+     * plain CJK sentence. Pure Latin words without math tokens are rejected.
+     */
+    public static boolean isCredibleMath(String latex) {
+        if (latex == null || latex.trim().isEmpty()) return false;
+        if (latex.length() > 512) return false;
+        return hasLatexCommand(latex) || hasMathToken(latex);
+    }
+
+    /** Per-stroke mask of strokes that belong to stacked 2D math structure. */
+    public static boolean[] mathMask(List<List<Geom.Point>> strokes) {
+        if (strokes == null || strokes.isEmpty() || strokes.size() > MAX_STROKES) {
+            return new boolean[0];
+        }
+        int n = strokes.size();
+        Geom.Box[] boxes = new Geom.Box[n];
+        ArrayList<Float> sizes = new ArrayList<Float>();
+        ArrayList<Float> centers = new ArrayList<Float>();
+        for (int i = 0; i < n; i++) {
+            List<Geom.Point> pts = strokes.get(i);
+            if (Geom.shapeOf(pts) == null) continue;
+            try {
+                boxes[i] = Geom.bbox(pts);
+            } catch (IllegalArgumentException e) {
+                boxes[i] = null;
+                continue;
+            }
+            sizes.add(Math.max(boxes[i].width(), boxes[i].height()));
+            centers.add(boxes[i].centerY());
+        }
+        if (sizes.isEmpty()) return new boolean[n];
+        float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
+        float lineCenter = median(centers);
+        boolean[] mask = new boolean[n];
+        boolean any = false;
+        // 1. Super/subscript: clearly smaller stroke stacked above or below.
+        for (int i = 0; i < n; i++) {
+            Geom.Box small = boxes[i];
+            if (small == null) continue;
+            float smallSize = Math.max(small.width(), small.height());
+            if (smallSize > lineSize * SMALL_RATIO) continue;
+            float dy = small.centerY() - lineCenter;
+            if (Math.abs(dy) < lineSize * STACK_OFFSET_RATIO) continue;
+            boolean bound = false;
+            for (int j = 0; j < n; j++) {
+                if (j == i || boxes[j] == null) continue;
+                float bigSize = Math.max(boxes[j].width(), boxes[j].height());
+                if (bigSize <= smallSize) continue;
+                if (!overlapsX(boxes[i], boxes[j], small.width())) continue;
+                // The partner must sit closer to the line center: the small
+                // stroke is the super/subscript, the big one the base glyph.
+                float dyj = boxes[j].centerY() - lineCenter;
+                if (Math.abs(dyj) < Math.abs(dy)) {
+                    mask[i] = true;
+                    mask[j] = true;
+                    bound = true;
+                }
+            }
+            if (bound) any = true;
+        }
+        // 2. Fraction bar: wide flat stroke with ink above and below it.
+        for (int i = 0; i < n; i++) {
+            Geom.Box bar = boxes[i];
+            if (bar == null) continue;
+            float h = Math.max(1f, bar.height());
+            if (bar.width() < h * BAR_ASPECT) continue;
+            boolean above = false;
+            boolean below = false;
+            for (int j = 0; j < n; j++) {
+                if (j == i || boxes[j] == null) continue;
+                if (!overlapsX(bar, boxes[j], bar.width() * 0.25f)) continue;
+                if (boxes[j].bottom <= bar.top) above = true;
+                if (boxes[j].top >= bar.bottom) below = true;
+            }
+            if (above && below) {
+                mask[i] = true;
+                any = true;
+                for (int j = 0; j < n; j++) {
+                    if (j == i || boxes[j] == null) continue;
+                    if (overlapsX(bar, boxes[j], bar.width() * 0.25f)) mask[j] = true;
+                }
+            }
+        }
+        return any ? mask : new boolean[n];
+    }
+
+    /**
+     * True when a handwriting reading looks like ordinary text: only CJK,
+     * whitespace, digits and simple numbering/sentence punctuation. Such a line
+     * must be judged by HWR/OCR text evidence, never rejected early by a
+     * geometry heuristic (a 34-stroke numbered CJK heading spans bands like a
+     * fraction does).
+     */
+    public static boolean isPlainTextReading(String text) {
+        if (text == null || text.trim().isEmpty()) return false;
+        boolean anyVisible = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) continue;
+            anyVisible = true;
+            if (Converter.isCjkChar(c)) continue;
+            if (c >= '0' && c <= '9') continue;
+            if (".,;:!?'\"()[]{}<>-+*/=%&$#~\\|_^".indexOf(c) >= 0) {
+                // Operator-like punctuation is only plain text when it is not
+                // part of a formula token stream; a lone '=' or '+' plus digits
+                // still looks like math, so those are handled below.
+                if (c == '=' || c == '+' || c == '*' || c == '/' || c == '%'
+                        || c == '^' || c == '_' || c == '\\' || c == '|'
+                        || c == '<' || c == '>' || c == '~') {
+                    return false;
+                }
+                continue;
+            }
+            if (c == '\u3001' || c == '\u3002' || c == '\uff08' || c == '\uff09'
+                    || c == '\uff0c' || c == '\uff1a' || c == '\uff1b'
+                    || c == '\u2018' || c == '\u2019' || c == '\u201c'
+                    || c == '\u201d' || c == '\u2014' || c == '\u00b7'
+                    || c == '\u3000' || c == '\u300a' || c == '\u300b') {
+                continue;
+            }
+            // Latin letters, Greek, arrows, math symbols: not plain text.
+            return false;
+        }
+        return anyVisible;
+    }
+
+    /** Bounding box of the protected math cluster, or null when empty. */
+    public static Geom.Box clusterBox(List<List<Geom.Point>> strokes, boolean[] mask) {
+        if (strokes == null || mask == null || mask.length == 0) return null;
+        Geom.Box cluster = null;
+        for (int i = 0; i < strokes.size() && i < mask.length; i++) {
+            if (!mask[i]) continue;
+            List<Geom.Point> pts = strokes.get(i);
+            if (Geom.shapeOf(pts) == null) continue;
+            Geom.Box b;
+            try {
+                b = Geom.bbox(pts);
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            if (cluster == null) cluster = b.copy();
+            else cluster.include(b);
+        }
+        return cluster;
+    }
+
+    /**
+     * True when a recognized character's ink lies completely outside the math
+     * cluster: such a character is genuine neighbouring text (a CJK word next
+     * to a formula), not a wrong reading of math ink. Only those characters may
+     * be converted while the math cluster stays untouched.
+     */
+    public static boolean hasTextOutsideCluster(List<List<Geom.Point>> strokes, boolean[] mask,
+            String text, int[] start, int[] end) {
+        Geom.Box cluster = clusterBox(strokes, mask);
+        if (cluster == null || text == null || start == null || end == null) return false;
+        float margin = Math.max(2f, Math.min(cluster.width(), cluster.height()) * 0.05f);
+        for (int i = 0; i < text.length() && i < start.length && i < end.length; i++) {
+            if (!Converter.isCjkChar(text.charAt(i))) continue;
+            int s = start[i];
+            int e = end[i];
+            if (s < 0 || e < s || e >= strokes.size()) continue;
+            Geom.Box charBox = null;
+            for (int k = s; k <= e; k++) {
+                List<Geom.Point> pts = strokes.get(k);
+                if (Geom.shapeOf(pts) == null) continue;
+                Geom.Box b;
+                try {
+                    b = Geom.bbox(pts);
+                } catch (IllegalArgumentException ex) {
+                    continue;
+                }
+                if (charBox == null) charBox = b.copy();
+                else charBox.include(b);
+            }
+            if (charBox == null) continue;
+            boolean overlapsX = charBox.right > cluster.left - margin
+                    && charBox.left < cluster.right + margin;
+            boolean overlapsY = charBox.bottom > cluster.top - margin
+                    && charBox.top < cluster.bottom + margin;
+            if (!overlapsX || !overlapsY) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Per-character flag: true when the character's ink overlaps the math
+     * cluster (so its reading is untrustworthy) or is unmapped.
+     */
+    public static boolean[] clusterCharacters(List<List<Geom.Point>> strokes, boolean[] mask,
+            String text, int[] start, int[] end) {
+        int n = text == null ? 0 : text.length();
+        boolean[] out = new boolean[n];
+        Geom.Box cluster = clusterBox(strokes, mask);
+        if (cluster == null) {
+            for (int i = 0; i < n; i++) out[i] = true;
+            return out;
+        }
+        float margin = Math.max(2f, Math.min(cluster.width(), cluster.height()) * 0.05f);
+        for (int i = 0; i < n; i++) {
+            int s = start != null && i < start.length ? start[i] : -1;
+            int e = end != null && i < end.length ? end[i] : -1;
+            if (s < 0 || e < s || e >= strokes.size()) {
+                out[i] = true;
+                continue;
+            }
+            Geom.Box charBox = null;
+            for (int k = s; k <= e; k++) {
+                List<Geom.Point> pts = strokes.get(k);
+                if (Geom.shapeOf(pts) == null) continue;
+                Geom.Box b;
+                try {
+                    b = Geom.bbox(pts);
+                } catch (IllegalArgumentException ex) {
+                    continue;
+                }
+                if (charBox == null) charBox = b.copy();
+                else charBox.include(b);
+            }
+            if (charBox == null) {
+                out[i] = true;
+                continue;
+            }
+            boolean overlapsX = charBox.right > cluster.left - margin
+                    && charBox.left < cluster.right + margin;
+            boolean overlapsY = charBox.bottom > cluster.top - margin
+                    && charBox.top < cluster.bottom + margin;
+            out[i] = overlapsX && overlapsY;
+        }
+        return out;
+    }
+
+    /**
+     * True when the geometry shows any math context at all: at least one bound
+     * super/subscript or fraction bar, or several stacked pairs. Such a
+     * selection must never be converted line by line into independent formulas
+     * nor have its math ink rewritten as CJK text.
+     */
+    public static boolean hasMathContext(List<List<Geom.Point>> strokes) {
+        if (strokes == null || strokes.isEmpty() || strokes.size() > MAX_STROKES) return false;
+        Geom.Box[] boxes = boxes(strokes);
+        ArrayList<Float> sizes = new ArrayList<Float>();
+        for (Geom.Box b : boxes) {
+            if (b != null) sizes.add(Math.max(b.width(), b.height()));
+        }
+        if (sizes.isEmpty()) return false;
+        float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
+        if (count(mathMask(strokes)) >= 1) return true;
+        return count(stackedPairs(boxes, lineSize)) >= 4;
+    }
+
+    /**
+     * Text-vs-math decision for a selection that has math context.
+     *
+     * A CJK reading that is overwhelmingly text (most characters are CJK) with
+     * only incidental stacked strokes must be treated as text: a numbered CJK
+     * heading ("9. 多元函数的连续性") produces bound evidence from ordinary
+     * glyph overlap, and sending it to HME rewrites it as a formula. Real math
+     * selections read as (mostly) non-CJK or are dominated by the cluster.
+     */
+    public static boolean textDominantReading(String text, List<List<Geom.Point>> strokes,
+            boolean[] mask) {
+        if (text == null || text.trim().isEmpty() || strokes == null) return false;
+        int visible = 0;
+        int cjk = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) continue;
+            visible++;
+            if (Converter.isCjkChar(c)) cjk++;
+        }
+        if (visible == 0) return false;
+        int mathStrokes = count(mask);
+        int total = strokes.size();
+        boolean mostlyText = cjk * 10 >= visible * 7;
+        boolean clusterMinor = mathStrokes * 4 < total;
+        return mostlyText && clusterMinor;
+    }
+
+    /**
+     * Mask of strokes that are outside the math cluster AND spatially separated
+     * from it (their ink box does not touch the cluster box). Such strokes are a
+     * neighbouring text glyph, so they must stay untouched while the cluster is
+     * converted; interspersed non-cluster strokes stay inside the cluster and
+     * make the group ambiguous.
+     */
+    public static boolean[] separatedOutside(List<List<Geom.Point>> strokes, boolean[] mask) {
+        int n = strokes == null ? 0 : strokes.size();
+        boolean[] out = new boolean[n];
+        Geom.Box cluster = clusterBox(strokes, mask);
+        if (cluster == null) return out;
+        for (int i = 0; i < n; i++) {
+            if (mask != null && i < mask.length && mask[i]) continue;
+            List<Geom.Point> pts = strokes.get(i);
+            if (Geom.shapeOf(pts) == null) continue;
+            Geom.Box b;
+            try {
+                b = Geom.bbox(pts);
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            boolean apartX = b.right < cluster.left || b.left > cluster.right;
+            boolean apartY = b.bottom < cluster.top || b.top > cluster.bottom;
+            out[i] = apartX || apartY;
+        }
+        return out;
+    }
+
+    /**
+     * Mask of long, straight strokes that cross several other strokes: an
+     * annotation line drawn across a text row (an underline/strike used as a
+     * marker). Such a stroke must be excluded from handwriting recognition
+     * input, because including it corrupts the neighbouring character reading,
+     * and it must always stay as ink.
+     *
+     * Purely geometric and scale relative: no text, stroke-count or coordinate
+     * assumptions.
+     */
+    public static boolean[] annotationMask(List<List<Geom.Point>> strokes) {
+        int n = strokes == null ? 0 : strokes.size();
+        boolean[] out = new boolean[n];
+        if (n < 3) return out;
+        Geom.Box[] boxes = boxes(strokes);
+        ArrayList<Float> sizes = new ArrayList<Float>();
+        for (Geom.Box b : boxes) {
+            if (b == null) continue;
+            sizes.add(Math.max(b.width(), b.height()));
+        }
+        if (sizes.isEmpty()) return out;
+        float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
+        for (int i = 0; i < n; i++) {
+            Geom.Box b = boxes[i];
+            if (b == null) continue;
+            List<Geom.Point> pts = strokes.get(i);
+            Geom.Shape shape = Geom.shapeOf(pts);
+            if (shape == null || pts.size() < 2) continue;
+            float longSide = Math.max(b.width(), b.height());
+            float shortSide = Math.max(1f, Math.min(b.width(), b.height()));
+            if (longSide < lineSize * 2.0f) continue;
+            if (longSide / shortSide < 3.5f) continue;
+            if (shape.straight < 0.95f) continue;
+            // Count how many distinct other strokes pass close to this line's
+            // own path. Distance-based so flat horizontal/vertical strokes
+            // (zero-height boxes) are handled correctly.
+            float tolerance = Math.max(2f, lineSize * 0.18f);
+            int crossed = 0;
+            for (int j = 0; j < n; j++) {
+                if (j == i) continue;
+                List<Geom.Point> other = strokes.get(j);
+                if (Geom.shapeOf(other) == null) continue;
+                if (nearPolyline(pts, other, tolerance)) crossed++;
+            }
+            if (crossed >= 3) out[i] = true;
+        }
+        return out;
+    }
+
+    /** True when any point of {@code probe} lies within tolerance of the path. */
+    private static boolean nearPolyline(List<Geom.Point> path, List<Geom.Point> probe,
+            float tolerance) {
+        for (Geom.Point p : probe) {
+            for (int k = 1; k < path.size(); k++) {
+                Geom.Point a = path.get(k - 1);
+                Geom.Point b = path.get(k);
+                if (distanceToSegment(p, a, b) <= tolerance) return true;
+            }
+        }
+        return false;
+    }
+
+    private static float distanceToSegment(Geom.Point p, Geom.Point a, Geom.Point b) {
+        float dx = b.x - a.x;
+        float dy = b.y - a.y;
+        float len2 = dx * dx + dy * dy;
+        if (len2 <= 0f) return (float) Math.hypot(p.x - a.x, p.y - a.y);
+        float t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+        if (t < 0f) t = 0f;
+        if (t > 1f) t = 1f;
+        float cx = a.x + t * dx;
+        float cy = a.y + t * dy;
+        return (float) Math.hypot(p.x - cx, p.y - cy);
+    }
+
+    /** Number of CJK characters in a reading (mapping not required). */
+    public static int cjkCharCount(String text) {
+        if (text == null) return 0;
+        int n = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isWhitespace(c) && Converter.isCjkChar(c)) n++;
+        }
+        return n;
+    }
+
+    /**
+     * A single spatial row whose reading contains CJK characters is an ordinary
+     * text line, not a 2D math expression: real stacked math spans rows. Such a
+     * selection must take the text plan (which keeps ink when the character map
+     * is insufficient) instead of being held back as an untrusted math group.
+     */
+    public static boolean singleRowTextLine(String text, List<List<Geom.Point>> strokes) {
+        if (text == null || strokes == null) return false;
+        if (cjkCharCount(text) < 2) return false;
+        return spatialRows(strokes) <= 1;
+    }
+
+    /**
+     * Counts CJK characters of a reading whose ink lies completely outside the
+     * math cluster (independent text evidence) and those whose ink overlaps the
+     * cluster (a fake CJK reading of math ink). Only the former is text evidence;
+     * handwriting recognition of a formula routinely returns CJK garbage for
+     * strokes that belong to the expression.
+     */
+    public static int[] cjkEvidenceSplit(List<List<Geom.Point>> strokes, boolean[] mask,
+            String text, int[] start, int[] end) {
+        int outside = 0;
+        int inside = 0;
+        if (text == null || start == null || end == null) return new int[]{0, 0};
+        // Anchor box: the bound math evidence itself (a small glyph bound to a
+        // base glyph, or a fraction bar), NOT the grown cluster. The grown
+        // cluster can flood across a whole expression and swallow an adjacent
+        // connector character, which made a genuine mixed selection look like
+        // pure math and let HME rewrite the connector. A CJK character is
+        // "inside" only when its ink overlaps the anchor ink; otherwise it is
+        // independent text evidence.
+        boolean[] anchor = mathMask(strokes);
+        Geom.Box anchorBox = clusterBox(strokes, anchor);
+        boolean[] inCluster;
+        if (anchorBox == null || count(anchor) < 2) {
+            // No real anchor: fall back to the grown mask.
+            inCluster = clusterCharacters(strokes, mask, text, start, end);
+        } else {
+            Geom.Box probe = clusterBox(strokes, mask);
+            float margin = Math.max(2f,
+                    Math.min(anchorBox.width(), anchorBox.height()) * 0.05f);
+            inCluster = new boolean[text.length()];
+            for (int i = 0; i < text.length() && i < start.length && i < end.length; i++) {
+                int s0 = start[i];
+                int e0 = end[i];
+                if (s0 < 0 || e0 < s0 || e0 >= strokes.size()) {
+                    inCluster[i] = true;
+                    continue;
+                }
+                Geom.Box charBox = null;
+                for (int k = s0; k <= e0; k++) {
+                    List<Geom.Point> pts = strokes.get(k);
+                    if (Geom.shapeOf(pts) == null) continue;
+                    Geom.Box b;
+                    try {
+                        b = Geom.bbox(pts);
+                    } catch (IllegalArgumentException ex) {
+                        continue;
+                    }
+                    if (charBox == null) charBox = b.copy();
+                    else charBox.include(b);
+                }
+                if (charBox == null) {
+                    inCluster[i] = true;
+                    continue;
+                }
+                boolean overlapsAnchor = charBox.right > anchorBox.left - margin
+                        && charBox.left < anchorBox.right + margin
+                        && charBox.bottom > anchorBox.top - margin
+                        && charBox.top < anchorBox.bottom + margin;
+                inCluster[i] = overlapsAnchor;
+            }
+        }
+        for (int i = 0; i < text.length() && i < start.length && i < end.length; i++) {
+            if (!Converter.isCjkChar(text.charAt(i))) continue;
+            int s0 = start[i];
+            int e0 = end[i];
+            if (s0 < 0 || e0 < s0 || e0 >= (strokes == null ? 0 : strokes.size())) continue;
+            if (inCluster[i]) inside++;
+            else outside++;
+        }
+        return new int[]{outside, inside};
+    }
+
+    /** Strokes whose ink lies completely outside the math cluster. */
+    public static int outsideClusterStrokes(List<List<Geom.Point>> strokes, boolean[] mask) {
+        if (strokes == null || mask == null) return 0;
+        int n = Math.min(strokes.size(), mask.length);
+        int outside = 0;
+        for (int i = 0; i < n; i++) {
+            if (mask[i]) continue;
+            outside++;
+        }
+        return outside;
+    }
+
+    /** True when the group carries stacked 2D math structure. */
+    public static boolean hasTwoDimensionalStructure(List<List<Geom.Point>> strokes) {
+        boolean[] mask = mathMask(strokes);
+        for (boolean b : mask) if (b) return true;
+        return false;
+    }
+
+    /**
+     * Single bounded analysis: stacked 2D evidence, the protection cluster it
+     * implies, and the number of vertical bands the group spans.
+     */
+    public static Structure analyze(List<List<Geom.Point>> strokes) {
+        if (strokes == null || strokes.isEmpty() || strokes.size() > MAX_STROKES) {
+            return new Structure(null, false, 0, strokes == null ? 0 : strokes.size(), 0);
+        }
+        int n = strokes.size();
+        Geom.Box[] boxes = boxes(strokes);
+        ArrayList<Float> sizes = new ArrayList<Float>();
+        ArrayList<Float> centers = new ArrayList<Float>();
+        for (Geom.Box b : boxes) {
+            if (b == null) continue;
+            sizes.add(Math.max(b.width(), b.height()));
+            centers.add(b.centerY());
+        }
+        if (sizes.isEmpty()) return new Structure(new boolean[n], false, 0, n, 0);
+        float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
+        boolean[] base = mathMask(strokes);
+        int boundCount = count(base);
+        int bands = bands(centers, lineSize);
+        // Multiple vertical bands alone are NOT math evidence: a numbered CJK
+        // title also spans bands. Besides a bound small glyph / fraction bar
+        // (mathMask), separated stacked components (e.g. a standalone "lim"
+        // with overlapping ink underneath) count as math: those pairs have a
+        // real vertical gap and share a column, which side-by-side strokes of a
+        // normal CJK glyph never do.
+        boolean[] stack = stackedPairs(boxes, lineSize);
+        int stackCount = count(stack);
+        if (count(base) < 2 && stackCount < 2) {
+            return new Structure(base, false, bands, n, boundCount);
+        }
+        boolean[] seed = base;
+        if (count(base) < 2) seed = stack;
+        else for (int i = 0; i < n; i++) if (stack[i]) seed[i] = true;
+        boolean[] grown = grow(seed, boxes, lineSize);
+        // A long expression (nested limits, several terms) is legitimately wider
+        // than the compact cluster limit, so bound super/subscript or fraction
+        // evidence (boundCount) is authoritative and never vetoed by width.
+        // Width only vetoes the weaker "stacked pair" hint, which ordinary CJK
+        // glyphs can produce (a wide numbered heading).
+        if (boundCount < 2 && !compact(grown, boxes, lineSize)) {
+            return new Structure(new boolean[n], false, bands, n, boundCount);
+        }
+        return new Structure(grown, true, bands, n, boundCount);
+    }
+
+    /**
+     * Whole-group HME eligibility: bounded stroke count, proven 2D evidence and
+     * no more than two spatial rows (a real multi-line text block must never be
+     * sent to HME as one expression).
+     */
+    public static boolean wholeGroupEligible(List<List<Geom.Point>> strokes) {
+        if (strokes == null || strokes.isEmpty()
+                || strokes.size() > MAX_WHOLE_STROKES) return false;
+        Structure st = analyze(strokes);
+        if (!st.strong) return false;
+        return spatialRows(strokes) <= 2;
+    }
+
+    /** Number of real spatial rows, using the module's own line grouping. */
+    public static int spatialRows(List<List<Geom.Point>> strokes) {
+        if (strokes == null || strokes.isEmpty()) return 0;
+        ArrayList<List<Geom.Point>> copy = new ArrayList<List<Geom.Point>>(strokes);
+        List<List<List<Geom.Point>>> groups = Geom.splitSpatialGroups(copy,
+                new Geom.BoxOf<List<Geom.Point>>() {
+                    @Override public Geom.Box boxOf(List<Geom.Point> item) {
+                        if (Geom.shapeOf(item) == null) return null;
+                        try {
+                            return Geom.bbox(item);
+                        } catch (IllegalArgumentException e) {
+                            return null;
+                        }
+                    }
+                });
+        return groups.size();
+    }
+
+    /**
+     * Strokes that form vertically separated but column-overlapping pairs: the
+     * signature of stacked math (a numerator over a denominator, a limit glyph
+     * over its subscript) and never of side-by-side strokes in one CJK glyph.
+     */
+    private static boolean[] stackedPairs(Geom.Box[] boxes, float lineSize) {
+        int n = boxes.length;
+        boolean[] mask = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            if (boxes[i] == null) continue;
+            for (int j = i + 1; j < n; j++) {
+                if (boxes[j] == null) continue;
+                Geom.Box a = boxes[i];
+                Geom.Box b = boxes[j];
+                float gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
+                if (gapY < Math.max(1f, lineSize * 0.06f)) continue;
+                if (gapY > lineSize * 0.55f) continue;
+                float overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                float need = Math.min(a.width(), b.width()) * 0.45f;
+                if (overlap < need) continue;
+                if (Math.abs(a.centerX() - b.centerX()) > lineSize * 0.75f) continue;
+                mask[i] = true;
+                mask[j] = true;
+            }
+        }
+        return mask;
+    }
+
+    private static boolean compact(boolean[] mask, Geom.Box[] boxes, float lineSize) {
+        Geom.Box cluster = null;
+        for (int i = 0; i < mask.length; i++) {
+            if (!mask[i] || boxes[i] == null) continue;
+            if (cluster == null) cluster = boxes[i].copy();
+            else cluster.include(boxes[i]);
+        }
+        if (cluster == null) return false;
+        return cluster.width() <= lineSize * MAX_CLUSTER_WIDTH_RATIO;
+    }
+
+    private static Geom.Box[] boxes(List<List<Geom.Point>> strokes) {
+        Geom.Box[] boxes = new Geom.Box[strokes.size()];
+        for (int i = 0; i < strokes.size(); i++) {
+            List<Geom.Point> pts = strokes.get(i);
+            if (Geom.shapeOf(pts) == null) continue;
+            try {
+                boxes[i] = Geom.bbox(pts);
+            } catch (IllegalArgumentException e) {
+                boxes[i] = null;
+            }
+        }
+        return boxes;
+    }
+
+    private static int bands(List<Float> centers, float lineSize) {
+        if (centers.isEmpty()) return 0;
+        ArrayList<Float> sorted = new ArrayList<Float>(centers);
+        java.util.Collections.sort(sorted);
+        int bands = 1;
+        float last = sorted.get(0);
+        for (int i = 1; i < sorted.size(); i++) {
+            float v = sorted.get(i);
+            if (v - last > lineSize * BAND_RATIO) bands++;
+            last = v;
+        }
+        return bands;
+    }
+
+    private static boolean sameBand(Geom.Box a, Geom.Box b, float lineSize) {
+        return Math.abs(a.centerY() - b.centerY()) <= lineSize * BAND_RATIO;
+    }
+
+    private static boolean[] grow(boolean[] mask, Geom.Box[] boxes, float lineSize) {
+        int n = mask.length;
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (int i = 0; i < n; i++) {
+                if (mask[i] || boxes[i] == null) continue;
+                for (int j = 0; j < n; j++) {
+                    if (!mask[j] || boxes[j] == null) continue;
+                    if (clusterNear(boxes[i], boxes[j], lineSize)) {
+                        mask[i] = true;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        return mask;
+    }
+
+    /**
+     * Protection mask used before overwriting ink with a text reading. A single
+     * small stacked glyph is not enough evidence (a numbered list can look like
+     * that), so protection requires at least two structurally bound strokes.
+     */
+    public static boolean[] strongMask(List<List<Geom.Point>> strokes) {
+        boolean[] mask = mathMask(strokes);
+        if (count(mask) >= 2) return mask;
+        return new boolean[mask.length];
+    }
+
+    /**
+     * Protection mask for untrusted math: the stacked core plus the strokes
+     * spatially bound to it (e.g. the "lim" glyph beside its subscript), so a
+     * wrong HWR CJK reading cannot overwrite only part of the math cluster
+     * while the text around it still converts.
+     */
+    public static boolean[] protectedMask(List<List<Geom.Point>> strokes) {
+        return analyze(strokes).protect;
+    }
+
+    private static boolean clusterNear(Geom.Box a, Geom.Box b, float lineSize) {
+        float gapX = Math.max(b.left - a.right, a.left - b.right);
+        if (gapX > lineSize * 0.75f) return false;
+        float gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
+        if (gapY > lineSize * 0.55f) return false;
+        float overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        float overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        float minH = Math.max(1f, Math.min(a.height(), b.height()));
+        float minW = Math.max(1f, Math.min(a.width(), b.width()));
+        return overlapY >= minH * 0.25f || overlapX >= minW * 0.25f
+                || (gapX <= lineSize * 0.35f && gapY <= lineSize * 0.25f);
+    }
+
+    public static boolean hasAny(boolean[] mask) {
+        if (mask == null) return false;
+        for (boolean b : mask) if (b) return true;
+        return false;
+    }
+
+    public static int count(boolean[] mask) {
+        if (mask == null) return 0;
+        int c = 0;
+        for (boolean b : mask) if (b) c++;
+        return c;
+    }
+
+    private static boolean overlapsX(Geom.Box a, Geom.Box b, float minWidth) {
+        float left = Math.max(a.left, b.left);
+        float right = Math.min(a.right, b.right);
+        if (right <= left) return false;
+        float need = Math.max(1f, Math.min(minWidth, Math.min(a.width(), b.width()))
+                * OVERLAP_RATIO);
+        return (right - left) >= need;
+    }
+
+    private static float median(List<Float> values) {
+        if (values.isEmpty()) return 0f;
+        ArrayList<Float> sorted = new ArrayList<Float>(values);
+        java.util.Collections.sort(sorted);
+        int n = sorted.size();
+        return n % 2 == 1 ? sorted.get(n / 2)
+                : (sorted.get(n / 2 - 1) + sorted.get(n / 2)) / 2f;
+    }
+}

@@ -164,6 +164,130 @@ public final class HandStrokeBuilder {
         }
     }
 
+    /** Builds a glyph stroke with the source Samsung pen's calibrated weight. */
+    public static StrokeSpec build(List<Geom.Point> placed, Geom.Box cell, int color,
+            InkStyle inkStyle, HandStyle handStyle, float userPenSize,
+            BrushProfile brushProfile) {
+        StrokeSpec base = build(placed, cell, color, inkStyle, handStyle, userPenSize);
+        if (base == null || brushProfile == null
+                || !Geom.finite(brushProfile.pressureScale)
+                || brushProfile.pressureScale == 1f) return base;
+        float[] pressures = base.pressures.clone();
+        for (int i = 0; i < pressures.length; i++) {
+            pressures[i] = Math.max(0.35f, Math.min(1.35f,
+                    pressures[i] * brushProfile.pressureScale));
+        }
+        try {
+            return new StrokeSpec(base.penName, base.color, base.penSize, base.xs.clone(),
+                    base.ys.clone(), pressures, base.timestamps.clone());
+        } catch (IllegalArgumentException e) {
+            return base;
+        }
+    }
+
+    // ---------- formula-specific natural pen pressure ----------
+    /** Formula entry taper (roughly 0.76 at the first sample). */
+    public static final float FORMULA_ENTRY_TAPER = 0.76f;
+    /** Formula exit taper (roughly 0.72 at the last sample). */
+    public static final float FORMULA_EXIT_TAPER = 0.72f;
+    /** Fraction of the stroke spent entering / leaving the taper. */
+    public static final float FORMULA_ENTRY_SPAN = 0.12f;
+    public static final float FORMULA_EXIT_SPAN = 0.16f;
+    /** Mild direction-aware width: downstrokes heavier, horizontals/up lighter. */
+    public static final float FORMULA_DIRECTION_HORIZONTAL = 0.94f;
+    public static final float FORMULA_DIRECTION_DOWN = 1.06f;
+    public static final float FORMULA_DIRECTION_UP = 0.96f;
+    /** Maximum pressure change between neighbouring dense samples. */
+    public static final float FORMULA_MAX_SLEW = 0.04f;
+
+    /** Smooth formula pressure envelope: 0.76 -> 1.0 -> 0.72. */
+    public static float formulaTaper(float t) {
+        float x = Geom.finite(t) ? Math.max(0f, Math.min(1f, t)) : 0.5f;
+        if (x < FORMULA_ENTRY_SPAN) {
+            float u = x / FORMULA_ENTRY_SPAN;
+            float s = u * u * (3f - 2f * u);
+            return FORMULA_ENTRY_TAPER + (1f - FORMULA_ENTRY_TAPER) * s;
+        }
+        if (x > 1f - FORMULA_EXIT_SPAN) {
+            float u = (x - (1f - FORMULA_EXIT_SPAN)) / FORMULA_EXIT_SPAN;
+            float s = u * u * (3f - 2f * u);
+            return 1f + (FORMULA_EXIT_TAPER - 1f) * s;
+        }
+        return 1f;
+    }
+
+    /** Direction-aware formula weight factor (screen y grows downward). */
+    public static float formulaDirection(float dx, float dy) {
+        if (!Geom.finite(dx) || !Geom.finite(dy)) return FORMULA_DIRECTION_HORIZONTAL;
+        float adx = Math.abs(dx);
+        float ady = Math.abs(dy);
+        float total = adx + ady;
+        if (total < 1e-6f) return FORMULA_DIRECTION_HORIZONTAL;
+        float v = ady / total;
+        if (dy >= 0f) {
+            return FORMULA_DIRECTION_HORIZONTAL
+                    + (FORMULA_DIRECTION_DOWN - FORMULA_DIRECTION_HORIZONTAL) * v;
+        }
+        return FORMULA_DIRECTION_HORIZONTAL
+                + (FORMULA_DIRECTION_UP - FORMULA_DIRECTION_HORIZONTAL) * v;
+    }
+
+    /**
+     * Formula-only stroke builder: same continuous centre-line pipeline as
+     * {@link #build}, but with natural gel-pen entry/exit taper, mild
+     * direction-aware width (downstrokes heavier, horizontals/upstrokes
+     * lighter) and a gentle pressure wave. The default Chinese glyph builder
+     * above is intentionally untouched.
+     */
+    public static StrokeSpec build(List<Geom.Point> placed, Geom.Box cell,
+            int color, HandStyle handStyle, float userPenSize) {
+        if (placed == null || placed.size() < 2 || cell == null || !Geom.validBox(cell)) return null;
+        HandStyle hand = handStyle == null ? HandStyle.REGULAR : handStyle;
+        List<Geom.Point> curve = smooth(placed, hand.smoothCurve);
+        List<Geom.Point> dense = densify(curve);
+        if (dense.size() < 2) return null;
+        int n = dense.size();
+        if (n > MAX_POINTS) return null;
+
+        float[] xs = new float[n];
+        float[] ys = new float[n];
+        float[] pres = new float[n];
+        int[] ts = new int[n];
+        for (int k = 0; k < n; k++) {
+            Geom.Point p = dense.get(k);
+            if (!Geom.validPoint(p)) return null;
+            xs[k] = p.x;
+            ys[k] = p.y;
+            ts[k] = k * 3;
+        }
+        int window = Math.max(2, Math.min(10, n / 10));
+        for (int k = 0; k < n; k++) {
+            int before = Math.max(0, k - window);
+            int after = Math.min(n - 1, k + window);
+            float dx = xs[after] - xs[before];
+            float dy = ys[after] - ys[before];
+            float t = n <= 1 ? 0.5f : k / (float) (n - 1);
+            float taper = formulaTaper(t);
+            float direction = formulaDirection(dx, dy);
+            float wave = 1f + 0.025f * (float) Math.sin(2.0 * Math.PI * t);
+            pres[k] = taper * direction * wave;
+        }
+        // Smooth the envelope without moving the entry/exit endpoints, then
+        // slew-limit so the rendered width can never step abruptly.
+        smoothPressure(pres);
+        smoothPressure(pres);
+        limitSlew(pres, FORMULA_MAX_SLEW);
+        float basePen = (Geom.finite(userPenSize) && userPenSize > 0f)
+                ? Math.max(MIN_MATCHED_PEN_SIZE, Math.min(MAX_MATCHED_PEN_SIZE, userPenSize))
+                : basePenSize(cell);
+        try {
+            return new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, basePen,
+                    xs, ys, pres, ts);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     /** Compresses an InkStyle envelope toward the reference's constant 1.0. */
     static float handPressure(float raw) {
         if (!Geom.finite(raw)) return 1f;
