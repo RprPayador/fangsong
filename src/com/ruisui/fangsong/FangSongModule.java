@@ -1965,9 +1965,37 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static boolean everyChildHasId(ViewGroup container) {
         for (int i = 0; i < container.getChildCount(); i++) {
             View child = container.getChildAt(i);
-            if (child != null && child.getId() == View.NO_ID) return false;
+            if (child != null && child.getId() <= 0) return false;
         }
         return true;
+    }
+
+    private static int[] collectChildIds(ViewGroup container, boolean excludeToolbarEntries) {
+        int count = container.getChildCount();
+        ArrayList<Integer> ids = new ArrayList<Integer>(count);
+        for (int i = 0; i < count; i++) {
+            View child = container.getChildAt(i);
+            if (child == null) continue;
+            if (excludeToolbarEntries && TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+            int childId = child.getId();
+            if (childId > 0) ids.add(childId);
+        }
+        int[] out = new int[ids.size()];
+        for (int i = 0; i < ids.size(); i++) out[i] = ids.get(i);
+        return out;
+    }
+
+    private static void pruneToolbarButtonsLocked() {
+        LinkedHashSet<Integer> liveIds = new LinkedHashSet<Integer>();
+        for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+            View old = toolbarButtons.get(i).get();
+            if (old == null || old.getParent() == null) {
+                toolbarButtons.remove(i);
+            } else if (old.getId() > 0) {
+                liveIds.add(old.getId());
+            }
+        }
+        ownedToolbarViewIds.retainAll(liveIds);
     }
 
     /** Visual distinction for the main on/off switch and the detail button. */
@@ -2033,49 +2061,84 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 existingCount++;
             }
         }
-        if (existingCount == 1 && existingEntry != null
-                && (verticalList || ToolbarChain.contains(chain, existingEntry.getId()))) {
-            synchronized (lock) {
-                boolean tracked = false;
-                for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
-                    View old = toolbarButtons.get(i).get();
-                    if (old == null || old.getParent() == null) {
-                        toolbarButtons.remove(i);
-                    } else if (old == existingEntry) {
-                        tracked = true;
-                    }
-                }
-                if (!tracked) toolbarButtons.add(new WeakReference<View>(existingEntry));
-                ownedToolbarViewIds.add(existingEntry.getId());
-                recordToolbarPresenterLocked(existingEntry, manager);
-                updateToolbarButtonTextsLocked();
-            }
-            return;
-        }
-        if (!verticalList) chain = removeOldToolbarIds(chain);
-        // Notes' own layout rebuilds the container; drop only stale children.
-        boolean replacedStale = false;
-        for (int i = container.getChildCount() - 1; i >= 0; i--) {
-            View child = container.getChildAt(i);
-            if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+        if (existingCount == 1 && existingEntry != null) {
+            int existingId = existingEntry.getId();
+            if (verticalList || (existingId > 0 && ToolbarChain.contains(chain, existingId))) {
                 synchronized (lock) {
-                    hostToolbarPresenters.remove(child);
-                    if (detailPopupRef != null) {
-                        View popupAnchor = detailPopupAnchorRef == null
-                                ? null : detailPopupAnchorRef.get();
-                        if (popupAnchor == child || !isValidPopupAnchor(popupAnchor)) {
-                            dismissDetailPanelLocked();
+                    pruneToolbarButtonsLocked();
+                    boolean tracked = false;
+                    for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+                        if (toolbarButtons.get(i).get() == existingEntry) {
+                            tracked = true;
+                            break;
                         }
                     }
+                    if (!tracked) toolbarButtons.add(new WeakReference<View>(existingEntry));
+                    if (existingId > 0) ownedToolbarViewIds.add(existingId);
+                    recordToolbarPresenterLocked(existingEntry, manager);
+                    updateToolbarButtonTextsLocked();
                 }
-                container.removeViewAt(i);
-                replacedStale = true;
+                return;
+            }
+            if (!verticalList && existingId > 0) {
+                // Host rebuilt mChainViewIds without our existing single entry;
+                // validate and re-chain it in-place instead of removing/recreating.
+                if (!everyChildHasId(container)) {
+                    logToolbarUnavailableOnce("container child without id; skip rechain");
+                    return;
+                }
+                int[] baseChain = removeOldToolbarIds(chain, null);
+                int[] rechained = ToolbarChain.insertAfter(
+                        baseChain, nativeToolbarSelectionId(), existingId);
+                int[] containerChildIds = collectChildIds(container, false);
+                if (!ToolbarChain.isValidForContainer(rechained, containerChildIds, 0)) {
+                    logToolbarUnavailableOnce("invalid toolbar rechain target");
+                    return;
+                }
+                try {
+                    XposedHelpers.setObjectField(manager, "mChainViewIds", rechained);
+                } catch (Throwable t) {
+                    logT("toolbar rechain writeback", t);
+                    return;
+                }
+                if (container.isAttachedToWindow()) {
+                    try {
+                        invokePublicNoArg(manager, "updateGapMargin");
+                    } catch (Throwable t) {
+                        logT("toolbar rechain updateGapMargin", t);
+                    }
+                }
+                synchronized (lock) {
+                    pruneToolbarButtonsLocked();
+                    boolean tracked = false;
+                    for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+                        if (toolbarButtons.get(i).get() == existingEntry) {
+                            tracked = true;
+                            break;
+                        }
+                    }
+                    if (!tracked) toolbarButtons.add(new WeakReference<View>(existingEntry));
+                    ownedToolbarViewIds.add(existingId);
+                    recordToolbarPresenterLocked(existingEntry, manager);
+                    updateToolbarButtonTextsLocked();
+                    log("toolbar: entry rechained container="
+                            + container.getClass().getSimpleName()
+                            + " chainIds=" + rechained.length
+                            + " viewId=" + existingId
+                            + " index=" + toolbarIndex(container, existingEntry)
+                            + " count=" + container.getChildCount()
+                            + " enabled=" + conversionSettings.enabled);
+                }
+                return;
             }
         }
+        // Prepare phase: validate every precondition and build the replacement
+        // entry + chain BEFORE mutating container or mChainViewIds.
         if (!everyChildHasId(container)) {
             logToolbarUnavailableOnce("container child without id; skip entry");
             return;
         }
+        if (!verticalList) chain = removeOldToolbarIds(chain, container);
         int layoutId = nativeToolbarItemLayout();
         if (layoutId == 0) {
             logToolbarUnavailableOnce("native toolbar item layout not found");
@@ -2110,6 +2173,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             if (extended == null || lp == null) {
                 logToolbarUnavailableOnce("unable to prepare toolbar chain/layout params");
+                return;
+            }
+            int[] keptChildIds = collectChildIds(container, true);
+            if (!ToolbarChain.isValidForContainer(extended, keptChildIds, id)) {
+                logToolbarUnavailableOnce("invalid toolbar chain target");
                 return;
             }
             lp.width = ToolbarLayoutSpec.TOOLBAR_WIDTH_PX;
@@ -2222,21 +2290,51 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " enabled=" + conversionSettings.enabled);
             }
         });
+        // Commit phase: drop stale entries only after the replacement view and
+        // chain are fully prepared, then add and write back with rollback.
+        boolean replacedStale = false;
+        for (int i = container.getChildCount() - 1; i >= 0; i--) {
+            View child = container.getChildAt(i);
+            if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                synchronized (lock) {
+                    hostToolbarPresenters.remove(child);
+                    if (detailPopupRef != null) {
+                        View popupAnchor = detailPopupAnchorRef == null
+                                ? null : detailPopupAnchorRef.get();
+                        if (popupAnchor == child || !isValidPopupAnchor(popupAnchor)) {
+                            dismissDetailPanelLocked();
+                        }
+                    }
+                }
+                container.removeViewAt(i);
+                replacedStale = true;
+            }
+        }
         container.addView(entry, lp);
         if (!verticalList) {
-            XposedHelpers.setObjectField(manager, "mChainViewIds", extended);
+            try {
+                XposedHelpers.setObjectField(manager, "mChainViewIds", extended);
+            } catch (Throwable t) {
+                try {
+                    container.removeView(entry);
+                } catch (Throwable rollbackErr) {
+                    logT("toolbar entry rollback", rollbackErr);
+                }
+                logT("toolbar chain writeback", t);
+                return;
+            }
             if (replacedStale && container.isAttachedToWindow()) {
                 // Re-apply ConstraintSet chain if replacing an entry on an
                 // already-laid-out toolbar outside Notes' initItemLayout flow.
-                try { invokePublicNoArg(manager, "updateGapMargin"); }
-                catch (Throwable ignored) {}
+                try {
+                    invokePublicNoArg(manager, "updateGapMargin");
+                } catch (Throwable t) {
+                    logT("toolbar updateGapMargin", t);
+                }
             }
         }
         synchronized (lock) {
-            for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
-                View old = toolbarButtons.get(i).get();
-                if (old == null || old.getParent() == null) toolbarButtons.remove(i);
-            }
+            pruneToolbarButtonsLocked();
             toolbarButtons.add(new WeakReference<View>(entry));
             ownedToolbarViewIds.add(id);
             recordToolbarPresenterLocked(entry, manager);
@@ -2252,22 +2350,31 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
-    private static int[] removeOldToolbarIds(int[] chain) {
+    private static int[] removeOldToolbarIds(int[] chain, ViewGroup container) {
         if (chain == null || chain.length == 0) return chain;
-        ArrayList<Integer> keep = new ArrayList<Integer>(chain.length);
-        for (int value : chain) {
-            boolean ours = ownedToolbarViewIds.contains(value);
-            if (!ours) {
-                for (WeakReference<View> ref : toolbarButtons) {
-                    View old = ref.get();
-                    if (old != null && old.getId() == value
-                            && TOOLBAR_ENTRY_TAG.equals(old.getTag())) {
-                        ours = true;
-                        break;
-                    }
+        LinkedHashSet<Integer> ownedSnapshot;
+        synchronized (lock) {
+            ownedSnapshot = new LinkedHashSet<Integer>(ownedToolbarViewIds);
+            for (WeakReference<View> ref : toolbarButtons) {
+                View old = ref.get();
+                if (old != null && old.getId() > 0
+                        && TOOLBAR_ENTRY_TAG.equals(old.getTag())) {
+                    ownedSnapshot.add(old.getId());
                 }
             }
-            if (!ours) keep.add(value);
+        }
+        if (container != null) {
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View child = container.getChildAt(i);
+                if (child != null && child.getId() > 0
+                        && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                    ownedSnapshot.add(child.getId());
+                }
+            }
+        }
+        ArrayList<Integer> keep = new ArrayList<Integer>(chain.length);
+        for (int value : chain) {
+            if (!ownedSnapshot.contains(value)) keep.add(value);
         }
         int[] out = new int[keep.size()];
         for (int i = 0; i < keep.size(); i++) out[i] = keep.get(i);
@@ -2814,6 +2921,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void updateToolbarButtonTextsLocked() {
+        pruneToolbarButtonsLocked();
         String description = toolbarEntryDescription();
         for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
             View entry = toolbarButtons.get(i).get();
