@@ -286,6 +286,68 @@ public final class CoreTests {
         checkEq(filtered.size(), 1, "invalid box skipped in grouping");
         checkEq(filtered.get(0).size(), 1, "valid box remains");
 
+        Geom.BoxOf<Geom.Box> idBox = new Geom.BoxOf<Geom.Box>() {
+            public Geom.Box boxOf(Geom.Box item) { return item; }
+        };
+
+        // Left-aligned short-line list (100px font, single-char lines, gaps 55px and 80px).
+        List<Geom.Box> shortSingleCharList = Arrays.asList(
+                new Geom.Box(100, 100, 200, 200),
+                new Geom.Box(100, 255, 200, 355),   // gap = 55px
+                new Geom.Box(100, 435, 200, 535));  // gap = 80px
+        List<List<Geom.Box>> shortSingleGroups = Geom.splitSpatialGroups(shortSingleCharList, idBox);
+        checkEq(shortSingleGroups.size(), 3, "left-aligned single-char list splits into 3 groups");
+        if (shortSingleGroups.size() == 3) {
+            checkEq(shortSingleGroups.get(0).size(), 1, "single-char list row 0 count");
+            checkEq(shortSingleGroups.get(1).size(), 1, "single-char list row 1 count");
+            checkEq(shortSingleGroups.get(2).size(), 1, "single-char list row 2 count");
+        }
+
+        // Left-aligned short-line list (100px font, two-char lines, gaps 55px and 80px).
+        List<Geom.Box> shortTwoCharList = Arrays.asList(
+                new Geom.Box(100, 100, 200, 200),
+                new Geom.Box(220, 100, 320, 200),
+                new Geom.Box(100, 255, 200, 355),   // gap = 55px
+                new Geom.Box(220, 255, 320, 355),
+                new Geom.Box(100, 435, 200, 535),   // gap = 80px
+                new Geom.Box(220, 435, 320, 535));
+        List<List<Geom.Box>> shortTwoGroups = Geom.splitSpatialGroups(shortTwoCharList, idBox);
+        checkEq(shortTwoGroups.size(), 3, "left-aligned two-char list splits into 3 groups");
+        if (shortTwoGroups.size() == 3) {
+            checkEq(shortTwoGroups.get(0).size(), 2, "two-char list row 0 count");
+            checkEq(shortTwoGroups.get(1).size(), 2, "two-char list row 1 count");
+            checkEq(shortTwoGroups.get(2).size(), 2, "two-char list row 2 count");
+        }
+
+        // Same-batch upward write-back: lower line at y=500, then upper line at y=220.
+        Geom.Box lower1 = new Geom.Box(100, 450, 200, 550);
+        Geom.Box lower2 = new Geom.Box(220, 450, 320, 550);
+        Geom.Box upper1 = new Geom.Box(100, 170, 200, 270);
+        Geom.Box upper2 = new Geom.Box(220, 170, 320, 270);
+        List<List<Geom.Box>> upwardGroups = Geom.splitSpatialGroups(
+                Arrays.asList(lower1, lower2, upper1, upper2), idBox);
+        checkEq(upwardGroups.size(), 2, "same-batch upward write-back splits into 2 groups");
+        if (upwardGroups.size() == 2) {
+            checkEq(upwardGroups.get(0).size(), 2, "upward write-back lower group count");
+            checkEq(upwardGroups.get(1).size(), 2, "upward write-back upper group count");
+            check(upwardGroups.get(0).get(0) == lower1 && upwardGroups.get(0).get(1) == lower2,
+                    "upward write-back preserves lower line strokes");
+            check(upwardGroups.get(1).get(0) == upper1 && upwardGroups.get(1).get(1) == upper2,
+                    "upward write-back preserves upper line strokes");
+        }
+
+        // Tight top-bottom single Chinese character (100px, horizontal overlap, gaps 15px & 25px).
+        List<Geom.Box> topBottomGap15 = Arrays.asList(
+                new Geom.Box(100, 100, 200, 130),
+                new Geom.Box(100, 145, 200, 200));  // net vertical gap = 15px
+        checkEq(Geom.splitSpatialGroups(topBottomGap15, idBox).size(), 1,
+                "top-bottom single char (gap 15px) stays in 1 group");
+        List<Geom.Box> topBottomGap25 = Arrays.asList(
+                new Geom.Box(100, 100, 200, 130),
+                new Geom.Box(100, 155, 200, 200));  // net vertical gap = 25px
+        checkEq(Geom.splitSpatialGroups(topBottomGap25, idBox).size(), 1,
+                "top-bottom single char (gap 25px) stays in 1 group");
+
         Geom.Box[] charBoxes = new Geom.Box[]{
                 new Geom.Box(100, 500, 200, 600),
                 new Geom.Box(300, 520, 380, 610)};
