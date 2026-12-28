@@ -103,6 +103,7 @@ public final class CoreTests {
         testFormulaPrecheckAndMixedFallback();
         testOcrCtcDecoderFloatBuffer();
         testBrushProfileDominantPenName();
+        testToolbarThemeSpec();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -9527,6 +9528,96 @@ public final class CoreTests {
                 "precheck edge: over-limit fallback converts only CJK");
         checkEq(countLatexCalls(overFallback.calls), 0,
                 "precheck edge: over-limit fallback never calls HME");
+    }
+
+    private static void testToolbarThemeSpec() {
+        // 1. Light and dark palettes are distinct, opaque, and cover all popup surfaces/text roles.
+        ToolbarThemeSpec.Palette light = ToolbarThemeSpec.palette(false);
+        ToolbarThemeSpec.Palette dark = ToolbarThemeSpec.palette(true);
+        check(light != null && dark != null, "toolbar theme: palettes non-null");
+        check(light == ToolbarThemeSpec.LIGHT, "toolbar theme: palette(false) returns LIGHT");
+        check(dark == ToolbarThemeSpec.DARK, "toolbar theme: palette(true) returns DARK");
+        check(light.panelBg != dark.panelBg, "toolbar theme: panelBg differs between light and dark");
+        check(light.windowBg != dark.windowBg, "toolbar theme: windowBg differs between light and dark");
+        check(light.rowBg != dark.rowBg, "toolbar theme: rowBg differs between light and dark");
+        check(light.titleText != dark.titleText, "toolbar theme: titleText differs between light and dark");
+        check(light.bodyText != dark.bodyText, "toolbar theme: bodyText differs between light and dark");
+        check(light.selectedText != dark.selectedText, "toolbar theme: selectedText differs between light and dark");
+        check(light.unselectedText != dark.unselectedText, "toolbar theme: unselectedText differs between light and dark");
+        check(dark.panelBg != 0xFFFFFFFF && dark.windowBg != 0xFFFFFFFF && dark.rowBg != 0xFFFAFAFA,
+                "toolbar theme: dark surfaces must not use light constants");
+        check((dark.panelBg >>> 24) == 0xFF && (dark.titleText >>> 24) == 0xFF
+                && (dark.bodyText >>> 24) == 0xFF && (dark.selectedText >>> 24) == 0xFF,
+                "toolbar theme: dark palette colors are fully opaque");
+        check(dark.titleText != dark.panelBg && dark.bodyText != dark.rowBg
+                && dark.selectedText != dark.unselectedText,
+                "toolbar theme: dark palette maintains contrast and selection distinction");
+
+        // 2. Host native probe takes precedence over Android context night mode.
+        check(ToolbarThemeSpec.resolveDark(Boolean.TRUE, false),
+                "toolbar theme: native dark overrides light context");
+        check(!ToolbarThemeSpec.resolveDark(Boolean.FALSE, true),
+                "toolbar theme: native light overrides dark context");
+        check(ToolbarThemeSpec.resolveDark(null, true),
+                "toolbar theme: null native probe falls back to dark context");
+        check(!ToolbarThemeSpec.resolveDark(null, false),
+                "toolbar theme: null native probe falls back to light context");
+
+        // 3. Configuration change filter preserves native probe across non-theme changes.
+        int nightNo = 0x10;  // Configuration.UI_MODE_NIGHT_NO
+        int nightYes = 0x20; // Configuration.UI_MODE_NIGHT_YES
+        check(!ToolbarThemeSpec.shouldResetNativeProbe(nightNo, nightNo),
+                "toolbar theme: rotation/split/font change in light mode keeps native probe");
+        check(!ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightYes),
+                "toolbar theme: rotation/split/font change in dark mode keeps native probe");
+        check(ToolbarThemeSpec.shouldResetNativeProbe(nightNo, nightYes),
+                "toolbar theme: light->dark night mask change triggers reprobe");
+        check(ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightNo),
+                "toolbar theme: dark->light night mask change triggers reprobe");
+
+        // 4. IconLoadGate cooldown retry and ready short-circuit.
+        ToolbarThemeSpec.IconLoadGate gate = new ToolbarThemeSpec.IconLoadGate();
+        checkEq(gate.retryCooldownMs(), ToolbarThemeSpec.DEFAULT_RETRY_COOLDOWN_MS,
+                "toolbar icon gate: default cooldown is 5000ms");
+        check(gate.shouldAttempt(false, false, 0L),
+                "toolbar icon gate: initial attempt at t=0 allowed");
+        gate.recordResult(false, false, 0L);
+        check(!gate.shouldAttempt(false, false, 0L),
+                "toolbar icon gate: immediate retry after failure suppressed");
+        check(!gate.shouldAttempt(false, false, 4999L),
+                "toolbar icon gate: retry inside cooldown suppressed");
+        check(gate.shouldAttempt(false, false, 5000L),
+                "toolbar icon gate: retry at cooldown boundary allowed");
+
+        // Partial load (light loaded, dark still missing) retries after cooldown.
+        gate.recordResult(true, false, 5000L);
+        check(!gate.shouldAttempt(true, false, 9999L),
+                "toolbar icon gate: partial load suppressed inside cooldown");
+        check(gate.shouldAttempt(true, false, 10000L),
+                "toolbar icon gate: partial load allowed after cooldown");
+
+        // Backward clock jump does not stall retry forever.
+        gate.recordResult(false, true, 20000L);
+        check(gate.shouldAttempt(false, true, 15000L),
+                "toolbar icon gate: backward clock allows retry");
+
+        // Once both bitmaps are ready, gate immediately short-circuits.
+        gate.recordResult(true, true, 20000L);
+        check(!gate.shouldAttempt(true, true, 20000L),
+                "toolbar icon gate: both ready short-circuits immediately");
+        check(!gate.shouldAttempt(true, true, 999999L),
+                "toolbar icon gate: both ready stays short-circuited");
+
+        // If a bitmap is later recycled, cleared failure state allows immediate recovery.
+        check(gate.shouldAttempt(true, false, 20001L),
+                "toolbar icon gate: recycled bitmap after success recovers immediately");
+
+        // Negative cooldown clamps safely to 0.
+        ToolbarThemeSpec.IconLoadGate zeroGate = new ToolbarThemeSpec.IconLoadGate(-100L);
+        checkEq(zeroGate.retryCooldownMs(), 0L, "toolbar icon gate: negative cooldown clamped to 0");
+        zeroGate.recordResult(false, false, 100L);
+        check(zeroGate.shouldAttempt(false, false, 100L),
+                "toolbar icon gate: zero cooldown allows immediate retry");
     }
 
     private static void checkOcrResultEq(OcrResult actual, OcrResult expected, String label) {
