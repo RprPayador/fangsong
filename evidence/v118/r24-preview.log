@@ -1,0 +1,32 @@
+preview=evidence/v118/r24-preview.png
+width_mode=pressure_variable_radius_no_basicstroke
+glyphs=156
+layout=1 adv=0.1774 ink=0.0774 minX=0.0400 maxX=0.1174 strokes=1
+layout=i adv=0.2278 ink=0.1278 minX=0.0400 maxX=0.1678 strokes=2
+layout=a adv=0.3376 ink=0.2376 minX=0.0400 maxX=0.2776 strokes=1
+layout=0 adv=0.3352 ink=0.2352 minX=0.0400 maxX=0.2752 strokes=1
+layout=m adv=0.5602 ink=0.4602 minX=0.0400 maxX=0.5002 strokes=1
+layout=x adv=0.3688 ink=0.2688 minX=0.0400 maxX=0.3088 strokes=2
+layout=y adv=0.3976 ink=0.2976 minX=0.0400 maxX=0.3376 strokes=1
+layout=+ adv=0.6242 ink=0.3642 minX=0.1200 maxX=0.4842 strokes=2
+layout== adv=0.6044 ink=0.3444 minX=0.1200 maxX=0.4644 strokes=2
+layout=\le adv=0.5468 ink=0.2868 minX=0.1200 maxX=0.4068 strokes=2
+layout=\frac{y}{1} adv=0.5660 ink=0.4860 minX=0.0400 maxX=0.5260 strokes=3
+layout=\sqrt{x^2+1} adv=1.8464 ink=1.8164 minX=0.0000 maxX=1.8164 strokes=7
+layout=\sin adv=0.9598 ink=0.8598 minX=0.0400 maxX=0.8998 strokes=4
+layout=\sin x+\cos y adv=3.5128 ink=3.4128 minX=0.0400 maxX=3.4528 strokes=12
+layout=y=1 adv=1.1794 ink=1.0794 minX=0.0400 maxX=1.1194 strokes=4
+layout=y=1/x adv=1.8636 ink=1.7636 minX=0.0400 maxX=1.8036 strokes=7
+sample=y=1 ok=true strokes=4 points=398 bbox=321,117-577,269 pressure=0.685/0.953/1.078 width=5.48/7.62/8.62 maxWidthJump=0.320 pen=8.0 height=150
+sample=y=1/x ok=true strokes=7 points=552 bbox=321,307-700,459 pressure=0.685/0.962/1.077 width=5.48/7.70/8.61 maxWidthJump=0.320 pen=8.0 height=150
+sample=\frac{y}{1} ok=true strokes=3 points=230 bbox=321,498-403,664 pressure=0.677/0.952/1.077 width=5.42/7.61/8.61 maxWidthJump=0.320 pen=8.0 height=165
+sample=\sin x+\cos y ok=true strokes=12 points=1167 bbox=321,702-1167,859 pressure=0.679/0.956/1.080 width=5.43/7.65/8.64 maxWidthJump=0.320 pen=8.0 height=155
+sample=\sqrt{x^2+1} ok=true strokes=7 points=655 bbox=321,897-659,1054 pressure=0.677/0.944/1.077 width=5.42/7.55/8.62 maxWidthJump=0.320 pen=8.0 height=155
+sample=\lim_{x\to 0}\frac{\sin x}{x}=1 ok=true strokes=21 points=1333 bbox=321,1092-936,1299 pressure=0.677/0.952/1.081 width=5.42/7.61/8.65 maxWidthJump=0.320 pen=8.0 height=205
+sample=\alpha+\beta\le\gamma ok=true strokes=7 points=752 bbox=322,1337-788,1493 pressure=0.679/0.953/1.086 width=5.43/7.62/8.69 maxWidthJump=0.320 pen=8.0 height=155
+sample=0123456789 ok=true strokes=11 points=1593 bbox=141,1554-1023,1676 pressure=0.679/0.954/1.082 width=5.43/7.63/8.66 maxWidthJump=0.320 pen=8.0 height=150
+sample=abcdefghijklmnopqrstuvwxyz ok=true strokes=32 points=2765 bbox=141,1767-1589,1878 pressure=0.679/0.955/1.080 width=5.43/7.64/8.64 maxWidthJump=0.320 pen=8.0 height=185
+sample=ABCDEFGHIJKLMNOPQRSTUVWXYZ ok=true strokes=40 points=2822 bbox=141,2008-1589,2087 pressure=0.677/0.954/1.081 width=5.42/7.63/8.64 maxWidthJump=0.320 pen=8.0 height=185
+sample=\sin x+\cos y ok=true strokes=12 points=1659 bbox=321,2205-1589,2440 pressure=0.679/0.957/1.080 width=9.51/13.40/15.12 maxWidthJump=0.560 pen=14.0 height=300
+size=1700x2550
+bytes=291279

@@ -7518,6 +7518,24 @@ public final class CoreTests {
                 checkSpecsStrictInside(res.specs, bound, "r24 bound " + latex);
                 check(res.pointCount() >= 8 && res.pointCount() <= 30000,
                         "r24 render: bounded points " + latex);
+                float sampleWMin = Float.MAX_VALUE, sampleWMax = -Float.MAX_VALUE;
+                boolean pressuresOk = !res.specs.isEmpty();
+                for (StrokeSpec spec : res.specs) {
+                    if (spec.pressures == null || spec.pressures.length == 0
+                            || spec.pressures.length != spec.xs.length
+                            || spec.penSize <= 0f) {
+                        pressuresOk = false;
+                        break;
+                    }
+                    for (int k = 0; k < spec.pressures.length; k++) {
+                        float w = spec.penSize * spec.pressures[k];
+                        if (w < sampleWMin) sampleWMin = w;
+                        if (w > sampleWMax) sampleWMax = w;
+                    }
+                }
+                check(pressuresOk, "r24 render: non-empty pressures " + latex);
+                check(sampleWMax > sampleWMin + 0.05f,
+                        "r24 render: variable width range " + latex);
             }
         }
         Geom.Box tight = new Geom.Box(220f, 200f, 420f, 260f);

@@ -1094,6 +1094,9 @@ assert "evidence/v118/r24-preview.png" in r24_script and "R24Preview" in r24_scr
 r24_png = root / "evidence/v118/r24-preview.png"
 assert r24_png.is_file() and r24_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", \
     "r24: preview PNG missing or invalid"
+r24_log_path = root / "evidence/v118/r24-preview.log"
+assert r24_log_path.is_file(), \
+    "r24: preview metrics log missing (run bash tools/preview/render_r24_preview.sh)"
 r24_log = read("evidence/v118/r24-preview.log")
 assert "pressure=" in r24_log and "width=" in r24_log and "sample=" in r24_log, \
     "r24: preview metrics log missing"
