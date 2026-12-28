@@ -16,9 +16,9 @@ public final class OcrCtcDecoder {
     public static OcrResult decode(float[] logits, int timeSteps, int classes,
             List<String> dict) {
         if (logits == null || dict == null || dict.isEmpty()
-                || timeSteps <= 0 || timeSteps > 4096
+                || timeSteps <= 0 || timeSteps > OcrProtocol.MAX_TIME_STEPS
                 || classes != dict.size() + 2
-                || logits.length != timeSteps * classes) {
+                || (long) timeSteps * (long) classes != logits.length) {
             throw new IllegalArgumentException("invalid ctc logits shape");
         }
         float[] charConf = new float[timeSteps];

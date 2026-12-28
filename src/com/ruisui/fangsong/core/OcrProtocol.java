@@ -43,6 +43,8 @@ public final class OcrProtocol {
     public static final int MAX_IMAGE_HEIGHT = 160;
     public static final int MAX_IMAGE_BYTES = MAX_IMAGE_WIDTH * MAX_IMAGE_HEIGHT;
     public static final int MAX_TEXT_CHARS = 128;
+    /** Shared upper bound on CTC output time steps across engine and decoder. */
+    public static final int MAX_TIME_STEPS = 4096;
 
     /**
      * Shared line rendering parameters. These match the ink-cropped geometry the

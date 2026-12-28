@@ -234,9 +234,16 @@ final class OcrEngine {
             if (outShape == null || outShape.length != 3 || outShape[2] != OcrProtocol.OUTPUT_DIM) {
                 throw new IllegalStateException("runtime output shape mismatch");
             }
-            int timeSteps = (int) outShape[1];
+            long rawTimeSteps = outShape[1];
+            if (rawTimeSteps <= 0 || rawTimeSteps > OcrProtocol.MAX_TIME_STEPS) {
+                throw new IllegalStateException("runtime output timeSteps out of bounds: " + rawTimeSteps);
+            }
+            int timeSteps = (int) rawTimeSteps;
             int classes = (int) outShape[2];
-            long expected = (long) timeSteps * classes;
+            long expected = rawTimeSteps * (long) classes;
+            if (expected <= 0 || expected > Integer.MAX_VALUE) {
+                throw new IllegalStateException("runtime output element count out of bounds: " + expected);
+            }
             FloatBuffer fb = out.getFloatBuffer();
             if (fb == null) throw new IllegalStateException("output buffer unavailable");
             fb.position(0);
