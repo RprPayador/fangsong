@@ -27,6 +27,7 @@ public final class CoreTests {
         testPageTracker();
         testPageTrackerWeakRefs();
         testPageTrackerEmptyPredicateAndStateRecovery();
+        testPageTrackerForceBaselineCrossPageIsolation();
         testInkStyles();
         testMixedPlanner();
         testFormulaGate();
@@ -9134,6 +9135,148 @@ public final class CoreTests {
         checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
         check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
         check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
+    }
+
+    private static void testPageTrackerForceBaselineCrossPageIsolation() {
+        PageTracker.ObjectKey a1 = new PageTracker.ObjectKey("fb-iso-a1", 7001);
+        PageTracker.ObjectKey a2 = new PageTracker.ObjectKey("fb-iso-a2", 7002);
+        PageTracker.ObjectKey a3 = new PageTracker.ObjectKey("fb-iso-a3", 7003);
+
+        // 1. Same-page forceBaseline keeps groupId unchanged and returns pageChanged=false, clearUndo=false.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wA2 = new Object();
+            PageTracker.Decision init = t.onObservation(obs(wA, "fb-same-A", 8001, a1, a2), true);
+            long g1 = init.groupId;
+            PageTracker.Decision fb = t.forceBaseline(wA2, "fb-same-A", 8001, 2, "same-page-fb");
+            check(fb.accepted && !fb.pageChanged && !fb.clearUndo && !fb.scheduleAuto,
+                    "forceBaseline same-page: no pageChanged, no clearUndo, no scheduleAuto");
+            checkEq(fb.groupId, g1, "forceBaseline same-page: groupId unchanged");
+            checkEq(fb.baseline, 2, "forceBaseline same-page: baseline updated");
+            checkEq(fb.lastSeen, 2, "forceBaseline same-page: lastSeen updated");
+            check(t.hasAuthoritativeBaseline(), "forceBaseline same-page: authoritative is true");
+            check(t.matchesActivePage(wA, "fb-same-A", 8001),
+                    "forceBaseline same-page: original wrapper still matches");
+            check(t.matchesActivePage(wA2, "fb-same-A", 8001),
+                    "forceBaseline same-page: new alias wrapper matches");
+        }
+
+        // 2. Cross-page forceBaseline allocates new groupId, clears old aliases,
+        //    returns pageChanged=true, clearUndo=true, scheduleAuto=false,
+        //    and preserves empty active page as candidate.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision init = t.onObservation(obs(wA, "fb-cross-A", 8011), true);
+            long gA = init.groupId;
+            PageTracker.Decision fb = t.forceBaseline(wB, "fb-cross-B", 8012, 2, "cross-page-fb");
+            check(fb.accepted && fb.pageChanged && fb.clearUndo && !fb.scheduleAuto,
+                    "forceBaseline cross-page: pageChanged=true, clearUndo=true, scheduleAuto=false");
+            check(fb.groupId > gA, "forceBaseline cross-page: groupId incremented");
+            check(!t.matchesActivePage(wA, "fb-cross-A", 8011),
+                    "forceBaseline cross-page: old page alias cleared");
+            check(t.matchesActivePage(wB, "fb-cross-B", 8012),
+                    "forceBaseline cross-page: new page alias active");
+            // Blank old page A was preserved as empty candidate; returning with 1 stroke schedules auto.
+            PageTracker.Decision backA = t.onObservation(obs(wA, "fb-cross-A", 8011, a1), true);
+            check(backA.accepted && backA.pageChanged && backA.scheduleAuto
+                    && "empty-candidate-first-stroke".equals(backA.reason),
+                    "forceBaseline cross-page: blank old page preserved as empty candidate");
+        }
+
+        // 3. After cross-page forceBaseline, passive snapshot of old page with more objects than
+        //    new page baseline does not match new group aliases and never returns scheduleAuto=true.
+        {
+            PageTracker t = new PageTracker();
+            Object wLeft = new Object();
+            Object wRight = new Object();
+            PageTracker.Decision leftInit = t.onObservation(
+                    obs(wLeft, "spread-left", 8021, a1, a2, a3), true);
+            long leftGroup = leftInit.groupId;
+            PageTracker.Decision rightSwitch = t.forceBaseline(
+                    wRight, "spread-right", 8022, 1, "selection-fangsong-switch");
+            check(rightSwitch.pageChanged && rightSwitch.clearUndo && !rightSwitch.scheduleAuto,
+                    "forceBaseline spread: switched to right page cleanly");
+            check(rightSwitch.groupId != leftGroup,
+                    "forceBaseline spread: right page has distinct groupId");
+            check(!t.matchesActivePage(wLeft, "spread-left", 8021),
+                    "forceBaseline spread: left page no longer matches active group");
+
+            // Notes polls left page (3 objects > right baseline 1) with zero new handwriting.
+            PageTracker.Decision pollLeft = t.onObservation(
+                    obs(wLeft, "spread-left", 8021, a1, a2, a3), true);
+            check(pollLeft.accepted && pollLeft.pageChanged && !pollLeft.scheduleAuto,
+                    "forceBaseline spread: polling old page never triggers scheduleAuto");
+            checkEq(pollLeft.baseline, 3, "forceBaseline spread: old page re-baselined at 3");
+            checkEq(pollLeft.lastSeen, 3, "forceBaseline spread: old page lastSeen at 3");
+            checkEq(pollLeft.reason, "new-page-baseline",
+                    "forceBaseline spread: old page isolated as new-page-baseline");
+        }
+
+        // 4. Two-page selection conversion: pre-switch forceBaseline -> commit -> post-commit
+        //    forceBaseline keeps the new groupId stable and returns clearUndo=false.
+        {
+            PageTracker t = new PageTracker();
+            Object wLeft = new Object();
+            Object wRight = new Object();
+            t.onObservation(obs(wLeft, "sel-left", 8031, a1, a2, a3), true);
+            long oldGroup = t.currentGroupId();
+            check(!t.matchesActivePage(wRight, "sel-right", 8032),
+                    "selection two-page: right page initially not active");
+            PageTracker.Decision preSwitch = t.forceBaseline(
+                    wRight, "sel-right", 8032, 2, "selection-fangsong-switch");
+            check(preSwitch.pageChanged && preSwitch.clearUndo && !preSwitch.scheduleAuto,
+                    "selection two-page: pre-switch clears old group undo");
+            long committedGroup = t.currentGroupId();
+            check(committedGroup != oldGroup && committedGroup == preSwitch.groupId,
+                    "selection two-page: pushUndo observes new groupId");
+
+            // Post-commit forceBaseline updates object count on the same right page.
+            PageTracker.Decision postCommit = t.forceBaseline(
+                    wRight, "sel-right", 8032, 5, "selection-fangsong");
+            check(postCommit.accepted && !postCommit.pageChanged && !postCommit.clearUndo
+                    && !postCommit.scheduleAuto,
+                    "selection two-page: post-commit forceBaseline keeps new undo entry");
+            checkEq(postCommit.groupId, committedGroup,
+                    "selection two-page: post-commit groupId remains stable");
+            checkEq(postCommit.baseline, 5, "selection two-page: post-commit baseline updated");
+            checkEq(postCommit.lastSeen, 5, "selection two-page: post-commit lastSeen updated");
+        }
+
+        // 5. Cross-page native history event: forceBaseline switches group, HistoryGuard binds to
+        //    the new group, and UndoReconcile.decide returns CLEAR for the old-group undo entry.
+        {
+            PageTracker t = new PageTracker();
+            HistoryGuard guard = new HistoryGuard();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "hist-A", 8041, a1, a2), true);
+            long undoEntryGroupId = t.currentGroupId();
+
+            PageTracker.Decision adopted = t.forceBaseline(
+                    wB, "hist-B", 8042, 4, "history-" + PageTracker.HISTORY_UNDO);
+            check(adopted.pageChanged && adopted.clearUndo && !adopted.scheduleAuto,
+                    "cross-page history: forceBaseline switches group and signals clearUndo");
+            check(adopted.groupId != undoEntryGroupId,
+                    "cross-page history: adopted groupId differs from old undo entry groupId");
+
+            guard.onHistoryEvent(PageTracker.HISTORY_UNDO, adopted.groupId);
+            check(guard.isSuppressedFor(adopted.groupId),
+                    "cross-page history: HistoryGuard suppresses new target group");
+            check(!guard.isSuppressedFor(undoEntryGroupId),
+                    "cross-page history: HistoryGuard not bound to stale old group");
+
+            UndoReconcile.Action action = UndoReconcile.decide(
+                    PageTracker.HISTORY_UNDO, undoEntryGroupId, t.currentGroupId(), false, false);
+            checkEq(action, UndoReconcile.Action.CLEAR,
+                    "cross-page history: UndoReconcile returns CLEAR when groupId mismatches");
+            UndoReconcile.Action redoAction = UndoReconcile.decide(
+                    PageTracker.HISTORY_REDO, undoEntryGroupId, t.currentGroupId(), true, false);
+            checkEq(redoAction, UndoReconcile.Action.CLEAR,
+                    "cross-page history redo: UndoReconcile returns CLEAR when groupId mismatches");
+        }
     }
 
     private static int countLatexCalls(List<String> calls) {

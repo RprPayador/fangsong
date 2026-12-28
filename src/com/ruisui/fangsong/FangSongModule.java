@@ -800,18 +800,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 // genuine user addition arrives.
                 cancelPendingLocked();
                 clearPendingAddedLocked();
-                historyGuard.onHistoryEvent(historyType, pageTracker.currentGroupId());
                 int restored = publicObjectCount(pageObj);
-                if (restored < 0) restored = lastSeenSize;
+                if (restored < 0) restored = Math.max(0, lastSeenSize);
                 page = pageObj;
                 String histId = pageIdOf(pageObj);
-                if (histId != null) lastPageId = histId;
                 PageTracker.Decision adopted = pageTracker.forceBaseline(pageObj, histId,
                         pageRuntimeHandleOf(pageObj), restored, "history-" + historyType);
+                if (histId != null || adopted.pageChanged) lastPageId = histId;
+                historyGuard.onHistoryEvent(historyType, adopted.groupId);
                 autoBaseline = adopted.baseline;
                 lastSeenSize = adopted.lastSeen;
+                if (adopted.pageChanged) {
+                    pageTypography.ensureGroup(adopted.groupId);
+                }
                 refreshLastListForceLocked();
                 pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
+                if (adopted.clearUndo && !undoStack.isEmpty()) {
+                    undoStack.clear();
+                    log("history: page group changed; cleared in-memory undo");
+                }
                 reconcileUndoAfterHistoryLocked(historyType);
                 log("history: type=" + historyType + " restored=" + restored
                         + " baseline=" + adopted.baseline + " auto suppressed"
@@ -3509,8 +3516,26 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         ensureGlyphsLocked();
         page = pageObj;
-        if (id != null) lastPageId = id;
         refreshLastListForceLocked();
+        if (!pageTracker.matchesActivePage(pageObj, id, handle)) {
+            int preCount = livePageCountLocked();
+            PageTracker.Decision switched = pageTracker.forceBaseline(
+                    pageObj, id, handle, preCount, "selection-" + mode + "-switch");
+            autoBaseline = switched.baseline;
+            lastSeenSize = switched.lastSeen;
+            if (id != null || switched.pageChanged) lastPageId = id;
+            if (switched.pageChanged) {
+                cancelPendingLocked();
+                clearPendingAddedLocked();
+            }
+            pageTypography.ensureGroup(switched.groupId);
+            if (switched.clearUndo && !undoStack.isEmpty()) {
+                undoStack.clear();
+                log("selection: page group changed; cleared in-memory undo");
+            }
+        } else if (id != null) {
+            lastPageId = id;
+        }
         modifying = true;
         try {
             SelectionBatch.Result<Object> result = convertSelectionLocked(liveSelected, mode);
