@@ -1,5 +1,6 @@
 build/
 *.log
+!evidence/v118/r24-preview.log
 *.apk
 ks.jks
 

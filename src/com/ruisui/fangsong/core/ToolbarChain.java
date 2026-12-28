@@ -7,11 +7,13 @@ package com.ruisui.fangsong.core;
  * overlaying an unconstrained child.
  */
 public final class ToolbarChain {
+    public static final int MIN_CHAIN_LENGTH = 2;
+
     private ToolbarChain() {}
 
     /** Returns a copy of chain with id appended; null if id is invalid/duplicate. */
     public static int[] appendUnique(int[] chain, int id) {
-        if (id == 0) return null;
+        if (id <= 0) return null;
         if (contains(chain, id)) return null;
         int n = chain == null ? 0 : chain.length;
         int[] out = new int[n + 1];
@@ -27,11 +29,11 @@ public final class ToolbarChain {
      * goes to the front of the chain, which is always visible without scrolling.
      */
     public static int[] insertAfter(int[] chain, int anchorId, int id) {
-        if (id == 0) return null;
+        if (id <= 0) return null;
         if (contains(chain, id)) return null;
         int n = chain == null ? 0 : chain.length;
         int at = 0;
-        if (anchorId != 0 && anchorId != id) {
+        if (anchorId > 0 && anchorId != id) {
             for (int i = 0; i < n; i++) {
                 if (chain[i] == anchorId) {
                     at = i + 1;
@@ -47,10 +49,40 @@ public final class ToolbarChain {
     }
 
     public static boolean contains(int[] chain, int id) {
-        if (chain == null || id == 0) return false;
+        if (chain == null || id <= 0) return false;
         for (int value : chain) {
             if (value == id) return true;
         }
         return false;
+    }
+
+    /**
+     * Returns true iff chain has at least MIN_CHAIN_LENGTH entries, all
+     * strictly positive and pairwise distinct.
+     */
+    public static boolean isValidChain(int[] chain) {
+        if (chain == null || chain.length < MIN_CHAIN_LENGTH) return false;
+        for (int i = 0; i < chain.length; i++) {
+            int value = chain[i];
+            if (value <= 0) return false;
+            for (int j = 0; j < i; j++) {
+                if (chain[j] == value) return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Validates that chain is structurally valid and every member other than
+     * pendingId (when pendingId > 0) exists in containerChildIds.
+     */
+    public static boolean isValidForContainer(int[] chain, int[] containerChildIds, int pendingId) {
+        if (!isValidChain(chain)) return false;
+        if (containerChildIds == null) return false;
+        for (int value : chain) {
+            if (pendingId > 0 && value == pendingId) continue;
+            if (!contains(containerChildIds, value)) return false;
+        }
+        return true;
     }
 }
