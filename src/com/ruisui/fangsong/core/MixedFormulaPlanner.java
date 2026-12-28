@@ -134,7 +134,6 @@ public final class MixedFormulaPlanner {
             int charEnd = i - 1;
             if (kind == Kind.FORMULA) {
                 if (run.length() < MIN_FORMULA_CHARS) return null;
-                if (strokeEnd - strokeStart + 1 > MAX_FORMULA_STROKES) return null;
                 // Merge whitespace-separated formula parts (e.g. "x = 1") when
                 // the stroke ranges are adjacent and the geometric gap is small.
                 if (!segments.isEmpty()) {
@@ -144,8 +143,6 @@ public final class MixedFormulaPlanner {
                             && strokeStart == prev.strokeEnd + 1
                             && canMergeFormula(prev, strokeStart, strokeEnd, boxes)) {
                         int mergedEnd = strokeEnd;
-                        int mergedCount = mergedEnd - prev.strokeStart + 1;
-                        if (mergedCount > MAX_FORMULA_STROKES) return null;
                         String mergedText = prev.text + run.toString();
                         Segment merged = new Segment(Kind.FORMULA, mergedText,
                                 prev.charStart, charEnd, prev.strokeStart, mergedEnd);
@@ -157,13 +154,189 @@ public final class MixedFormulaPlanner {
             segments.add(new Segment(kind, run.toString(), charStart, charEnd,
                     strokeStart, strokeEnd));
         }
+        // Segment-level math evidence pre-check: only keep FORMULA candidates
+        // that show textual math operators/structure or 2D math geometry.
+        // Ordinary digits, English words, and punctuation are downgraded to
+        // unconverted text so they never trigger HME.
+        ArrayList<Segment> filtered = new ArrayList<Segment>(segments.size());
+        for (Segment seg : segments) {
+            if (seg.kind == Kind.FORMULA) {
+                if (!hasFormulaEvidence(seg.text, seg.strokeStart, seg.strokeEnd, boxes)) {
+                    continue;
+                }
+                if (seg.strokeCount() > MAX_FORMULA_STROKES) return null;
+            }
+            filtered.add(seg);
+        }
         // Final safety: CJK and formula segments must be ordered and disjoint.
         int lastEnd = -1;
-        for (Segment seg : segments) {
+        for (Segment seg : filtered) {
             if (seg.strokeStart <= lastEnd) return null;
             lastEnd = seg.strokeEnd;
         }
-        return segments;
+        return filtered;
+    }
+
+    /**
+     * Segment-level pre-check: true when a candidate non-CJK segment has
+     * textual math operators/structure or 2D geometric math structure
+     * (fraction bar or super/subscript).
+     */
+    static boolean hasFormulaEvidence(String segText, int strokeStart, int strokeEnd,
+            BoxLookup boxes) {
+        if (hasMathTextEvidence(segText)) return true;
+        return hasGeometricMathEvidence(strokeStart, strokeEnd, boxes);
+    }
+
+    private static boolean hasMathTextEvidence(String segText) {
+        if (segText == null || segText.length() == 0) return false;
+        boolean hasAlnum = false;
+        boolean hasAsciiOp = false;
+        boolean hasExplicitMath = false;
+        for (int i = 0; i < segText.length(); i++) {
+            char c = segText.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')) {
+                hasAlnum = true;
+            } else if ("=+-*/^_<>|".indexOf(c) >= 0) {
+                hasAsciiOp = true;
+            } else if (c == '{' || c == '}' || c == '\\'
+                    || c == '\u00d7' || c == '\u00f7' || c == '\u221a'
+                    || c == '\u2211' || c == '\u222b' || c == '\u2264'
+                    || c == '\u2265' || c == '\u2260' || c == '\u00b1'
+                    || c == '\u2192' || c == '\u2248' || c == '\u221e'
+                    || c == '\u2202') {
+                hasExplicitMath = true;
+            }
+        }
+        if (hasExplicitMath) return true;
+        if (hasAsciiOp && hasAlnum) return true;
+        return hasFunctionParens(segText);
+    }
+
+    /**
+     * Detects paired parentheses/brackets representing a math function or
+     * indexed variable such as f(x), sin(x), f(x,y), a[i], while rejecting
+     * plain numbering like (1) or (a).
+     */
+    private static boolean hasFunctionParens(String s) {
+        int len = s.length();
+        for (int i = 1; i < len; i++) {
+            char open = s.charAt(i);
+            if (open != '(' && open != '[') continue;
+            char close = open == '(' ? ')' : ']';
+            // Require a short alphabetic prefix (1..4 letters) immediately before '(' or '['.
+            int prefixStart = i;
+            while (prefixStart > 0 && isAsciiLetter(s.charAt(prefixStart - 1))) {
+                prefixStart--;
+            }
+            int prefixLen = i - prefixStart;
+            if (prefixLen < 1 || prefixLen > 4) continue;
+            int depth = 1;
+            boolean insideAlnum = false;
+            for (int j = i + 1; j < len; j++) {
+                char c = s.charAt(j);
+                if (c == open) {
+                    depth++;
+                } else if (c == close) {
+                    depth--;
+                    if (depth == 0) {
+                        if (insideAlnum) return true;
+                        break;
+                    }
+                } else if (isAsciiLetter(c) || (c >= '0' && c <= '9')) {
+                    insideAlnum = true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    /**
+     * Lightweight box-based 2D math check for a single candidate segment:
+     * detects fraction bars (wide flat stroke with local ink above and below)
+     * and clear super/subscripts protruding above or below a larger base glyph.
+     */
+    private static boolean hasGeometricMathEvidence(int strokeStart, int strokeEnd,
+            BoxLookup boxes) {
+        if (boxes == null || strokeEnd <= strokeStart) return false;
+        int n = strokeEnd - strokeStart + 1;
+        Geom.Box[] strokeBoxes = new Geom.Box[n];
+        ArrayList<Float> sizes = new ArrayList<Float>(n);
+        for (int i = 0; i < n; i++) {
+            Geom.Box b = boxes.boxOf(strokeStart + i);
+            if (b != null && Geom.validBox(b)) {
+                strokeBoxes[i] = b;
+                sizes.add(Math.max(b.width(), b.height()));
+            }
+        }
+        if (sizes.size() < 2) return false;
+        float lineSize = Math.max(Geom.MIN_CELL, Geom.median(sizes, Geom.MIN_CELL));
+
+        // 1. Fraction bar: wide flat stroke with local ink both above and below.
+        for (int i = 0; i < n; i++) {
+            Geom.Box bar = strokeBoxes[i];
+            if (bar == null) continue;
+            float h = Math.max(1f, bar.height());
+            if (bar.width() < h * SelectionMath.BAR_ASPECT) continue;
+            float maxBarGap = Math.min(lineSize * SelectionMath.MAX_BAR_GAP_RATIO,
+                    Math.max(lineSize * 0.85f, bar.width() * 0.70f));
+            boolean above = false;
+            boolean below = false;
+            for (int j = 0; j < n; j++) {
+                if (j == i || strokeBoxes[j] == null) continue;
+                Geom.Box other = strokeBoxes[j];
+                float overlap = Math.min(bar.right, other.right) - Math.max(bar.left, other.left);
+                boolean onBarX = overlap >= bar.width() * 0.25f
+                        || (other.width() < 2f
+                        && other.centerX() >= bar.left && other.centerX() <= bar.right);
+                if (!onBarX) continue;
+                if (other.bottom <= bar.top && (bar.top - other.bottom) <= maxBarGap) {
+                    above = true;
+                }
+                if (other.top >= bar.bottom && (other.top - bar.bottom) <= maxBarGap) {
+                    below = true;
+                }
+            }
+            if (above && below) return true;
+        }
+
+        // 2. Super/subscript: clearly smaller non-dot stroke protruding above
+        // or below a larger adjacent/overlapping base stroke.
+        float maxStackGap = lineSize * SelectionMath.MAX_STACK_GAP_RATIO;
+        float minStackOffset = lineSize * SelectionMath.STACK_OFFSET_RATIO;
+        float maxStackCenter = lineSize * SelectionMath.MAX_STACK_CENTER_RATIO;
+        for (int i = 0; i < n; i++) {
+            Geom.Box small = strokeBoxes[i];
+            if (small == null) continue;
+            float smallSize = Math.max(small.width(), small.height());
+            if (smallSize < lineSize * 0.20f || smallSize > lineSize * SelectionMath.SMALL_RATIO) {
+                continue;
+            }
+            for (int j = 0; j < n; j++) {
+                if (j == i || strokeBoxes[j] == null) continue;
+                Geom.Box base = strokeBoxes[j];
+                float bigSize = Math.max(base.width(), base.height());
+                if (bigSize <= smallSize * 1.15f) continue;
+                if (small.top >= base.top && small.bottom <= base.bottom) continue;
+                // Must sit near or overlapping the right side of the base glyph
+                // (avoids pairing a dot directly over a thin vertical stem like 'i').
+                float gapX = Math.max(small.left - base.right, base.left - small.right);
+                if (gapX > lineSize * 0.45f) continue;
+                if (small.centerX() < base.centerX()) continue;
+                float gapY = Math.max(small.top - base.bottom, base.top - small.bottom);
+                if (gapY > maxStackGap) continue;
+                float centerDist = Math.abs(small.centerY() - base.centerY());
+                if (centerDist >= minStackOffset && centerDist <= maxStackCenter) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** 0 = whitespace, 1 = CJK, 2 = formula char, 3 = other visible text. */

@@ -25,6 +25,35 @@ public final class MappingCoverage {
         return mapped > 0 && expected == strokeCount;
     }
 
+    /**
+     * Text-aware coverage check: skips unmapped whitespace characters
+     * (start[i] < 0) while strictly requiring all visible characters to map
+     * contiguously across 0 .. strokeCount - 1.
+     */
+    public static boolean fullCoverage(String text, int[] start, int[] end, int strokeCount) {
+        if (text == null || text.length() == 0 || start == null || end == null
+                || strokeCount <= 0) {
+            return false;
+        }
+        int textLength = text.length();
+        if (start.length != textLength || end.length != textLength) return false;
+        int expected = 0;
+        int mapped = 0;
+        for (int i = 0; i < textLength; i++) {
+            int s = start[i];
+            int e = end[i];
+            if (Character.isWhitespace(text.charAt(i))) {
+                if (s < 0) continue;
+                return false;
+            }
+            if (s < 0 || e < s || e >= strokeCount) return false;
+            if (s != expected) return false;
+            expected = e + 1;
+            mapped++;
+        }
+        return mapped > 0 && expected == strokeCount;
+    }
+
     /** First stroke index covered by the map, or -1. */
     public static int firstStroke(int[] start) {
         if (start == null) return -1;
