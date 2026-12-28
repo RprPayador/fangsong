@@ -41,6 +41,30 @@ public final class MixedPlanner {
                 || strokeCount <= 0 || glyphs == null) {
             return null;
         }
+        // Validate writing-order monotonicity across all visible characters and
+        // record every stroke index occupied by mapped non-CJK characters so a
+        // CJK run can never overlap or silently remove non-CJK ink.
+        boolean[] nonCjkOccupied = new boolean[strokeCount];
+        int prevCharEnd = -1;
+        for (int idx = 0; idx < text.length(); idx++) {
+            char ch = text.charAt(idx);
+            if (Character.isWhitespace(ch)) continue;
+            int s = start[idx];
+            int e = end[idx];
+            if (Converter.isCjkChar(ch)) {
+                if (!glyphs.hasGlyph(ch)) return null;
+                if (s < 0 || e < s || e >= strokeCount) return null;
+                if (s <= prevCharEnd) return null;
+                prevCharEnd = e;
+            } else if (s >= 0) {
+                if (e < s || e >= strokeCount) return null;
+                if (s <= prevCharEnd) return null;
+                prevCharEnd = e;
+                for (int k = s; k <= e; k++) nonCjkOccupied[k] = true;
+            } else if (e >= 0) {
+                return null;
+            }
+        }
         ArrayList<Run> runs = new ArrayList<Run>();
         int previousRunEnd = -1;
         int i = 0;
@@ -61,6 +85,9 @@ public final class MixedPlanner {
                 int e = end[i];
                 if (s < 0 || e < s || e >= strokeCount) return null;
                 if (runStrokeStart >= 0 && s != runStrokeEnd + 1) return null;
+                for (int k = s; k <= e; k++) {
+                    if (nonCjkOccupied[k]) return null;
+                }
                 if (runStrokeStart < 0) runStrokeStart = s;
                 runStrokeEnd = e;
                 run.append(cjk);
