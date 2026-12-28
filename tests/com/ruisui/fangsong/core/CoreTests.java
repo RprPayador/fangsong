@@ -88,6 +88,7 @@ public final class CoreTests {
         testHandwrittenGlyphsR23();
         testHandwrittenFormulaRendererR23();
         testHandwrittenFormulaR24();
+        testMultilineSelectionMathMaskAndFallback();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -7671,5 +7672,181 @@ public final class CoreTests {
         Replacement.Result<Stroke> undone = Replacement.replace(added, orig, f.page, null);
         check(undone.ok && f.page.sameElements(orig),
                 "v118 converter formula: undo restores originals");
+    }
+
+    private static List<Stroke> multilineChineseSelection(int rows, int charsPerRow,
+            boolean includeTrailingPunct) {
+        ArrayList<Stroke> out = new ArrayList<Stroke>();
+        int idx = 0;
+        for (int r = 0; r < rows; r++) {
+            float y = 100f + r * 120f;
+            for (int c = 0; c < charsPerRow; c++) {
+                float x = 100f + c * 90f;
+                // Ordinary CJK glyph strokes: horizontal, vertical, mid-bar,
+                // and a short diagonal/dot overlapping horizontally with glyphs
+                // on adjacent rows.
+                out.add(line("mc" + (idx++), x, y, x + 60, y, 0xFF111111));
+                out.add(line("mc" + (idx++), x + 28, y, x + 28, y + 60, 0xFF111111));
+                out.add(line("mc" + (idx++), x + 10, y + 32, x + 50, y + 32, 0xFF111111));
+                out.add(line("mdot" + (idx++), x + 14, y + 10, x + 26, y + 20, 0xFF111111));
+            }
+            if (includeTrailingPunct) {
+                // Trailing punctuation dot at the bottom of the row.
+                float px = 100f + charsPerRow * 90f;
+                out.add(line("mpunct" + r, px, y + 46, px + 10, y + 56, 0xFF111111));
+            }
+        }
+        return out;
+    }
+
+    private static void testMultilineSelectionMathMaskAndFallback() {
+        // 1. Two-row and three-row ordinary Chinese selections (including short
+        // strokes, dots and punctuation overlapping X with adjacent rows) must
+        // produce all-false mathMask and strong==false, boundCount==0.
+        List<Stroke> twoRows = multilineChineseSelection(2, 3, true);
+        List<List<Geom.Point>> twoPts = pointsOf(twoRows);
+        checkEq(SelectionMath.spatialRows(twoPts), 2,
+                "multiline: two-row Chinese selection has 2 spatial rows");
+        boolean[] twoMask = SelectionMath.mathMask(twoPts);
+        checkEq(twoMask.length, twoRows.size(), "multiline: two-row mask covers all strokes");
+        check(!SelectionMath.hasAny(twoMask),
+                "multiline: two-row ordinary Chinese mathMask is all false");
+        SelectionMath.Structure twoSt = SelectionMath.analyze(twoPts);
+        check(!twoSt.strong && twoSt.boundCount == 0,
+                "multiline: two-row ordinary Chinese analyze is strong==false and boundCount==0");
+
+        List<Stroke> threeRowsWithPunct = multilineChineseSelection(3, 3, true);
+        List<List<Geom.Point>> threePunctPts = pointsOf(threeRowsWithPunct);
+        checkEq(SelectionMath.spatialRows(threePunctPts), 3,
+                "multiline: three-row Chinese selection has 3 spatial rows");
+        boolean[] threeMask = SelectionMath.mathMask(threePunctPts);
+        checkEq(threeMask.length, threeRowsWithPunct.size(),
+                "multiline: three-row mask covers all strokes");
+        check(!SelectionMath.hasAny(threeMask),
+                "multiline: three-row ordinary Chinese mathMask is all false");
+        SelectionMath.Structure threeSt = SelectionMath.analyze(threePunctPts);
+        check(!threeSt.strong && threeSt.boundCount == 0,
+                "multiline: three-row ordinary Chinese analyze is strong==false and boundCount==0");
+
+        // 2. Three-row ordinary Chinese selection routed through
+        // Converter.convertSelectionGroup and SelectionBatch.convert: group
+        // planner returns null and per-line conversion converts all 3 rows.
+        List<Stroke> threeRows = multilineChineseSelection(3, 3, false);
+        Fixture threeGroup = new Fixture(threeRows);
+        threeGroup.recText = "工工工工工工工工工";
+        threeGroup.formulaEnabled = true;
+        threeGroup.latex = "\\frac{1}{2}";
+        Converter.SelectionOutcome<Stroke> threeGroupOut = threeGroup.runSelectionGroup();
+        check(threeGroupOut == null,
+                "multiline: three-row ordinary Chinese convertSelectionGroup returns null");
+
+        final FakePage batchPage = new FakePage(threeRows.toArray(new Stroke[0]));
+        final int[] groupCalls = new int[1];
+        final int[] lineCalls = new int[1];
+        SelectionBatch.Planner<Stroke> batchPlanner = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planGroup(List<Stroke> all) {
+                groupCalls[0]++;
+                Fixture gf = new Fixture(all);
+                gf.recText = "工工工工工工工工工";
+                gf.formulaEnabled = true;
+                gf.latex = "\\frac{1}{2}";
+                Converter.SelectionOutcome<Stroke> out = gf.runSelectionGroup();
+                if (out == null) return null;
+                return SelectionBatch.Plan.success("", null, null, new ArrayList<Stroke>(all));
+            }
+
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                lineCalls[0]++;
+                Fixture lf = new Fixture(line);
+                lf.recText = "工工工";
+                lf.recStart = new int[]{0, 4, 8};
+                lf.recEnd = new int[]{3, 7, 11};
+                lf.formulaEnabled = true;
+                Converter.SelectionOutcome<Stroke> out = lf.runSelection();
+                if (out == null || !out.outcome.converted) {
+                    return SelectionBatch.Plan.failure("line-failed");
+                }
+                ArrayList<Stroke> removed = new ArrayList<Stroke>();
+                for (Stroke s : line) {
+                    if (!out.kept.contains(s)) removed.add(s);
+                }
+                ArrayList<Stroke> added = new ArrayList<Stroke>();
+                for (Stroke o : lf.page.objects) {
+                    if (!line.contains(o)) added.add(o);
+                }
+                return SelectionBatch.Plan.success(out.outcome.text, removed, added, out.kept);
+            }
+        };
+        SelectionBatch.Result<Stroke> batchRes = SelectionBatch.convert(
+                threeRows, batchPlanner, strokeBoxOf(), batchPage, new ObserverLog());
+        check(batchRes.ok, "multiline: three-row SelectionBatch.convert succeeds");
+        checkEq(groupCalls[0], 1, "multiline: group planner was consulted once");
+        checkEq(lineCalls[0], 3, "multiline: all 3 lines routed to per-line conversion");
+        check(batchRes.removed > 0 && batchRes.added > 0 && batchRes.kept == 0,
+                "multiline: three-row conversion has removed>0, added>0, kept==0");
+        checkEq(batchRes.removed, threeRows.size(),
+                "multiline: every original stroke across all 3 rows replaced");
+
+        // 3. Genuine 2D math (fraction, super/subscript, limit with subscript)
+        // retains strong==true and boundCount>=2, and whole-group formula passes.
+        List<Stroke> fraction = Arrays.asList(
+                line("num1", 120, 100, 150, 100, 0xFF111111),
+                line("num2", 135, 100, 135, 130, 0xFF111111),
+                line("bar", 100, 145, 180, 145, 0xFF111111),
+                line("den1", 120, 160, 150, 160, 0xFF111111),
+                line("den2", 135, 160, 135, 190, 0xFF111111));
+        List<List<Geom.Point>> fracPts = pointsOf(fraction);
+        check(SelectionMath.hasAny(SelectionMath.mathMask(fracPts)),
+                "multiline regression: 2D fraction triggers mathMask");
+        SelectionMath.Structure fracSt = SelectionMath.analyze(fracPts);
+        check(fracSt.strong && fracSt.boundCount >= 2,
+                "multiline regression: 2D fraction has strong==true and boundCount>=2");
+        Fixture fracFx = new Fixture(fraction);
+        fracFx.recText = "1/2";
+        fracFx.recStart = new int[]{0, 2, 3};
+        fracFx.recEnd = new int[]{1, 2, 4};
+        fracFx.formulaEnabled = true;
+        fracFx.latex = "\\frac{1}{2}";
+        fracFx.formulaOverride = Arrays.asList(
+                line("ff1", 100, 145, 180, 145, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> fracOut = fracFx.runSelectionGroup();
+        check(fracOut != null && "formula".equals(fracOut.mode) && fracOut.outcome.converted,
+                "multiline regression: 2D fraction converts as whole group");
+
+        List<List<Geom.Point>> supSubPts = pointsOf(limitStrokes());
+        check(SelectionMath.hasAny(SelectionMath.mathMask(supSubPts)),
+                "multiline regression: super/subscript triggers mathMask");
+        SelectionMath.Structure supSubSt = SelectionMath.analyze(supSubPts);
+        check(supSubSt.strong && supSubSt.boundCount >= 2,
+                "multiline regression: super/subscript has strong==true and boundCount>=2");
+
+        List<Stroke> limGroup = nestedLimitSelection(2);
+        List<List<Geom.Point>> limPts = pointsOf(limGroup);
+        check(SelectionMath.hasAny(SelectionMath.mathMask(limPts)),
+                "multiline regression: limit with subscript triggers mathMask");
+        SelectionMath.Structure limSt = SelectionMath.analyze(limPts);
+        check(limSt.strong && limSt.boundCount >= 2,
+                "multiline regression: limit with subscript has strong==true and boundCount>=2");
+
+        // 4. Genuine 2-row "2D formula + adjacent CJK connector" mixed selection
+        // still triggers "mixed math and text; keep whole group" with no writes.
+        ArrayList<Stroke> mixed2Row = new ArrayList<Stroke>(nestedLimitSelection(2));
+        mixed2Row.add(line("mc1", 700, 100, 740, 100, 0xFF111111));
+        mixed2Row.add(line("mc2", 700, 100, 700, 150, 0xFF111111));
+        mixed2Row.add(line("mc3", 700, 150, 740, 150, 0xFF111111));
+        Fixture mixed2Fx = new Fixture(mixed2Row);
+        mixed2Fx.recText = "li和";
+        mixed2Fx.recStart = new int[]{0, 4, mixed2Row.size() - 3};
+        mixed2Fx.recEnd = new int[]{3, 5, mixed2Row.size() - 1};
+        mixed2Fx.formulaEnabled = true;
+        mixed2Fx.latex = "\\lim_{x}";
+        Converter.SelectionOutcome<Stroke> mixed2Out = mixed2Fx.runSelectionGroup();
+        check(mixed2Out != null && "math-keep".equals(mixed2Out.mode),
+                "multiline regression: 2-row formula + CJK connector returns math-keep");
+        check(mixed2Out != null && mixed2Out.outcome != null
+                        && "mixed math and text; keep whole group".equals(mixed2Out.outcome.error),
+                "multiline regression: 2-row mixed selection reports mixed math and text; keep whole group");
+        check(mixed2Fx.page.ops.isEmpty(),
+                "multiline regression: 2-row mixed selection writes nothing to page");
     }
 }

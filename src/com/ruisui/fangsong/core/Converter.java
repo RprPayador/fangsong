@@ -647,6 +647,7 @@ public final class Converter<T> {
             SelectionMath.Structure probe = SelectionMath.analyze(points);
             if (!SelectionMath.hasMathContext(points)) return null;
             boolean strongMath = probe.strong && probe.boundCount >= 2;
+            if (!strongMath) return null;
             // Handwriting text first: a reading with real CJK character mapping
             // is text evidence, so a math-shaped selection that reads as Chinese
             // is never sent to HME (a numbered heading and "8. 二次极限" both
@@ -698,6 +699,11 @@ public final class Converter<T> {
                 try {
                     decisionSink.onCjkSplit(cjkOutside, cjkInside, cjkMapped);
                 } catch (Throwable ignored) {}
+            }
+            if (textDominant) {
+                // Overwhelmingly CJK text with only a minor incidental cluster:
+                // hand back to per-line planning instead of keeping the whole group.
+                return null;
             }
             if (outsideTextEvidence) {
                 // Genuine mixed 2D math plus independent text: keep the whole
