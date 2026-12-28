@@ -938,6 +938,18 @@ public final class CoreTests {
                 "undo result codes are distinct");
         checkEq(ControlProtocol.NOTES_PACKAGE, "com.samsung.android.app.notes",
                 "Notes package constant");
+        check(ControlProtocol.isControlTargetPackage(ControlProtocol.NOTES_PACKAGE),
+                "控制广播目标包名必须接受三星笔记包名");
+        check(!ControlProtocol.isControlTargetPackage(null),
+                "控制广播目标包名必须拒绝 null");
+        check(!ControlProtocol.isControlTargetPackage(""),
+                "控制广播目标包名必须拒绝空字符串");
+        check(!ControlProtocol.isControlTargetPackage("com.ruisui.fangsong"),
+                "控制广播目标包名必须拒绝模块自身包名");
+        check(!ControlProtocol.isControlTargetPackage("com.example.malicious"),
+                "控制广播目标包名必须拒绝第三方应用包名");
+        check(!ControlProtocol.isControlTargetPackage("com.samsung.android.app.notes.fake"),
+                "控制广播目标包名必须拒绝前缀仿冒包名");
         checkEq(ControlProtocol.NOTES_HOME_ACTIVITY,
                 "com.samsung.android.app.notes.memolist.MemoListActivity",
                 "Notes home component class");
