@@ -182,13 +182,19 @@ public class ControlActivity extends Activity {
         return checkSelfPermission(ControlProtocol.PERMISSION) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** 构造定向投递到三星笔记的控制广播 Intent，避免隐式广播被第三方应用拦截或窃听。 */
+    private Intent newControlIntent(String op) {
+        return new Intent(ControlProtocol.ACTION)
+                .setPackage(ControlProtocol.NOTES_PACKAGE)
+                .putExtra(ControlProtocol.EXTRA_OP, op);
+    }
+
     private void setAuto(boolean enabled) {
         if (!hasControlPermission()) {
             stateView.setText("缺少同签名控制权限，无法发送开关指令。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
+        Intent intent = newControlIntent(enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
         stateView.setText(enabled ? "正在请求开启…" : "正在请求关闭…");
         stateView.setTextColor(Color.rgb(25, 25, 25));
         // Sender-side permission is granted by uses-permission in our own
@@ -222,8 +228,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法查询状态。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_STATUS);
+        Intent intent = newControlIntent(ControlProtocol.OP_STATUS);
         // Receiver permission is deliberately null: Notes does not hold and
         // must not be asked to declare this module permission.
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
@@ -263,8 +268,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改笔形。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_INK_STYLE)
+        Intent intent = newControlIntent(ControlProtocol.OP_INK_STYLE)
                 .putExtra(ControlProtocol.EXTRA_VALUE, key);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -293,8 +297,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改字迹候选。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_HAND_STYLE)
+        Intent intent = newControlIntent(ControlProtocol.OP_HAND_STYLE)
                 .putExtra(ControlProtocol.EXTRA_VALUE, key);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -324,8 +327,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改该开关。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, op)
+        Intent intent = newControlIntent(op)
                 .putExtra(ControlProtocol.EXTRA_VALUE, enable);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -351,8 +353,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改框选模式。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_SELECTION_MODE)
+        Intent intent = newControlIntent(ControlProtocol.OP_SELECTION_MODE)
                 .putExtra(ControlProtocol.EXTRA_VALUE, key);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -377,8 +378,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法发送撤销指令。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_UNDO);
+        Intent intent = newControlIntent(ControlProtocol.OP_UNDO);
         stateView.setText("正在撤销最近一次转换…");
         stateView.setTextColor(Color.rgb(25, 25, 25));
         // Same signature-protected ordered broadcast chain; receiverPermission
