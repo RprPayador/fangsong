@@ -138,22 +138,32 @@ public final class PageTracker {
         if (wrapper == null) throw new IllegalArgumentException("wrapper required");
         if (size < 0) throw new IllegalArgumentException("negative size");
         String id = (pageId != null && pageId.length() > 0) ? pageId : null;
+        boolean pageChanged = false;
+        boolean clearUndo = false;
         if (!hasGroup) {
             hasGroup = true;
             currentGroupId = nextGroupId++;
             setActivePage(wrapper);
             aliases.clear();
             addAlias(wrapper, id, runtimeHandle);
-        } else {
+        } else if (sameIdentity(wrapper, id, runtimeHandle)) {
             setActivePage(wrapper);
             addAlias(wrapper, id, runtimeHandle);
+        } else {
+            preserveEmptyActiveAsCandidates();
+            currentGroupId = nextGroupId++;
+            setActivePage(wrapper);
+            aliases.clear();
+            addAlias(wrapper, id, runtimeHandle);
+            pageChanged = true;
+            clearUndo = true;
         }
         baseline = size;
         lastSeen = size;
         authoritative = true;
         contentKeys.clear();
         removeCandidate(wrapper, id, runtimeHandle);
-        return new Decision(true, false, false, false, baseline, lastSeen,
+        return new Decision(true, pageChanged, clearUndo, false, baseline, lastSeen,
                 currentGroupId, wrapper, reason == null ? "forced-baseline" : reason);
     }
 
