@@ -39,19 +39,38 @@ final class OcrEngine {
     }
 
     private static final class ContextAssets implements AssetSource {
+        private static final int MAX_ASSET_BYTES = 24 * 1024 * 1024;
         private final Context ctx;
         ContextAssets(Context ctx) { this.ctx = ctx; }
         @Override public byte[] read(String path) throws Exception {
             InputStream in = null;
             try {
                 in = ctx.getAssets().open(path);
+                if (OcrProtocol.MODEL_ASSET.equals(path)
+                        && OcrProtocol.MODEL_BYTES > 0
+                        && OcrProtocol.MODEL_BYTES <= MAX_ASSET_BYTES) {
+                    int expected = (int) OcrProtocol.MODEL_BYTES;
+                    byte[] exact = new byte[expected];
+                    int offset = 0;
+                    while (offset < expected) {
+                        int n = in.read(exact, offset, expected - offset);
+                        if (n < 0) {
+                            return java.util.Arrays.copyOf(exact, offset);
+                        }
+                        offset += n;
+                    }
+                    if (in.read() >= 0) {
+                        throw new IllegalStateException("asset too large");
+                    }
+                    return exact;
+                }
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n;
                 int total = 0;
                 while ((n = in.read(buf)) > 0) {
                     total += n;
-                    if (total > 24 * 1024 * 1024) throw new IllegalStateException("asset too large");
+                    if (total > MAX_ASSET_BYTES) throw new IllegalStateException("asset too large");
                     bo.write(buf, 0, n);
                 }
                 return bo.toByteArray();
@@ -130,9 +149,11 @@ final class OcrEngine {
                 throw new IllegalStateException("dict sha256 mismatch");
             }
             dict = OcrDictionary.parse(new ByteArrayInputStream(dictBytes));
+            dictBytes = null;
             if (dict.size() != OcrProtocol.DICT_ENTRIES) {
                 throw new IllegalStateException("dict size mismatch: " + dict.size());
             }
+            int modelByteCount = modelBytes.length;
             env = OrtEnvironment.getEnvironment("fangsong-ocr");
             OrtSession.SessionOptions options = new OrtSession.SessionOptions();
             try {
@@ -141,6 +162,7 @@ final class OcrEngine {
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
                 session = env.createSession(modelBytes, options);
             } finally {
+                modelBytes = null;
                 try { options.close(); } catch (Throwable ignored) {}
             }
             Map<String, NodeInfo> inputs = session.getInputInfo();
@@ -165,7 +187,7 @@ final class OcrEngine {
             lastFailureAtMs = -1L;
             lastError = "";
             logInfo("ocr-engine loaded model=" + OcrProtocol.MODEL_VERSION
-                    + " bytes=" + modelBytes.length
+                    + " bytes=" + modelByteCount
                     + " dict=" + dict.size()
                     + " outDim=" + outShape[2]
                     + " ms=" + (System.currentTimeMillis() - t0));
@@ -243,9 +265,7 @@ final class OcrEngine {
             if (fb.remaining() < expected) {
                 throw new IllegalStateException("output element count mismatch");
             }
-            float[] logits = new float[(int) expected];
-            fb.get(logits, 0, logits.length);
-            OcrResult decoded = OcrCtcDecoder.decode(logits, timeSteps, classes, dict);
+            OcrResult decoded = OcrCtcDecoder.decode(fb, timeSteps, classes, dict);
             logInfo("ocr-engine recognize w=" + width + " h=" + height
                     + " modelW=" + paddedW + " T=" + timeSteps
                     + " chars=" + decoded.text.length()
@@ -277,6 +297,8 @@ final class OcrEngine {
             try { session.close(); } catch (Throwable ignored) {}
             session = null;
         }
+        dict = null;
+        inputName = null;
         loaded = false;
     }
 }

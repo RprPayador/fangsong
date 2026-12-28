@@ -1,22 +1,23 @@
 package com.ruisui.fangsong.core;
 
 /**
- * Size contract for the real Samsung Notes toolbar entry (v118 r20).
+ * Density-independent size contract for the Samsung Notes toolbar entry.
  *
- * Device evidence: the vertical toolbar is 68px wide and the r19 entry was
- * 68px tall, with a 58x42px main text and a 16x26px bare arrow that users
- * could not find. The r20 entry keeps the 68px toolbar width, grows to a
- * two-section control (main switch on top, explicit full-width "详情" button
- * below) within 104..116px total height, and never clips or overlaps.
+ * At the baseline density (2.0f), the fallback dimensions 34x32dp match the
+ * original 68x64px measurement. At runtime, positive dimensions from the
+ * inflated native layout or adjacent native toolbar button take precedence
+ * over the dp fallback so the entry stays aligned across DPI, orientation,
+ * multi-window, and DeX configurations.
  */
 public final class ToolbarLayoutSpec {
-    public static final int TOOLBAR_WIDTH_PX = 68;
-    public static final int ENTRY_HEIGHT_PX = 64;
-    public static final int MAIN_HEIGHT_PX = 64;
-    public static final int DETAIL_HEIGHT_PX = 0;
-    public static final int DETAIL_MIN_HEIGHT_PX = 0;
-    public static final int TOTAL_MIN_HEIGHT_PX = 64;
-    public static final int TOTAL_MAX_HEIGHT_PX = 68;
+    public static final float DEFAULT_DENSITY = 2.0f;
+    public static final float TOOLBAR_WIDTH_DP = 34f;
+    public static final float ENTRY_HEIGHT_DP = 32f;
+    public static final float MAIN_HEIGHT_DP = 32f;
+    public static final float DETAIL_HEIGHT_DP = 0f;
+    public static final float DETAIL_MIN_HEIGHT_DP = 0f;
+    public static final float TOTAL_MIN_HEIGHT_DP = 32f;
+    public static final float TOTAL_MAX_HEIGHT_DP = 34f;
     public static final float MAIN_TEXT_SP = 9f;
     public static final float DETAIL_TEXT_SP = 11f;
     public static final float DETAIL_MIN_TEXT_SP = 11f;
@@ -26,28 +27,73 @@ public final class ToolbarLayoutSpec {
 
     private ToolbarLayoutSpec() {}
 
-    /** True when every r20 size/readability constraint holds. */
+    /** True when every toolbar size/readability constraint holds. */
     public static boolean valid() {
-        return TOOLBAR_WIDTH_PX == 68
-                && MAIN_HEIGHT_PX > 0
-                && DETAIL_HEIGHT_PX >= DETAIL_MIN_HEIGHT_PX
-                && DETAIL_HEIGHT_PX <= 0
-                && MAIN_HEIGHT_PX + DETAIL_HEIGHT_PX == ENTRY_HEIGHT_PX
-                && ENTRY_HEIGHT_PX >= TOTAL_MIN_HEIGHT_PX
-                && ENTRY_HEIGHT_PX <= TOTAL_MAX_HEIGHT_PX
+        return DEFAULT_DENSITY > 0f
+                && TOOLBAR_WIDTH_DP > 0f
+                && MAIN_HEIGHT_DP > 0f
+                && DETAIL_HEIGHT_DP >= DETAIL_MIN_HEIGHT_DP
+                && DETAIL_HEIGHT_DP <= 0f
+                && MAIN_HEIGHT_DP + DETAIL_HEIGHT_DP == ENTRY_HEIGHT_DP
+                && ENTRY_HEIGHT_DP >= TOTAL_MIN_HEIGHT_DP
+                && ENTRY_HEIGHT_DP <= TOTAL_MAX_HEIGHT_DP
                 && DETAIL_TEXT_SP >= DETAIL_MIN_TEXT_SP
                 && PANEL_ROW_MIN_DP >= 48f;
     }
 
-    public static int[] entrySize() {
-        return new int[]{TOOLBAR_WIDTH_PX, ENTRY_HEIGHT_PX};
+    /** Sanitizes screen density, falling back to DEFAULT_DENSITY if invalid. */
+    public static float safeDensity(float density) {
+        if (Float.isNaN(density) || Float.isInfinite(density) || density <= 0f) {
+            return DEFAULT_DENSITY;
+        }
+        return density;
     }
 
-    public static int[] mainSize() {
-        return new int[]{TOOLBAR_WIDTH_PX, MAIN_HEIGHT_PX};
+    /** Converts dp to physical pixels using a sanitized density. */
+    public static int dpToPx(float dp, float density) {
+        if (Float.isNaN(dp) || Float.isInfinite(dp) || dp <= 0f) {
+            return 0;
+        }
+        return Math.max(1, Math.round(dp * safeDensity(density)));
     }
 
-    public static int[] detailSize() {
-        return new int[]{TOOLBAR_WIDTH_PX, DETAIL_HEIGHT_PX};
+    /**
+     * Resolves toolbar entry pixel dimensions in priority order per axis:
+     * 1) positive inflated native LayoutParams size,
+     * 2) positive sibling native button size,
+     * 3) density-scaled dp fallback (34x32dp).
+     */
+    public static int[] resolveEntrySizePx(
+            int nativeWidthPx, int nativeHeightPx,
+            int siblingWidthPx, int siblingHeightPx,
+            float density) {
+        int width = nativeWidthPx > 0 ? nativeWidthPx
+                : (siblingWidthPx > 0 ? siblingWidthPx
+                        : dpToPx(TOOLBAR_WIDTH_DP, density));
+        int height = nativeHeightPx > 0 ? nativeHeightPx
+                : (siblingHeightPx > 0 ? siblingHeightPx
+                        : dpToPx(ENTRY_HEIGHT_DP, density));
+        return new int[]{width, height};
+    }
+
+    public static int[] entrySize(float density) {
+        return new int[]{
+                dpToPx(TOOLBAR_WIDTH_DP, density),
+                dpToPx(ENTRY_HEIGHT_DP, density)
+        };
+    }
+
+    public static int[] mainSize(float density) {
+        return new int[]{
+                dpToPx(TOOLBAR_WIDTH_DP, density),
+                dpToPx(MAIN_HEIGHT_DP, density)
+        };
+    }
+
+    public static int[] detailSize(float density) {
+        return new int[]{
+                dpToPx(TOOLBAR_WIDTH_DP, density),
+                dpToPx(DETAIL_HEIGHT_DP, density)
+        };
     }
 }
