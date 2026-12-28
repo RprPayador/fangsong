@@ -56,6 +56,7 @@ import com.ruisui.fangsong.core.SelectionPages;
 import com.ruisui.fangsong.core.SelectionPolicy;
 import com.ruisui.fangsong.core.FormulaGate;
 import com.ruisui.fangsong.core.FormulaSizing;
+import com.ruisui.fangsong.core.GlyphPrewarmCoordinator;
 import com.ruisui.fangsong.core.GlyphRenderer;
 import com.ruisui.fangsong.core.HandStrokeBuilder;
 import com.ruisui.fangsong.core.HandStyle;
@@ -89,6 +90,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -153,6 +155,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final ClosedNoteLogPolicy closedNoteLog =
             new ClosedNoteLogPolicy(ClosedNoteLogPolicy.DEFAULT_REPORT_EVERY, CLOSED_NOTE_LIMIT);
     static GlyphRepository glyphs;
+    static final GlyphPrewarmCoordinator<GlyphRepository> glyphPrewarm =
+            new GlyphPrewarmCoordinator<GlyphRepository>();
 
     static OcrRemoteClient ocrClient;
     static Converter.TextRefiner<Object> ocrRefiner;
@@ -1252,7 +1256,31 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + "will retry/fail closed");
             }
         }
-        if (appCtx != null) loadSettingsLocked();
+        if (appCtx != null) {
+            loadSettingsLocked();
+            startGlyphPrewarmLocked();
+        }
+    }
+
+    private static void startGlyphPrewarmLocked() {
+        if (glyphs != null || appCtx == null) return;
+        final Context ctx = appCtx;
+        glyphPrewarm.startPrewarmOnce(
+                new Callable<GlyphRepository>() {
+                    @Override public GlyphRepository call() throws Exception {
+                        return new GlyphRepository(ctx, MODULE_PACKAGE);
+                    }
+                },
+                new GlyphPrewarmCoordinator.PrewarmListener<GlyphRepository>() {
+                    @Override public void onPrewarmSuccess(GlyphRepository repo, long elapsedMs) {
+                        log("glyphs prewarmed " + repo.size() + " in " + elapsedMs + "ms (background)");
+                    }
+                    @Override public void onPrewarmFailure(Throwable error, long elapsedMs) {
+                        log("glyphs prewarm failed in " + elapsedMs
+                                + "ms (will retry on demand): "
+                                + (error != null ? error.getClass().getSimpleName() + ": " + error.getMessage() : "unknown"));
+                    }
+                });
     }
 
     private static void scheduleInitRetryLocked() {
@@ -1789,9 +1817,28 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void ensureGlyphsLocked() throws Exception {
         if (glyphs != null) return;
         if (appCtx == null) throw new IllegalStateException("no application context");
-        long t0 = System.currentTimeMillis();
-        glyphs = new GlyphRepository(appCtx, MODULE_PACKAGE);
-        log("glyphs loaded " + glyphs.size() + " in " + (System.currentTimeMillis() - t0) + "ms");
+        final Context ctx = appCtx;
+        glyphs = glyphPrewarm.getOrLoad(
+                new Callable<GlyphRepository>() {
+                    @Override public GlyphRepository call() throws Exception {
+                        return new GlyphRepository(ctx, MODULE_PACKAGE);
+                    }
+                },
+                new GlyphPrewarmCoordinator.LoadListener<GlyphRepository>() {
+                    @Override public void onReusedPrewarmed(GlyphRepository repo) {
+                        log("glyphs ready " + repo.size() + " (reused background prewarm)");
+                    }
+                    @Override public void onWaitedForPrewarm(GlyphRepository repo, long waitMs) {
+                        log("glyphs ready " + repo.size() + " (waited " + waitMs + "ms for background prewarm)");
+                    }
+                    @Override public void onPrewarmFailedRetrying(Throwable prewarmError) {
+                        log("glyphs prewarm failed; retrying on demand: "
+                                + (prewarmError != null ? prewarmError.getClass().getSimpleName() + ": " + prewarmError.getMessage() : "unknown"));
+                    }
+                    @Override public void onLoadedOnDemand(GlyphRepository repo, long elapsedMs) {
+                        log("glyphs loaded " + repo.size() + " in " + elapsedMs + "ms (on-demand)");
+                    }
+                });
     }
 
     private static String dominantPenName(List<Object> strokes) {
