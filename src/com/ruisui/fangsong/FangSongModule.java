@@ -399,19 +399,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
             boolean dark = isDarkTheme();
-            float density = getResources().getDisplayMetrics().density;
+            float density = ToolbarLayoutSpec.safeDensity(
+                    getResources().getDisplayMetrics().density);
             if (enabledState) {
                 float insetX = Math.max(4f, 3f * density);
                 float insetY = Math.max(3f, 2f * density);
                 float radius = Math.max(10f, 7f * density);
-                pillPaint.setColor(dark ? DARK_ON_PILL : LIGHT_ON_PILL);
-                pillPaint.setStyle(Paint.Style.FILL);
-                pillRect.set(insetX, insetY, w - insetX, h - insetY);
-                canvas.drawRoundRect(pillRect, radius, radius, pillPaint);
+                if (w > insetX * 2f && h > insetY * 2f) {
+                    pillPaint.setColor(dark ? DARK_ON_PILL : LIGHT_ON_PILL);
+                    pillPaint.setStyle(Paint.Style.FILL);
+                    pillRect.set(insetX, insetY, w - insetX, h - insetY);
+                    canvas.drawRoundRect(pillRect, radius, radius, pillPaint);
+                }
             }
-            int targetPx = Math.round(24f * density);
-            int maxPx = Math.max(16, Math.min(w - 8, h - 8));
-            int size = Math.min(targetPx, maxPx);
+            int targetPx = ToolbarLayoutSpec.dpToPx(24f, density);
+            int padPx = Math.max(4, Math.round(4f * density));
+            int minSide = Math.min(w, h);
+            int availPx = Math.max(1, minSide - padPx * 2);
+            int size = Math.max(1, Math.min(minSide, Math.min(targetPx, availPx)));
             int left = (w - size) / 2;
             int top = (h - size) / 2;
             Bitmap bmp = dark ? toolbarIconDarkBitmap : toolbarIconLightBitmap;
@@ -2276,6 +2281,49 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static int[] findNativeToolbarSiblingSize(ViewGroup container) {
+        int siblingWidth = 0;
+        int siblingHeight = 0;
+        if (container == null) return new int[]{0, 0};
+        int selectionId = nativeToolbarSelectionId();
+        if (selectionId > 0) {
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View child = container.getChildAt(i);
+                if (child == null || TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+                if (child.getId() == selectionId) {
+                    ViewGroup.LayoutParams clp = child.getLayoutParams();
+                    int w = child.getWidth();
+                    if (w <= 0 && clp != null && clp.width > 0) w = clp.width;
+                    int h = child.getHeight();
+                    if (h <= 0 && clp != null && clp.height > 0) h = clp.height;
+                    if (w > 0) siblingWidth = w;
+                    if (h > 0) siblingHeight = h;
+                    break;
+                }
+            }
+        }
+        if (siblingWidth > 0 && siblingHeight > 0) {
+            return new int[]{siblingWidth, siblingHeight};
+        }
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child == null || TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+            ViewGroup.LayoutParams clp = child.getLayoutParams();
+            if (siblingWidth <= 0) {
+                int w = child.getWidth();
+                if (w <= 0 && clp != null && clp.width > 0) w = clp.width;
+                if (w > 0) siblingWidth = w;
+            }
+            if (siblingHeight <= 0) {
+                int h = child.getHeight();
+                if (h <= 0 && clp != null && clp.height > 0) h = clp.height;
+                if (h > 0) siblingHeight = h;
+            }
+            if (siblingWidth > 0 && siblingHeight > 0) break;
+        }
+        return new int[]{siblingWidth, siblingHeight};
+    }
+
     private static void attachToolbarEntryToOrder(Object manager) {
         ViewGroup container = null;
         try {
@@ -2413,9 +2461,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
         // stays in the visible toolbar viewport.
         int[] extended = null;
         ViewGroup.LayoutParams lp = entry.getLayoutParams();
+        int nativeWidth = (lp != null && lp.width > 0) ? lp.width : 0;
+        int nativeHeight = (lp != null && lp.height > 0) ? lp.height : 0;
+        int[] siblingSize = findNativeToolbarSiblingSize(container);
+        float density = container.getResources().getDisplayMetrics().density;
+        int[] resolvedSize = ToolbarLayoutSpec.resolveEntrySizePx(
+                nativeWidth, nativeHeight, siblingSize[0], siblingSize[1], density);
         if (verticalList) {
-            lp = new LinearLayout.LayoutParams(
-                    ToolbarLayoutSpec.TOOLBAR_WIDTH_PX, ToolbarLayoutSpec.ENTRY_HEIGHT_PX);
+            lp = new LinearLayout.LayoutParams(resolvedSize[0], resolvedSize[1]);
         } else {
             extended = ToolbarChain.insertAfter(chain, nativeToolbarSelectionId(), id);
             if (lp == null || !"androidx.constraintlayout.widget.ConstraintLayout$LayoutParams"
@@ -2431,8 +2484,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 logToolbarUnavailableOnce("invalid toolbar chain target");
                 return;
             }
-            lp.width = ToolbarLayoutSpec.TOOLBAR_WIDTH_PX;
-            lp.height = ToolbarLayoutSpec.ENTRY_HEIGHT_PX;
+            lp.width = resolvedSize[0];
+            lp.height = resolvedSize[1];
         }
         // Inspect Notes' native toolbar item tint before clearing its children
         // so our icon matches Samsung Notes' exact light/dark toolbar theme.
@@ -2505,7 +2558,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             @Override public void onClick(View v) { onToolbarMasterClick(v); }
         });
         composite.addView(mainArea, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ToolbarLayoutSpec.MAIN_HEIGHT_PX));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // Icon-only toolbar. Settings open from the icon click.
         // Replace the inflated native item's own content so only our composite
         // remains clickable, keeping the native item's 68px toolbar width.

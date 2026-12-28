@@ -1,6 +1,9 @@
 package com.ruisui.fangsong.core;
 
 import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -95,6 +98,7 @@ public final class CoreTests {
         testOcrAccessPolicy();
         testMultilineSelectionMathMaskAndFallback();
         testOcrPrefetchPolicy();
+        testOcrCtcDecoderFloatBuffer();
         testBrushProfileDominantPenName();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
@@ -286,6 +290,68 @@ public final class CoreTests {
         });
         checkEq(filtered.size(), 1, "invalid box skipped in grouping");
         checkEq(filtered.get(0).size(), 1, "valid box remains");
+
+        Geom.BoxOf<Geom.Box> idBox = new Geom.BoxOf<Geom.Box>() {
+            public Geom.Box boxOf(Geom.Box item) { return item; }
+        };
+
+        // Left-aligned short-line list (100px font, single-char lines, gaps 55px and 80px).
+        List<Geom.Box> shortSingleCharList = Arrays.asList(
+                new Geom.Box(100, 100, 200, 200),
+                new Geom.Box(100, 255, 200, 355),   // gap = 55px
+                new Geom.Box(100, 435, 200, 535));  // gap = 80px
+        List<List<Geom.Box>> shortSingleGroups = Geom.splitSpatialGroups(shortSingleCharList, idBox);
+        checkEq(shortSingleGroups.size(), 3, "left-aligned single-char list splits into 3 groups");
+        if (shortSingleGroups.size() == 3) {
+            checkEq(shortSingleGroups.get(0).size(), 1, "single-char list row 0 count");
+            checkEq(shortSingleGroups.get(1).size(), 1, "single-char list row 1 count");
+            checkEq(shortSingleGroups.get(2).size(), 1, "single-char list row 2 count");
+        }
+
+        // Left-aligned short-line list (100px font, two-char lines, gaps 55px and 80px).
+        List<Geom.Box> shortTwoCharList = Arrays.asList(
+                new Geom.Box(100, 100, 200, 200),
+                new Geom.Box(220, 100, 320, 200),
+                new Geom.Box(100, 255, 200, 355),   // gap = 55px
+                new Geom.Box(220, 255, 320, 355),
+                new Geom.Box(100, 435, 200, 535),   // gap = 80px
+                new Geom.Box(220, 435, 320, 535));
+        List<List<Geom.Box>> shortTwoGroups = Geom.splitSpatialGroups(shortTwoCharList, idBox);
+        checkEq(shortTwoGroups.size(), 3, "left-aligned two-char list splits into 3 groups");
+        if (shortTwoGroups.size() == 3) {
+            checkEq(shortTwoGroups.get(0).size(), 2, "two-char list row 0 count");
+            checkEq(shortTwoGroups.get(1).size(), 2, "two-char list row 1 count");
+            checkEq(shortTwoGroups.get(2).size(), 2, "two-char list row 2 count");
+        }
+
+        // Same-batch upward write-back: lower line at y=500, then upper line at y=220.
+        Geom.Box lower1 = new Geom.Box(100, 450, 200, 550);
+        Geom.Box lower2 = new Geom.Box(220, 450, 320, 550);
+        Geom.Box upper1 = new Geom.Box(100, 170, 200, 270);
+        Geom.Box upper2 = new Geom.Box(220, 170, 320, 270);
+        List<List<Geom.Box>> upwardGroups = Geom.splitSpatialGroups(
+                Arrays.asList(lower1, lower2, upper1, upper2), idBox);
+        checkEq(upwardGroups.size(), 2, "same-batch upward write-back splits into 2 groups");
+        if (upwardGroups.size() == 2) {
+            checkEq(upwardGroups.get(0).size(), 2, "upward write-back lower group count");
+            checkEq(upwardGroups.get(1).size(), 2, "upward write-back upper group count");
+            check(upwardGroups.get(0).get(0) == lower1 && upwardGroups.get(0).get(1) == lower2,
+                    "upward write-back preserves lower line strokes");
+            check(upwardGroups.get(1).get(0) == upper1 && upwardGroups.get(1).get(1) == upper2,
+                    "upward write-back preserves upper line strokes");
+        }
+
+        // Tight top-bottom single Chinese character (100px, horizontal overlap, gaps 15px & 25px).
+        List<Geom.Box> topBottomGap15 = Arrays.asList(
+                new Geom.Box(100, 100, 200, 130),
+                new Geom.Box(100, 145, 200, 200));  // net vertical gap = 15px
+        checkEq(Geom.splitSpatialGroups(topBottomGap15, idBox).size(), 1,
+                "top-bottom single char (gap 15px) stays in 1 group");
+        List<Geom.Box> topBottomGap25 = Arrays.asList(
+                new Geom.Box(100, 100, 200, 130),
+                new Geom.Box(100, 155, 200, 200));  // net vertical gap = 25px
+        checkEq(Geom.splitSpatialGroups(topBottomGap25, idBox).size(), 1,
+                "top-bottom single char (gap 25px) stays in 1 group");
 
         Geom.Box[] charBoxes = new Geom.Box[]{
                 new Geom.Box(100, 500, 200, 600),
@@ -939,6 +1005,18 @@ public final class CoreTests {
                 "undo result codes are distinct");
         checkEq(ControlProtocol.NOTES_PACKAGE, "com.samsung.android.app.notes",
                 "Notes package constant");
+        check(ControlProtocol.isControlTargetPackage(ControlProtocol.NOTES_PACKAGE),
+                "控制广播目标包名必须接受三星笔记包名");
+        check(!ControlProtocol.isControlTargetPackage(null),
+                "控制广播目标包名必须拒绝 null");
+        check(!ControlProtocol.isControlTargetPackage(""),
+                "控制广播目标包名必须拒绝空字符串");
+        check(!ControlProtocol.isControlTargetPackage("com.ruisui.fangsong"),
+                "控制广播目标包名必须拒绝模块自身包名");
+        check(!ControlProtocol.isControlTargetPackage("com.example.malicious"),
+                "控制广播目标包名必须拒绝第三方应用包名");
+        check(!ControlProtocol.isControlTargetPackage("com.samsung.android.app.notes.fake"),
+                "控制广播目标包名必须拒绝前缀仿冒包名");
         checkEq(ControlProtocol.NOTES_HOME_ACTIVITY,
                 "com.samsung.android.app.notes.memolist.MemoListActivity",
                 "Notes home component class");
@@ -6246,21 +6324,80 @@ public final class CoreTests {
     }
 
     private static void testToolbarVisibilityV118() {
-        // r20: explicit two-section toolbar entry, clear detail button, clamped panel.
+        // Density-independent dp toolbar contract + native-size-first resolution.
         check(ToolbarLayoutSpec.valid(), "r20 toolbar: layout spec constraints hold");
-        checkEq(ToolbarLayoutSpec.TOOLBAR_WIDTH_PX, 68, "r20 toolbar: keeps 68px width");
-        check(ToolbarLayoutSpec.ENTRY_HEIGHT_PX >= ToolbarLayoutSpec.TOTAL_MIN_HEIGHT_PX
-                        && ToolbarLayoutSpec.ENTRY_HEIGHT_PX <= ToolbarLayoutSpec.TOTAL_MAX_HEIGHT_PX,
-                "r31+ toolbar: icon-only entry height in 64..68px");
-        checkEq(ToolbarLayoutSpec.DETAIL_HEIGHT_PX, 0,
+        check(ToolbarLayoutSpec.TOOLBAR_WIDTH_DP == 34f, "toolbar: keeps 34dp fallback width");
+        check(ToolbarLayoutSpec.ENTRY_HEIGHT_DP >= ToolbarLayoutSpec.TOTAL_MIN_HEIGHT_DP
+                        && ToolbarLayoutSpec.ENTRY_HEIGHT_DP <= ToolbarLayoutSpec.TOTAL_MAX_HEIGHT_DP,
+                "r31+ toolbar: icon-only entry height in 32..34dp");
+        check(ToolbarLayoutSpec.DETAIL_HEIGHT_DP == 0f,
                 "r31+ toolbar: icon-only entry has no inline detail strip");
-        checkEq(ToolbarLayoutSpec.MAIN_HEIGHT_PX + ToolbarLayoutSpec.DETAIL_HEIGHT_PX,
-                ToolbarLayoutSpec.ENTRY_HEIGHT_PX,
+        check(ToolbarLayoutSpec.MAIN_HEIGHT_DP + ToolbarLayoutSpec.DETAIL_HEIGHT_DP
+                        == ToolbarLayoutSpec.ENTRY_HEIGHT_DP,
                 "r20 toolbar: main + detail fill entry without overlap");
         check(ToolbarLayoutSpec.DETAIL_TEXT_SP >= 11f,
                 "r20 toolbar: detail text at least 11sp");
         check(ToolbarLayoutSpec.PANEL_ROW_MIN_DP >= 48f,
                 "r20 panel: every row at least 48dp touch height");
+
+        // dpToPx scaling across densities and invalid density fallback.
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 2.0f), 68, "dpToPx: 34dp @ 2.0 = 68px");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, 2.0f), 64, "dpToPx: 32dp @ 2.0 = 64px");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 1.0f), 34, "dpToPx: 34dp @ 1.0 = 34px");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, 1.0f), 32, "dpToPx: 32dp @ 1.0 = 32px");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 3.0f), 102, "dpToPx: 34dp @ 3.0 = 102px");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, 3.0f), 96, "dpToPx: 32dp @ 3.0 = 96px");
+        checkEq(ToolbarLayoutSpec.dpToPx(6f, 2.0f), 12, "dpToPx: 6dp @ 2.0 = 12px");
+        checkEq(ToolbarLayoutSpec.dpToPx(60f, 2.0f), 120, "dpToPx: 60dp @ 2.0 = 120px");
+        checkEq(ToolbarLayoutSpec.dpToPx(28f, 2.0f), 56, "dpToPx: 28dp @ 2.0 = 56px");
+        checkEq(ToolbarLayoutSpec.dpToPx(0f, 2.0f), 0, "dpToPx: 0dp = 0px");
+        checkEq(ToolbarLayoutSpec.dpToPx(-4f, 2.0f), 0, "dpToPx: negative dp = 0px");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 0f), 68, "dpToPx: zero density falls back to 2.0");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, -1f), 64, "dpToPx: negative density falls back to 2.0");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, Float.NaN), 68, "dpToPx: NaN density falls back to 2.0");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, Float.POSITIVE_INFINITY), 64,
+                "dpToPx: infinite density falls back to 2.0");
+
+        // resolveEntrySizePx: native > sibling > dp fallback.
+        int[] nativeWin = ToolbarLayoutSpec.resolveEntrySizePx(80, 76, 68, 64, 2.0f);
+        checkEq(nativeWin[0], 80, "resolveEntrySizePx: positive native width wins");
+        checkEq(nativeWin[1], 76, "resolveEntrySizePx: positive native height wins");
+
+        int[] siblingWin = ToolbarLayoutSpec.resolveEntrySizePx(-2, -2, 90, 84, 2.0f);
+        checkEq(siblingWin[0], 90, "resolveEntrySizePx: WRAP_CONTENT inherits sibling width");
+        checkEq(siblingWin[1], 84, "resolveEntrySizePx: WRAP_CONTENT inherits sibling height");
+
+        int[] matchZeroSibling = ToolbarLayoutSpec.resolveEntrySizePx(0, -1, 72, 70, 3.0f);
+        checkEq(matchZeroSibling[0], 72, "resolveEntrySizePx: 0dp inherits sibling width");
+        checkEq(matchZeroSibling[1], 70, "resolveEntrySizePx: MATCH_PARENT inherits sibling height");
+
+        int[] mixedAxis = ToolbarLayoutSpec.resolveEntrySizePx(88, -2, 70, 66, 2.0f);
+        checkEq(mixedAxis[0], 88, "resolveEntrySizePx: mixed axis keeps positive native width");
+        checkEq(mixedAxis[1], 66, "resolveEntrySizePx: mixed axis uses sibling height");
+
+        int[] fallback1x = ToolbarLayoutSpec.resolveEntrySizePx(-2, 0, 0, 0, 1.0f);
+        checkEq(fallback1x[0], 34, "resolveEntrySizePx: 1.0x dp fallback width");
+        checkEq(fallback1x[1], 32, "resolveEntrySizePx: 1.0x dp fallback height");
+
+        int[] fallback2x = ToolbarLayoutSpec.resolveEntrySizePx(-2, -1, 0, -2, 2.0f);
+        checkEq(fallback2x[0], 68, "resolveEntrySizePx: 2.0x dp fallback width");
+        checkEq(fallback2x[1], 64, "resolveEntrySizePx: 2.0x dp fallback height");
+
+        int[] fallback3x = ToolbarLayoutSpec.resolveEntrySizePx(0, 0, 0, 0, 3.0f);
+        checkEq(fallback3x[0], 102, "resolveEntrySizePx: 3.0x dp fallback width");
+        checkEq(fallback3x[1], 96, "resolveEntrySizePx: 3.0x dp fallback height");
+
+        int[] fallbackZeroDensity = ToolbarLayoutSpec.resolveEntrySizePx(0, 0, 0, 0, 0f);
+        checkEq(fallbackZeroDensity[0], 68, "resolveEntrySizePx: 0 density fallback width");
+        checkEq(fallbackZeroDensity[1], 64, "resolveEntrySizePx: 0 density fallback height");
+
+        int[] fallbackNegDensity = ToolbarLayoutSpec.resolveEntrySizePx(-2, -2, 0, 0, -1f);
+        checkEq(fallbackNegDensity[0], 68, "resolveEntrySizePx: negative density fallback width");
+        checkEq(fallbackNegDensity[1], 64, "resolveEntrySizePx: negative density fallback height");
+
+        int[] fallbackNanDensity = ToolbarLayoutSpec.resolveEntrySizePx(-2, -2, 0, 0, Float.NaN);
+        checkEq(fallbackNanDensity[0], 68, "resolveEntrySizePx: NaN density fallback width");
+        checkEq(fallbackNanDensity[1], 64, "resolveEntrySizePx: NaN density fallback height");
 
         ConversionSettings settings = new ConversionSettings();
         ToolbarEntryModel model = new ToolbarEntryModel();
@@ -8792,6 +8929,102 @@ public final class CoreTests {
         checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
         check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
         check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
+    }
+
+    private static void checkOcrResultEq(OcrResult actual, OcrResult expected, String label) {
+        checkEq(actual.text, expected.text, label + ": text");
+        checkEq(actual.confidence, expected.confidence, label + ": confidence");
+        check(Arrays.equals(actual.charConfidence, expected.charConfidence), label + ": charConfidence");
+        check(Arrays.equals(actual.charMargin, expected.charMargin), label + ": charMargin");
+        check(Arrays.equals(actual.charStartX, expected.charStartX), label + ": charStartX");
+        check(Arrays.equals(actual.charEndX, expected.charEndX), label + ": charEndX");
+    }
+
+    private static void testOcrCtcDecoderFloatBuffer() {
+        // 1. Regular text (repeats, blank-separated repeat, space token, varying margins)
+        final List<String> small = Arrays.asList("一", "二", "三");
+        int T = 7;
+        int C = 5;
+        float[] logits = new float[T * C];
+        int[] labels = new int[]{1, 1, 0, 1, 2, 0, 4};
+        for (int t = 0; t < T; t++) {
+            for (int c = 0; c < C; c++) logits[t * C + c] = 0.01f + c * 0.02f;
+            logits[t * C + labels[t]] = 0.92f - t * 0.015f;
+        }
+        OcrResult expected = OcrCtcDecoder.decode(logits, T, C, small);
+        FloatBuffer wrapped = FloatBuffer.wrap(logits);
+        OcrResult fromWrapped = OcrCtcDecoder.decode(wrapped, T, C, small);
+        checkOcrResultEq(fromWrapped, expected, "ctc fb regular wrapped");
+        checkEq(wrapped.position(), 0, "ctc fb regular wrapped preserves position");
+
+        // Direct native FloatBuffer (mirrors ONNX Runtime output buffer)
+        FloatBuffer direct = ByteBuffer.allocateDirect(logits.length * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        direct.put(logits);
+        direct.flip();
+        OcrResult fromDirect = OcrCtcDecoder.decode(direct, T, C, small);
+        checkOcrResultEq(fromDirect, expected, "ctc fb regular direct");
+        checkEq(direct.position(), 0, "ctc fb regular direct preserves position");
+
+        // 2. Empty result: blank-only and non-finite frames
+        float[] blanks = new float[4 * C];
+        for (int t = 0; t < 3; t++) blanks[t * C] = 0.99f;
+        for (int c = 0; c < C; c++) blanks[3 * C + c] = (c % 2 == 0) ? Float.NaN : Float.POSITIVE_INFINITY;
+        OcrResult emptyArr = OcrCtcDecoder.decode(blanks, 4, C, small);
+        OcrResult emptyFb = OcrCtcDecoder.decode(FloatBuffer.wrap(blanks), 4, C, small);
+        checkOcrResultEq(emptyFb, emptyArr, "ctc fb empty and non-finite");
+
+        // 3. Non-single-char tokens (surrogate pair emoji + empty/null)
+        List<String> mixedDict = Arrays.asList("一", "\uD83D\uDE00", "", "二");
+        int mixedC = mixedDict.size() + 2;
+        int mixedT = 5;
+        float[] mixedLogits = new float[mixedT * mixedC];
+        int[] mixedLabels = new int[]{1, 2, 3, 4, 5};
+        for (int t = 0; t < mixedT; t++) {
+            for (int c = 0; c < mixedC; c++) mixedLogits[t * mixedC + c] = 0.02f;
+            mixedLogits[t * mixedC + mixedLabels[t]] = 0.88f;
+        }
+        OcrResult mixedArr = OcrCtcDecoder.decode(mixedLogits, mixedT, mixedC, mixedDict);
+        OcrResult mixedFb = OcrCtcDecoder.decode(FloatBuffer.wrap(mixedLogits), mixedT, mixedC, mixedDict);
+        checkEq(mixedFb.text, "一二 ", "ctc fb non-single-char skipped");
+        checkOcrResultEq(mixedFb, mixedArr, "ctc fb non-single-char parity");
+
+        // 4. Non-zero position offset with leading and trailing sentinel padding
+        int lead = 11;
+        int trail = 7;
+        float[] padded = new float[lead + logits.length + trail];
+        Arrays.fill(padded, 999f);
+        System.arraycopy(logits, 0, padded, lead, logits.length);
+        FloatBuffer offsetBuf = FloatBuffer.wrap(padded);
+        offsetBuf.position(lead);
+        OcrResult fromOffset = OcrCtcDecoder.decode(offsetBuf, T, C, small);
+        checkOcrResultEq(fromOffset, expected, "ctc fb non-zero offset");
+        checkEq(offsetBuf.position(), lead, "ctc fb offset preserves position");
+
+        // 5. Invalid dimensions and insufficient remaining elements
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode((FloatBuffer) null, 1, 5, small); }
+        }, "ctc fb null buffer rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 1, 5, null); }
+        }, "ctc fb null dict rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 0, 5, small); }
+        }, "ctc fb zero timeSteps rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 4097, 5, small); }
+        }, "ctc fb over-max timeSteps rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[12]), 3, 4, small); }
+        }, "ctc fb wrong classes rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[T * C - 1]), T, C, small); }
+        }, "ctc fb short remaining rejected");
+        final FloatBuffer advancedShort = FloatBuffer.wrap(new float[T * C]);
+        advancedShort.position(1);
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(advancedShort, T, C, small); }
+        }, "ctc fb offset short remaining rejected");
     }
 
     private static void testBrushProfileDominantPenName() {
