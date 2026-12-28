@@ -1,6 +1,9 @@
 package com.ruisui.fangsong.core;
 
 import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -95,6 +98,7 @@ public final class CoreTests {
         testOcrAccessPolicy();
         testMultilineSelectionMathMaskAndFallback();
         testOcrPrefetchPolicy();
+        testOcrCtcDecoderFloatBuffer();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -8791,5 +8795,101 @@ public final class CoreTests {
         checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
         check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
         check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
+    }
+
+    private static void checkOcrResultEq(OcrResult actual, OcrResult expected, String label) {
+        checkEq(actual.text, expected.text, label + ": text");
+        checkEq(actual.confidence, expected.confidence, label + ": confidence");
+        check(Arrays.equals(actual.charConfidence, expected.charConfidence), label + ": charConfidence");
+        check(Arrays.equals(actual.charMargin, expected.charMargin), label + ": charMargin");
+        check(Arrays.equals(actual.charStartX, expected.charStartX), label + ": charStartX");
+        check(Arrays.equals(actual.charEndX, expected.charEndX), label + ": charEndX");
+    }
+
+    private static void testOcrCtcDecoderFloatBuffer() {
+        // 1. Regular text (repeats, blank-separated repeat, space token, varying margins)
+        final List<String> small = Arrays.asList("一", "二", "三");
+        int T = 7;
+        int C = 5;
+        float[] logits = new float[T * C];
+        int[] labels = new int[]{1, 1, 0, 1, 2, 0, 4};
+        for (int t = 0; t < T; t++) {
+            for (int c = 0; c < C; c++) logits[t * C + c] = 0.01f + c * 0.02f;
+            logits[t * C + labels[t]] = 0.92f - t * 0.015f;
+        }
+        OcrResult expected = OcrCtcDecoder.decode(logits, T, C, small);
+        FloatBuffer wrapped = FloatBuffer.wrap(logits);
+        OcrResult fromWrapped = OcrCtcDecoder.decode(wrapped, T, C, small);
+        checkOcrResultEq(fromWrapped, expected, "ctc fb regular wrapped");
+        checkEq(wrapped.position(), 0, "ctc fb regular wrapped preserves position");
+
+        // Direct native FloatBuffer (mirrors ONNX Runtime output buffer)
+        FloatBuffer direct = ByteBuffer.allocateDirect(logits.length * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        direct.put(logits);
+        direct.flip();
+        OcrResult fromDirect = OcrCtcDecoder.decode(direct, T, C, small);
+        checkOcrResultEq(fromDirect, expected, "ctc fb regular direct");
+        checkEq(direct.position(), 0, "ctc fb regular direct preserves position");
+
+        // 2. Empty result: blank-only and non-finite frames
+        float[] blanks = new float[4 * C];
+        for (int t = 0; t < 3; t++) blanks[t * C] = 0.99f;
+        for (int c = 0; c < C; c++) blanks[3 * C + c] = (c % 2 == 0) ? Float.NaN : Float.POSITIVE_INFINITY;
+        OcrResult emptyArr = OcrCtcDecoder.decode(blanks, 4, C, small);
+        OcrResult emptyFb = OcrCtcDecoder.decode(FloatBuffer.wrap(blanks), 4, C, small);
+        checkOcrResultEq(emptyFb, emptyArr, "ctc fb empty and non-finite");
+
+        // 3. Non-single-char tokens (surrogate pair emoji + empty/null)
+        List<String> mixedDict = Arrays.asList("一", "\uD83D\uDE00", "", "二");
+        int mixedC = mixedDict.size() + 2;
+        int mixedT = 5;
+        float[] mixedLogits = new float[mixedT * mixedC];
+        int[] mixedLabels = new int[]{1, 2, 3, 4, 5};
+        for (int t = 0; t < mixedT; t++) {
+            for (int c = 0; c < mixedC; c++) mixedLogits[t * mixedC + c] = 0.02f;
+            mixedLogits[t * mixedC + mixedLabels[t]] = 0.88f;
+        }
+        OcrResult mixedArr = OcrCtcDecoder.decode(mixedLogits, mixedT, mixedC, mixedDict);
+        OcrResult mixedFb = OcrCtcDecoder.decode(FloatBuffer.wrap(mixedLogits), mixedT, mixedC, mixedDict);
+        checkEq(mixedFb.text, "一二 ", "ctc fb non-single-char skipped");
+        checkOcrResultEq(mixedFb, mixedArr, "ctc fb non-single-char parity");
+
+        // 4. Non-zero position offset with leading and trailing sentinel padding
+        int lead = 11;
+        int trail = 7;
+        float[] padded = new float[lead + logits.length + trail];
+        Arrays.fill(padded, 999f);
+        System.arraycopy(logits, 0, padded, lead, logits.length);
+        FloatBuffer offsetBuf = FloatBuffer.wrap(padded);
+        offsetBuf.position(lead);
+        OcrResult fromOffset = OcrCtcDecoder.decode(offsetBuf, T, C, small);
+        checkOcrResultEq(fromOffset, expected, "ctc fb non-zero offset");
+        checkEq(offsetBuf.position(), lead, "ctc fb offset preserves position");
+
+        // 5. Invalid dimensions and insufficient remaining elements
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode((FloatBuffer) null, 1, 5, small); }
+        }, "ctc fb null buffer rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 1, 5, null); }
+        }, "ctc fb null dict rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 0, 5, small); }
+        }, "ctc fb zero timeSteps rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 4097, 5, small); }
+        }, "ctc fb over-max timeSteps rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[12]), 3, 4, small); }
+        }, "ctc fb wrong classes rejected");
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(FloatBuffer.wrap(new float[T * C - 1]), T, C, small); }
+        }, "ctc fb short remaining rejected");
+        final FloatBuffer advancedShort = FloatBuffer.wrap(new float[T * C]);
+        advancedShort.position(1);
+        expectIae(new Runnable() {
+            @Override public void run() { OcrCtcDecoder.decode(advancedShort, T, C, small); }
+        }, "ctc fb offset short remaining rejected");
     }
 }
