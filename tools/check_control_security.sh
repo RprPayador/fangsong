@@ -816,16 +816,40 @@ if apk.exists():
         apk_names = set(zf.namelist())
         assert "assets/icons/toolbar_d_light.png" in apk_names, "APK missing light icon D"
         assert "assets/icons/toolbar_d_dark.png" in apk_names, "APK missing dark icon D"
+assert 'TOOLBAR_ICON_ASSET_LIGHT = "icons/toolbar_d_light.png"' in module_n, \
+    "v132: light icon D asset constant missing"
+assert 'TOOLBAR_ICON_ASSET_DARK = "icons/toolbar_d_dark.png"' in module_n, \
+    "v132: dark icon D asset constant missing"
+for token in ("ensureToolbarIconBitmapsLoaded", "decodeModuleAssetBitmap",
+              "ConversionIconView", "detectDarkToolbarFromNativeView",
+              "onConfigurationChanged"):
+    assert token in module_n, "v132: icon D wiring missing " + token
+attach_body = norm(method_body(module, r"private static void attachToolbarEntryToOrder\s*\("))
+assert "ToolbarChain.contains(" in attach_body and "container.removeViewAt(" in attach_body, \
+    "v132: attachToolbarEntryToOrder must contain both in-place reuse and stale removal paths"
+reuse_idx = attach_body.index("ToolbarChain.contains(")
+remove_idx = attach_body.index("container.removeViewAt(")
+assert reuse_idx < remove_idx, \
+    "v132: attachToolbarEntryToOrder must check ToolbarChain.contains before container.removeViewAt"
+reuse_branch = attach_body[reuse_idx:remove_idx]
+assert "updateToolbarButtonTextsLocked()" in reuse_branch and "return;" in reuse_branch, \
+    "v132: in-place reuse branch must update toolbar texts and return before removing views"
+assert attach_body.count("updateGapMargin") == 1, \
+    "v132: attachToolbarEntryToOrder must invoke updateGapMargin exactly once"
+assert re.search(
+    r"if\s*\(\s*replacedStale\s*&&\s*container\.isAttachedToWindow\(\)\s*\)\s*\{[^}]*updateGapMargin",
+    attach_body,
+), "v132: updateGapMargin must be guarded by replacedStale && container.isAttachedToWindow()"
 assert "Typeface.DEFAULT_BOLD" in module_n, "v118 r20: labels must be bold"
 assert "setMinimumHeight(" in module_n and "PANEL_ROW_MIN_DP" in module_n, \
     "v118 r20: panel rows need >=48dp touch height"
-assert "详情" in conversion_src and "DETAIL_TEXT_SP" in module_n, \
-    "v118 r20: detail button must have explicit text and 11sp+ size"
+assert "详情" in conversion_src, \
+    "v118 r20: detail label text missing in conversion settings"
 assert "toolbar: entry size=" in module and " main=" in module and " detail=" in module, \
     "v118 r20: log must report actual entry/main/detail sizes"
 assert "onToolbarMasterClick()" in module and "onToolbarDetailClick()" in module
-assert "TOOLBAR_MAIN_TAG" in module and "TOOLBAR_DETAIL_TAG" in module, \
-    "v118 r20: main and detail must be separate views"
+assert "TOOLBAR_MAIN_TAG" in module and "TOOLBAR_ICON_TAG" in module, \
+    "v132: main and icon toolbar view tags must be present"
 assert "settings: panel shown title=" in module, \
     "v118 r20: panel log must report title/rows/size/position"
 assert "SelectionMode.toggle(" not in module_n, \
@@ -1094,7 +1118,10 @@ assert "evidence/v118/r24-preview.png" in r24_script and "R24Preview" in r24_scr
 r24_png = root / "evidence/v118/r24-preview.png"
 assert r24_png.is_file() and r24_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", \
     "r24: preview PNG missing or invalid"
-r24_log = read("evidence/v118/r24-preview.log")
+r24_log_path = root / "evidence/v118/r24-preview.log"
+assert r24_log_path.is_file(), \
+    "r24: preview metrics log missing; run bash tools/preview/render_r24_preview.sh"
+r24_log = r24_log_path.read_text(encoding="utf-8")
 assert "pressure=" in r24_log and "width=" in r24_log and "sample=" in r24_log, \
     "r24: preview metrics log missing"
 print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24 (source/static only)")
