@@ -21,6 +21,7 @@ public final class CoreTests {
         testControlProtocol();
         testPageBaseline();
         testPageTracker();
+        testPageTrackerEmptyPredicateAndStateRecovery();
         testInkStyles();
         testMixedPlanner();
         testFormulaGate();
@@ -1287,6 +1288,204 @@ public final class CoreTests {
                 obs(b10, "b10", 1701, k1, k2, k3, k4, k5, k6), true);
         check(b2.accepted && b2.baseline == 5 && b2.lastSeen == 6 && b2.scheduleAuto,
                 "tracker: stroke beyond synced baseline schedules");
+    }
+
+    private static void testPageTrackerEmptyPredicateAndStateRecovery() {
+        PageTracker.ObjectKey a1 = new PageTracker.ObjectKey("rec-a1", 4001);
+        PageTracker.ObjectKey a2 = new PageTracker.ObjectKey("rec-a2", 4002);
+        PageTracker.ObjectKey b1 = new PageTracker.ObjectKey("rec-b1", 4101);
+        PageTracker.ObjectKey b2 = new PageTracker.ObjectKey("rec-b2", 4102);
+
+        // 1. forceBaseline(size=1) clears contentKeys on a non-empty page; switching away
+        //    and returning to a 1-stroke snapshot must stay fail-closed (no auto conversion).
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision fb = t.forceBaseline(wA, "rec-fb-A", 5001, 1, "history-undo");
+            check(fb.accepted && !fb.scheduleAuto && fb.baseline == 1 && fb.lastSeen == 1,
+                    "empty-predicate: forceBaseline(1) establishes non-empty baseline");
+            PageTracker.Decision sw = t.onObservation(obs(wB, "rec-fb-B", 5002, b1, b2), true);
+            check(sw.accepted && sw.pageChanged && !sw.scheduleAuto,
+                    "empty-predicate: switch away from forceBaseline(1) page");
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-fb-A", 5001, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after forceBaseline(1) does not schedule auto");
+            checkEq(back.baseline, 1, "empty-predicate: return after forceBaseline(1) baseline 1");
+            checkEq(back.lastSeen, 1, "empty-predicate: return after forceBaseline(1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after forceBaseline(1) uses new-page-baseline");
+        }
+
+        // 2. onObjectRemovedEvent(afterCount=1) clears contentKeys while 1 object remains
+        //    (both pending=0 and pending=1 where baseline=0, lastSeen=1).
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-rm-A", 5011, a1, a2), true);
+            PageTracker.Decision rm = t.onObjectRemovedEvent(wA, "rec-rm-A", 5011, 1, 1, 0);
+            check(rm.accepted && !rm.scheduleAuto && rm.baseline == 1 && rm.lastSeen == 1,
+                    "empty-predicate: partial remove keeps non-empty count 1");
+            t.onObservation(obs(wB, "rec-rm-B", 5012, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-rm-A", 5011, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after onObjectRemovedEvent(1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after onObjectRemovedEvent(1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after onObjectRemovedEvent(1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after onObjectRemovedEvent(1) uses new-page-baseline");
+
+            // Also verify baseline=0, lastSeen=1 (remainingPendingCount=1) is not empty.
+            PageTracker tPending = new PageTracker();
+            tPending.onObservation(obs(wA, "rec-rmp-A", 5013, a1, a2), true);
+            PageTracker.Decision rmp = tPending.onObjectRemovedEvent(wA, "rec-rmp-A", 5013, 1, 1, 1);
+            check(rmp.accepted && rmp.baseline == 0 && rmp.lastSeen == 1,
+                    "empty-predicate: partial remove with pending keeps baseline 0 lastSeen 1");
+            tPending.onObservation(obs(wB, "rec-rmp-B", 5014, b1, b2), true);
+            PageTracker.Decision backP = tPending.onObservation(obs(wA, "rec-rmp-A", 5013, a1), true);
+            check(backP.accepted && backP.pageChanged && !backP.scheduleAuto
+                    && backP.baseline == 1 && backP.lastSeen == 1,
+                    "empty-predicate: baseline=0 lastSeen=1 is not treated as empty candidate");
+        }
+
+        // 3. onUserAppend(0, 1) leaves contentKeys empty before snapshot arrives; switching
+        //    away and returning to a 1-stroke snapshot must not treat it as an empty candidate.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision app = t.onUserAppend(wA, "rec-app-A", 5021, 0, 1, true);
+            check(app.accepted && app.baseline == 0 && app.lastSeen == 1,
+                    "empty-predicate: onUserAppend(0, 1) sets baseline 0 lastSeen 1");
+            t.onObservation(obs(wB, "rec-app-B", 5022, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-app-A", 5021, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after onUserAppend(0, 1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after onUserAppend(0, 1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after onUserAppend(0, 1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after onUserAppend(0, 1) uses new-page-baseline");
+        }
+
+        // 4. adoptPendingStart(0, 1) clears contentKeys while lastSeen=1; switching away
+        //    and returning must stay fail-closed.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision ad = t.adoptPendingStart(wA, "rec-ad-A", 5031, 0, 1, true);
+            check(ad.accepted && ad.baseline == 0 && ad.lastSeen == 1,
+                    "empty-predicate: adoptPendingStart(0, 1) sets baseline 0 lastSeen 1");
+            t.onObservation(obs(wB, "rec-ad-B", 5032, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-ad-A", 5031, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after adoptPendingStart(0, 1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after adoptPendingStart(0, 1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after adoptPendingStart(0, 1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after adoptPendingStart(0, 1) uses new-page-baseline");
+        }
+
+        // 5. updateBaseline(-1, -1) puts the active group in unknown-baseline state even when
+        //    contentKeys is empty; switching away and returning must not schedule auto.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-unk-A", 5041), true);
+            t.updateBaseline(-1, -1);
+            checkEq(t.currentBaseline(), -1, "empty-predicate: unknown baseline is -1");
+            checkEq(t.currentLastSeen(), -1, "empty-predicate: unknown lastSeen is -1");
+            t.onObservation(obs(wB, "rec-unk-B", 5042, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-unk-A", 5041, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after updateBaseline(-1, -1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after updateBaseline(-1, -1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after updateBaseline(-1, -1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after updateBaseline(-1, -1) uses new-page-baseline");
+        }
+
+        // 6. Positive path: genuine blank page via forceBaseline(size=0) preserves empty
+        //    candidate across page switch and schedules first stroke on return.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-fb0-A", 5051, a1), true);
+            PageTracker.Decision fb0 = t.forceBaseline(wA, "rec-fb0-A", 5051, 0, "history-cleared");
+            check(fb0.accepted && !fb0.scheduleAuto && fb0.baseline == 0 && fb0.lastSeen == 0,
+                    "empty-predicate: forceBaseline(0) proves blank page");
+            t.onObservation(obs(wB, "rec-fb0-B", 5052, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-fb0-A", 5051, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && back.scheduleAuto,
+                    "empty-predicate: return after forceBaseline(0) schedules first stroke");
+            checkEq(back.baseline, 0, "empty-predicate: forceBaseline(0) return baseline 0");
+            checkEq(back.lastSeen, 1, "empty-predicate: forceBaseline(0) return lastSeen 1");
+            checkEq(back.reason, "empty-candidate-first-stroke",
+                    "empty-predicate: forceBaseline(0) return hits empty-candidate-first-stroke");
+        }
+
+        // 7. Positive path: genuine blank page via onObjectRemovedEvent(afterCount=0) preserves
+        //    empty candidate across page switch and schedules first stroke on return.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-rm0-A", 5061, a1), true);
+            PageTracker.Decision rm0 = t.onObjectRemovedEvent(wA, "rec-rm0-A", 5061, 1, 0, 0);
+            check(rm0.accepted && !rm0.scheduleAuto && rm0.baseline == 0 && rm0.lastSeen == 0,
+                    "empty-predicate: onObjectRemovedEvent(0) proves blank page");
+            t.onObservation(obs(wB, "rec-rm0-B", 5062, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-rm0-A", 5061, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && back.scheduleAuto,
+                    "empty-predicate: return after onObjectRemovedEvent(0) schedules first stroke");
+            checkEq(back.baseline, 0,
+                    "empty-predicate: onObjectRemovedEvent(0) return baseline 0");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: onObjectRemovedEvent(0) return lastSeen 1");
+            checkEq(back.reason, "empty-candidate-first-stroke",
+                    "empty-predicate: onObjectRemovedEvent(0) hits empty-candidate-first-stroke");
+        }
+
+        // 8. Positive path: initial blank snapshot preserves empty candidate across switches
+        //    initiated by onObservation, onUserAppend, and adoptPendingStart.
+        {
+            PageTracker tObs = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            tObs.onObservation(obs(wA, "rec-init-A", 5071), true);
+            tObs.onObservation(obs(wB, "rec-init-B", 5072, b1, b2), true);
+            PageTracker.Decision backObs = tObs.onObservation(obs(wA, "rec-init-A", 5071, a1), true);
+            check(backObs.accepted && backObs.scheduleAuto && backObs.baseline == 0
+                    && backObs.lastSeen == 1 && "empty-candidate-first-stroke".equals(backObs.reason),
+                    "empty-predicate: initial blank survives onObservation switch");
+
+            PageTracker tApp = new PageTracker();
+            tApp.onObservation(obs(wA, "rec-init2-A", 5073), true);
+            tApp.onUserAppend(wB, "rec-init2-B", 5074, 0, 1, true);
+            PageTracker.Decision backApp = tApp.onObservation(obs(wA, "rec-init2-A", 5073, a1), true);
+            check(backApp.accepted && backApp.scheduleAuto && backApp.baseline == 0
+                    && backApp.lastSeen == 1 && "empty-candidate-first-stroke".equals(backApp.reason),
+                    "empty-predicate: initial blank survives onUserAppend switch");
+
+            PageTracker tAd = new PageTracker();
+            tAd.onObservation(obs(wA, "rec-init3-A", 5075), true);
+            tAd.adoptPendingStart(wB, "rec-init3-B", 5076, 0, 1, true);
+            PageTracker.Decision backAd = tAd.onObservation(obs(wA, "rec-init3-A", 5075, a1), true);
+            check(backAd.accepted && backAd.scheduleAuto && backAd.baseline == 0
+                    && backAd.lastSeen == 1 && "empty-candidate-first-stroke".equals(backAd.reason),
+                    "empty-predicate: initial blank survives adoptPendingStart switch");
+        }
     }
 
     private static void testInkStyles() {
