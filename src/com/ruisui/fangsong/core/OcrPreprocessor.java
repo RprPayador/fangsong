@@ -16,7 +16,11 @@ public final class OcrPreprocessor {
     private OcrPreprocessor() {}
 
     public static int resizedWidth(int width, int height) {
-        if (width <= 0 || height <= 0) throw new IllegalArgumentException("invalid image size");
+        if (width <= 0 || height <= 0
+                || width > OcrProtocol.MAX_IMAGE_WIDTH
+                || height > OcrProtocol.MAX_IMAGE_HEIGHT) {
+            throw new IllegalArgumentException("invalid image size");
+        }
         int w = Math.max(1, Math.round(width * (float) OcrProtocol.INPUT_HEIGHT / height));
         return Math.min(w, OcrProtocol.MAX_MODEL_WIDTH);
     }
@@ -50,9 +54,14 @@ public final class OcrPreprocessor {
     }
 
     public static float[] preprocess(byte[] gray, int width, int height, int resizedW) {
-        if (gray == null || gray.length != width * height
-                || width <= 0 || height <= 0 || resizedW <= 0
-                || resizedW > OcrProtocol.MAX_MODEL_WIDTH) {
+        if (gray == null || width <= 0 || height <= 0
+                || width > OcrProtocol.MAX_IMAGE_WIDTH
+                || height > OcrProtocol.MAX_IMAGE_HEIGHT
+                || resizedW <= 0 || resizedW > OcrProtocol.MAX_MODEL_WIDTH) {
+            throw new IllegalArgumentException("invalid preprocess input");
+        }
+        long expectedBytes = (long) width * (long) height;
+        if (expectedBytes > OcrProtocol.MAX_IMAGE_BYTES || gray.length != expectedBytes) {
             throw new IllegalArgumentException("invalid preprocess input");
         }
         int outH = OcrProtocol.INPUT_HEIGHT;

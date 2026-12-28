@@ -17,9 +17,12 @@ public final class OcrCtcDecoder {
     public static OcrResult decode(float[] logits, int timeSteps, int classes,
             List<String> dict) {
         if (logits == null || dict == null || dict.isEmpty()
-                || timeSteps <= 0 || timeSteps > 4096
-                || classes != dict.size() + 2
-                || logits.length != (long) timeSteps * classes) {
+                || timeSteps <= 0 || timeSteps > OcrProtocol.MAX_TIME_STEPS
+                || classes <= 0 || classes != dict.size() + 2) {
+            throw new IllegalArgumentException("invalid ctc logits shape");
+        }
+        long expected = (long) timeSteps * (long) classes;
+        if (expected <= 0 || expected > Integer.MAX_VALUE || logits.length != expected) {
             throw new IllegalArgumentException("invalid ctc logits shape");
         }
         DecoderState state = new DecoderState(timeSteps, dict);
@@ -32,12 +35,12 @@ public final class OcrCtcDecoder {
     public static OcrResult decode(FloatBuffer logits, int timeSteps, int classes,
             List<String> dict) {
         if (logits == null || dict == null || dict.isEmpty()
-                || timeSteps <= 0 || timeSteps > 4096
-                || classes != dict.size() + 2) {
+                || timeSteps <= 0 || timeSteps > OcrProtocol.MAX_TIME_STEPS
+                || classes <= 0 || classes != dict.size() + 2) {
             throw new IllegalArgumentException("invalid ctc logits shape");
         }
-        long expected = (long) timeSteps * classes;
-        if (logits.remaining() < expected) {
+        long expected = (long) timeSteps * (long) classes;
+        if (expected <= 0 || expected > Integer.MAX_VALUE || logits.remaining() < expected) {
             throw new IllegalArgumentException("invalid ctc logits shape");
         }
         FloatBuffer cursor = logits.duplicate();
