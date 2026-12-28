@@ -15,15 +15,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Offline PP-OCRv5 service living in the module's own ":ocr" process.
  * Notes only binds after a new line appears (lazy), sends one small grayscale
- * line image per transaction, and waits with a bounded timeout. Every bind and
- * every transaction re-checks caller identity through OcrAccessGuard. One
- * request is processed at a time; a concurrent request gets STATUS_BUSY
- * immediately instead of queueing. No sockets, no network permissions, no
- * off-device recognition requests.
+ * line image per transaction, and waits with a bounded timeout. Because
+ * onBind() runs on the main Looper outside client Binder context,
+ * OcrBinder.onTransact() is the sole effective UID authorization boundary:
+ * every transaction verifies Binder.getCallingUid() through OcrAccessGuard
+ * before reading Parcel payloads or triggering lazy model loading. Direct
+ * startService() calls are immediately stopped with START_NOT_STICKY so
+ * external apps cannot keep ":ocr" alive. One request is processed at a time;
+ * a concurrent request gets STATUS_BUSY immediately instead of queueing. No
+ * sockets, no network permissions, no off-device recognition requests.
  */
 public class OcrService extends Service {
     private static final String TAG = "FangSong";
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
+    private final OcrBinder binder = new OcrBinder();
     private OcrEngine engine;
 
     @Override public void onCreate() {
@@ -32,14 +37,13 @@ public class OcrService extends Service {
         Log.i(TAG, "ocr-service created (lazy model load)");
     }
 
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        stopSelf(startId);
+        return START_NOT_STICKY;
+    }
+
     @Override public IBinder onBind(Intent intent) {
-        int uid = Binder.getCallingUid();
-        if (!OcrAccessGuard.isAllowedCaller(this, uid)) {
-            Log.w(TAG, "ocr-service bind rejected uid=" + uid);
-            return null;
-        }
-        Log.i(TAG, "ocr-service bound by uid=" + uid);
-        return new OcrBinder();
+        return binder;
     }
 
     @Override public void onDestroy() {
@@ -53,7 +57,9 @@ public class OcrService extends Service {
                 throws RemoteException {
             int uid = Binder.getCallingUid();
             if (!OcrAccessGuard.isAllowedCaller(OcrService.this, uid)) {
-                Log.w(TAG, "ocr-ipc rejected uid=" + uid + " code=" + code);
+                if (OcrAccessGuard.shouldLogRejection(uid)) {
+                    Log.w(TAG, "ocr-ipc rejected uid=" + uid + " code=" + code);
+                }
                 return false;
             }
             switch (code) {

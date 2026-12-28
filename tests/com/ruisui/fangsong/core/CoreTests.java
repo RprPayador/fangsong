@@ -88,6 +88,7 @@ public final class CoreTests {
         testHandwrittenGlyphsR23();
         testHandwrittenFormulaRendererR23();
         testHandwrittenFormulaR24();
+        testOcrAccessPolicy();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -7689,5 +7690,103 @@ public final class CoreTests {
         Replacement.Result<Stroke> undone = Replacement.replace(added, orig, f.page, null);
         check(undone.ok && f.page.sameElements(orig),
                 "v118 converter formula: undo restores originals");
+    }
+
+    private static void testOcrAccessPolicy() {
+        final int[] lookupCount = new int[]{0};
+        final boolean[] notesAllowed = new boolean[]{true};
+        final Boolean[] transientResult = new Boolean[]{null};
+        OcrAccessPolicy.UidLookup lookup = new OcrAccessPolicy.UidLookup() {
+            @Override public Boolean lookup(int uid) {
+                lookupCount[0]++;
+                if (uid == 10001) return Boolean.valueOf(notesAllowed[0]);
+                if (uid == 10002) return Boolean.TRUE;
+                if (uid == 10999) return transientResult[0];
+                return Boolean.FALSE;
+            }
+        };
+
+        OcrAccessPolicy policy = new OcrAccessPolicy(1000L, 3, 5000L);
+
+        // Invalid UIDs are rejected immediately without calling lookup or polluting cache.
+        check(!policy.isAllowed(0, 100L, lookup), "ocr access: uid 0 rejected");
+        check(!policy.isAllowed(-1, 100L, lookup), "ocr access: negative uid rejected");
+        checkEq(lookupCount[0], 0, "ocr access: invalid uids do not invoke lookup");
+        checkEq(policy.cacheSize(), 0, "ocr access: invalid uids are not cached");
+
+        // Cache hit within short TTL for allowed and denied callers.
+        check(policy.isAllowed(10001, 1000L, lookup), "ocr access: host uid allowed");
+        checkEq(lookupCount[0], 1, "ocr access: first host check queries lookup");
+        check(policy.isAllowed(10001, 1500L, lookup), "ocr access: host uid cached within ttl");
+        checkEq(lookupCount[0], 1, "ocr access: cached host check skips lookup");
+
+        check(!policy.isAllowed(20001, 1500L, lookup), "ocr access: unauthorized uid denied");
+        checkEq(lookupCount[0], 2, "ocr access: first unauthorized check queries lookup");
+        for (int i = 0; i < 10; i++) {
+            check(!policy.isAllowed(20001, 1500L + i * 50L, lookup),
+                    "ocr access: repeated unauthorized uid denied from cache");
+        }
+        checkEq(lookupCount[0], 2, "ocr access: unauthorized flood does not re-query lookup within ttl");
+
+        // TTL expiry re-queries lookup and refreshes cached decision.
+        notesAllowed[0] = false;
+        check(!policy.isAllowed(10001, 2000L, lookup), "ocr access: ttl expired triggers re-lookup");
+        checkEq(lookupCount[0], 3, "ocr access: expired entry re-queried");
+        notesAllowed[0] = true;
+        check(!policy.isAllowed(10001, 2500L, lookup), "ocr access: refreshed decision stays cached");
+        checkEq(lookupCount[0], 3, "ocr access: refreshed decision served from cache");
+
+        // Backward clock jump does not trust stale cache.
+        check(policy.isAllowed(10001, 1900L, lookup), "ocr access: backward clock invalidates cache");
+        checkEq(lookupCount[0], 4, "ocr access: backward clock re-queried lookup");
+
+        // Transient lookup failure (null) rejects without caching.
+        check(!policy.isAllowed(10999, 2500L, lookup), "ocr access: null lookup fails closed");
+        checkEq(lookupCount[0], 5, "ocr access: transient failure queried once");
+        transientResult[0] = Boolean.TRUE;
+        check(policy.isAllowed(10999, 2501L, lookup), "ocr access: transient failure was not cached");
+        checkEq(lookupCount[0], 6, "ocr access: subsequent check after transient failure re-queries");
+
+        // Capacity bound evicts oldest entries under UID flood.
+        OcrAccessPolicy bounded = new OcrAccessPolicy(10_000L, 4, 5000L);
+        final int[] boundedLookups = new int[]{0};
+        OcrAccessPolicy.UidLookup denyAll = new OcrAccessPolicy.UidLookup() {
+            @Override public Boolean lookup(int uid) {
+                boundedLookups[0]++;
+                return Boolean.FALSE;
+            }
+        };
+        for (int uid = 30000; uid < 30100; uid++) {
+            check(!bounded.isAllowed(uid, 100L, denyAll), "ocr access: flood uid denied");
+            check(bounded.cacheSize() <= 4, "ocr access: cache size never exceeds maxEntries");
+        }
+        checkEq(bounded.cacheSize(), 4, "ocr access: cache holds exactly maxEntries after flood");
+        // Most recent 4 UIDs (30096..30099) remain cached; oldest (30000) was evicted.
+        int before = boundedLookups[0];
+        check(!bounded.isAllowed(30099, 200L, denyAll), "ocr access: recent uid still cached");
+        checkEq(boundedLookups[0], before, "ocr access: recent uid did not re-query");
+        check(!bounded.isAllowed(30000, 200L, denyAll), "ocr access: evicted uid re-checked");
+        checkEq(boundedLookups[0], before + 1, "ocr access: evicted uid triggered lookup");
+
+        // Rejection log throttling: first logs, suppressed inside cooldown, logs again after cooldown.
+        OcrAccessPolicy logPolicy = new OcrAccessPolicy(1000L, 3, 5000L);
+        check(logPolicy.shouldLogRejection(40001, 0L), "ocr access log: first rejection at t=0 logs");
+        check(!logPolicy.shouldLogRejection(40001, 0L), "ocr access log: immediate repeat suppressed");
+        check(!logPolicy.shouldLogRejection(40001, 4999L), "ocr access log: inside cooldown suppressed");
+        check(logPolicy.shouldLogRejection(40001, 5000L), "ocr access log: at cooldown boundary logs again");
+        check(!logPolicy.shouldLogRejection(40001, 9999L), "ocr access log: inside second cooldown suppressed");
+        // Distinct UIDs tracked independently while respecting maxEntries bound.
+        check(logPolicy.shouldLogRejection(40002, 5100L), "ocr access log: distinct uid logs immediately");
+        check(logPolicy.shouldLogRejection(40003, 5200L), "ocr access log: third uid logs immediately");
+        check(logPolicy.shouldLogRejection(40004, 5300L), "ocr access log: fourth uid logs and evicts oldest");
+        check(logPolicy.denyLogStateSize() <= 3, "ocr access log: deny log state stays bounded");
+        checkEq(logPolicy.denyLogStateSize(), 3, "ocr access log: deny log state capped at maxEntries");
+
+        // Invalid constructor arguments clamp safely to >= 1.
+        OcrAccessPolicy clamped = new OcrAccessPolicy(0L, 0, -10L);
+        check(!clamped.isAllowed(50001, 10L, denyAll), "ocr access: clamped policy works");
+        checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
+        check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
+        check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
     }
 }
