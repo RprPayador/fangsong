@@ -62,4 +62,9 @@ public final class ControlProtocol {
     public static boolean isControlPermission(String permission) {
         return PERMISSION.equals(permission);
     }
+
+    /** 判断控制广播的目标包名是否为三星笔记。 */
+    public static boolean isControlTargetPackage(String packageName) {
+        return NOTES_PACKAGE.equals(packageName);
+    }
 }
