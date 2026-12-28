@@ -809,6 +809,42 @@ assert "scheduleToolbarReattachLocked" not in module, \
     "v132: master click must never schedule delayed remove+readd on ConstraintLayout"
 assert "ToolbarChain.contains(" in module_n, \
     "v132: attachToolbarEntryToOrder must reuse existing chained entry idempotently"
+toolbar_chain_src = read("src/com/ruisui/fangsong/core/ToolbarChain.java")
+assert "MIN_CHAIN_LENGTH = 2" in toolbar_chain_src, \
+    "toolbar chain: must enforce minimum chain length of 2"
+assert toolbar_chain_src.count("id <= 0") >= 3, \
+    "toolbar chain: appendUnique, insertAfter, and contains must reject id <= 0"
+assert "isValidChain(" in toolbar_chain_src and "isValidForContainer(" in toolbar_chain_src, \
+    "toolbar chain: must expose chain and container membership validators"
+attach_start = module.index("private static void attachToolbarEntryToOrder(Object manager)")
+attach_end = module.index("private static int[] removeOldToolbarIds(", attach_start)
+attach_body = module[attach_start:attach_end]
+remove_at_idx = attach_body.index("container.removeViewAt(")
+for pre_check in ("everyChildHasId(container)", "nativeToolbarItemLayout()", ".inflate(",
+                  "ToolbarChain.isValidForContainer(extended,"):
+    check_idx = attach_body.index(pre_check)
+    assert check_idx < remove_at_idx, \
+        "toolbar transactional: " + pre_check + " must run before container.removeViewAt"
+assert "ToolbarChain.isValidForContainer(rechained," in attach_body and \
+       "toolbar: entry rechained" in attach_body, \
+    "toolbar rechain: single existing entry must support validated in-place re-chaining"
+assert "container.removeView(entry);" in attach_body and \
+       'logT("toolbar chain writeback"' in attach_body, \
+    "toolbar rollback: mChainViewIds writeback failure must roll back added entry and log"
+assert 'logT("toolbar updateGapMargin"' in attach_body and \
+       'logT("toolbar rechain updateGapMargin"' in attach_body, \
+    "toolbar logging: updateGapMargin failures must be logged, not silently swallowed"
+remove_ids_start = module.index("private static int[] removeOldToolbarIds(")
+remove_ids_end = module.index("private static int toolbarIndex(", remove_ids_start)
+remove_ids_body = module[remove_ids_start:remove_ids_end]
+assert "synchronized (lock)" in remove_ids_body, \
+    "toolbar sync: removeOldToolbarIds must synchronize on lock before reading shared collections"
+assert remove_ids_body.index("synchronized (lock)") < remove_ids_body.index("ownedToolbarViewIds") and \
+       remove_ids_body.index("synchronized (lock)") < remove_ids_body.index("toolbarButtons"), \
+    "toolbar sync: ownedToolbarViewIds and toolbarButtons reads must be inside synchronized (lock)"
+assert "pruneToolbarButtonsLocked()" in module and \
+       "ownedToolbarViewIds.retainAll(" in module, \
+    "toolbar cleanup: ownedToolbarViewIds must prune dead/detached view IDs with toolbarButtons"
 assert (root / "assets/icons/toolbar_d_light.png").is_file(), "v132: missing light icon D asset"
 assert (root / "assets/icons/toolbar_d_dark.png").is_file(), "v132: missing dark icon D asset"
 if apk.exists():
