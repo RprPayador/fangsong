@@ -1,5 +1,6 @@
 package com.ruisui.fangsong.core;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,6 +17,7 @@ import java.util.List;
  */
 public final class PageTracker {
     public static final int MAX_EMPTY_CANDIDATES = 16;
+    public static final int MAX_ALIASES = 32;
 
     public PageTracker() {}
 
@@ -83,15 +85,33 @@ public final class PageTracker {
     }
 
     private static final class Alias {
-        Object wrapper;
+        WeakReference<Object> wrapperRef;
         String id;
         int handle;
+
+        Alias(Object wrapper, String id, int handle) {
+            this.wrapperRef = wrapper == null ? null : new WeakReference<Object>(wrapper);
+            this.id = id;
+            this.handle = handle;
+        }
+
+        Object wrapper() {
+            return wrapperRef == null ? null : wrapperRef.get();
+        }
+
+        void setWrapper(Object wrapper) {
+            this.wrapperRef = wrapper == null ? null : new WeakReference<Object>(wrapper);
+        }
+
+        boolean hasStrongIdentity() {
+            return id != null || handle > 0;
+        }
     }
 
     private boolean hasGroup = false;
     private long nextGroupId = 1L;
     private long currentGroupId = 0L;
-    private Object activePage;
+    private WeakReference<Object> activePageRef;
     private final ArrayList<Alias> aliases = new ArrayList<Alias>();
     private final ArrayList<Alias> emptyCandidates = new ArrayList<Alias>();
     private int baseline = -1;
@@ -99,6 +119,14 @@ public final class PageTracker {
     /** True when baseline came from a public appendObject observation. */
     private boolean authoritative = false;
     private final ArrayList<ObjectKey> contentKeys = new ArrayList<ObjectKey>();
+
+    private Object activePage() {
+        return activePageRef == null ? null : activePageRef.get();
+    }
+
+    private void setActivePage(Object wrapper) {
+        activePageRef = wrapper == null ? null : new WeakReference<Object>(wrapper);
+    }
 
     /**
      * Adopts an externally proven content size as the new baseline without
@@ -113,11 +141,11 @@ public final class PageTracker {
         if (!hasGroup) {
             hasGroup = true;
             currentGroupId = nextGroupId++;
-            activePage = wrapper;
+            setActivePage(wrapper);
             aliases.clear();
             addAlias(wrapper, id, runtimeHandle);
         } else {
-            activePage = wrapper;
+            setActivePage(wrapper);
             addAlias(wrapper, id, runtimeHandle);
         }
         baseline = size;
@@ -126,7 +154,7 @@ public final class PageTracker {
         contentKeys.clear();
         removeCandidate(wrapper, id, runtimeHandle);
         return new Decision(true, false, false, false, baseline, lastSeen,
-                currentGroupId, activePage, reason == null ? "forced-baseline" : reason);
+                currentGroupId, wrapper, reason == null ? "forced-baseline" : reason);
     }
 
     /** True when the given public identity belongs to the active visual page. */
@@ -235,7 +263,7 @@ public final class PageTracker {
             if (hasGroup) preserveEmptyActiveAsCandidates();
             hasGroup = true;
             currentGroupId = nextGroupId++;
-            activePage = wrapper;
+            setActivePage(wrapper);
             aliases.clear();
             addAlias(wrapper, id, runtimeHandle);
             baseline = newObjectIndex;
@@ -244,7 +272,7 @@ public final class PageTracker {
             contentKeys.clear();
             removeCandidate(wrapper, id, runtimeHandle);
             return new Decision(true, true, true, autoEnabled, baseline, lastSeen,
-                    currentGroupId, activePage, "append-baseline-" + newObjectIndex);
+                    currentGroupId, wrapper, "append-baseline-" + newObjectIndex);
         }
         // Once a group has an authoritative baseline it never moves: a later
         // event that re-reports already-known objects (for example a history
@@ -253,10 +281,10 @@ public final class PageTracker {
         boolean grew = totalCount > lastSeen;
         lastSeen = Math.max(lastSeen, totalCount);
         authoritative = true;
-        activePage = wrapper;
+        setActivePage(wrapper);
         addAlias(wrapper, id, runtimeHandle);
         return new Decision(true, false, false, autoEnabled && grew,
-                baseline, lastSeen, currentGroupId, activePage, "append-same-page");
+                baseline, lastSeen, currentGroupId, wrapper, "append-same-page");
     }
 
     /** SpenWNote.ObjectEventListener history event types (public constants). */
@@ -322,7 +350,7 @@ public final class PageTracker {
             if (hasGroup) preserveEmptyActiveAsCandidates();
             hasGroup = true;
             currentGroupId = nextGroupId++;
-            activePage = wrapper;
+            setActivePage(wrapper);
             aliases.clear();
             addAlias(wrapper, id, runtimeHandle);
             baseline = batchStart;
@@ -331,16 +359,16 @@ public final class PageTracker {
             contentKeys.clear();
             removeCandidate(wrapper, id, runtimeHandle);
             return new Decision(true, true, true, autoEnabled && totalCount > batchStart,
-                    baseline, lastSeen, currentGroupId, activePage,
+                    baseline, lastSeen, currentGroupId, wrapper,
                     "pending-start-" + batchStart);
         }
         if (baseline < 0 || baseline > batchStart) baseline = batchStart;
         lastSeen = Math.max(lastSeen, totalCount);
         authoritative = true;
-        activePage = wrapper;
+        setActivePage(wrapper);
         addAlias(wrapper, id, runtimeHandle);
         return new Decision(true, false, false, autoEnabled && totalCount > baseline,
-                baseline, lastSeen, currentGroupId, activePage,
+                baseline, lastSeen, currentGroupId, wrapper,
                 "pending-start-resumed-" + batchStart);
     }
 
@@ -369,37 +397,60 @@ public final class PageTracker {
             lastSeen = afterCount;
         }
         authoritative = true;
-        activePage = wrapper;
+        setActivePage(wrapper);
         addAlias(wrapper, id, runtimeHandle);
         contentKeys.clear();
         return new Decision(true, false, false, false, baseline, lastSeen,
-                currentGroupId, activePage, "object-removed-" + Math.max(0, removedCount));
+                currentGroupId, wrapper, "object-removed-" + Math.max(0, removedCount));
     }
 
-    private boolean sameIdentity(Object wrapper, String id, int handle) {
-        for (Alias a : aliases) {
-            if (identityMatches(a, wrapper, id, handle)) return true;
+    private static boolean pruneDeadEntry(ArrayList<Alias> list, int index) {
+        Alias a = list.get(index);
+        if (a.wrapper() == null) {
+            a.wrapperRef = null;
+            if (!a.hasStrongIdentity()) {
+                list.remove(index);
+                return true;
+            }
         }
         return false;
     }
 
-    private void addAlias(Object wrapper, String id, int handle) {
-        for (Alias a : aliases) {
-            if (a.wrapper == wrapper) {
-                if (id != null) a.id = id;
-                if (handle > 0) a.handle = handle;
-                return;
+    private boolean sameIdentity(Object wrapper, String id, int handle) {
+        boolean matched = false;
+        for (int i = aliases.size() - 1; i >= 0; i--) {
+            if (pruneDeadEntry(aliases, i)) continue;
+            if (!matched && identityMatches(aliases.get(i), wrapper, id, handle)) {
+                matched = true;
             }
         }
-        Alias a = new Alias();
-        a.wrapper = wrapper;
-        a.id = id;
-        a.handle = handle;
-        aliases.add(a);
+        return matched;
+    }
+
+    private void addAlias(Object wrapper, String id, int handle) {
+        Alias existing = null;
+        for (int i = aliases.size() - 1; i >= 0; i--) {
+            if (pruneDeadEntry(aliases, i)) continue;
+            Alias a = aliases.get(i);
+            Object aw = a.wrapper();
+            if (existing == null && ((aw != null && aw == wrapper)
+                    || (aw == null && identityMatches(a, wrapper, id, handle)))) {
+                existing = a;
+            }
+        }
+        if (existing != null) {
+            if (wrapper != null) existing.setWrapper(wrapper);
+            if (id != null) existing.id = id;
+            if (handle > 0) existing.handle = handle;
+            return;
+        }
+        aliases.add(new Alias(wrapper, id, handle));
+        while (aliases.size() > MAX_ALIASES) aliases.remove(0);
     }
 
     private void removeCandidate(Object wrapper, String id, int handle) {
         for (int i = emptyCandidates.size() - 1; i >= 0; i--) {
+            if (pruneDeadEntry(emptyCandidates, i)) continue;
             if (identityMatches(emptyCandidates.get(i), wrapper, id, handle)) {
                 emptyCandidates.remove(i);
             }
@@ -412,10 +463,11 @@ public final class PageTracker {
      * new-object range is known, so a later large snapshot must not be treated
      * as "existing content" (that protection is only for unproven first loads).
      */
-    private PageBaseline.Decision samePageBaseline(int size, boolean autoEnabled) {
+    private PageBaseline.Decision samePageBaseline(Object currentWrapper, int size,
+            boolean autoEnabled) {
         if (!authoritative) {
-            return PageBaseline.onSnapshot(true, activePage, null, baseline, lastSeen,
-                    activePage, null, size, autoEnabled);
+            return PageBaseline.onSnapshot(true, currentWrapper, null, baseline, lastSeen,
+                    currentWrapper, null, size, autoEnabled);
         }
         int newBaseline = baseline < 0 ? size : baseline;
         boolean grew = size > lastSeen;
@@ -424,29 +476,29 @@ public final class PageTracker {
     }
 
     private Decision acceptSameGroup(Observation obs, boolean autoEnabled, String reason) {
-        PageBaseline.Decision bd = samePageBaseline(obs.objects.size(), autoEnabled);
+        PageBaseline.Decision bd = samePageBaseline(obs.wrapper, obs.objects.size(), autoEnabled);
         baseline = bd.baseline;
         lastSeen = bd.lastSeen;
         contentKeys.clear();
         contentKeys.addAll(obs.objects);
-        activePage = obs.wrapper;
+        setActivePage(obs.wrapper);
         addAlias(obs);
         return new Decision(true, false, false, bd.scheduleAuto,
-                baseline, lastSeen, currentGroupId, activePage, reason);
+                baseline, lastSeen, currentGroupId, obs.wrapper, reason);
     }
 
     private Decision mergeByContent(Observation obs, boolean autoEnabled) {
         String relation = contentRelation(contentKeys, obs.objects);
-        PageBaseline.Decision bd = samePageBaseline(obs.objects.size(), autoEnabled);
+        PageBaseline.Decision bd = samePageBaseline(obs.wrapper, obs.objects.size(), autoEnabled);
         baseline = bd.baseline;
         lastSeen = bd.lastSeen;
         contentKeys.clear();
         contentKeys.addAll(obs.objects);
-        activePage = obs.wrapper;
+        setActivePage(obs.wrapper);
         addAlias(obs);
         removeCandidate(obs);
         return new Decision(true, false, false, bd.scheduleAuto,
-                baseline, lastSeen, currentGroupId, activePage,
+                baseline, lastSeen, currentGroupId, obs.wrapper,
                 "same-visual-page:" + relation);
     }
 
@@ -455,7 +507,7 @@ public final class PageTracker {
         if (hasGroup) preserveEmptyActiveAsCandidates();
         hasGroup = true;
         currentGroupId = nextGroupId++;
-        activePage = obs.wrapper;
+        setActivePage(obs.wrapper);
         aliases.clear();
         addAlias(obs);
         baseline = newBaseline;
@@ -465,43 +517,34 @@ public final class PageTracker {
         contentKeys.addAll(obs.objects);
         removeCandidate(obs);
         return new Decision(true, true, true, scheduleAuto,
-                baseline, lastSeen, currentGroupId, activePage, reason);
+                baseline, lastSeen, currentGroupId, obs.wrapper, reason);
     }
 
     private Decision ignored(String reason) {
         return new Decision(false, false, false, false, baseline, lastSeen,
-                currentGroupId, activePage, reason);
+                currentGroupId, activePage(), reason);
     }
 
     private boolean sameIdentity(Observation obs) {
-        for (Alias a : aliases) {
-            if (identityMatches(a, obs.wrapper, obs.pageId, obs.runtimeHandle)) return true;
-        }
-        return false;
+        return sameIdentity(obs.wrapper, obs.pageId, obs.runtimeHandle);
     }
 
     private void addAlias(Observation obs) {
-        for (Alias a : aliases) {
-            if (a.wrapper == obs.wrapper) {
-                if (obs.pageId != null) a.id = obs.pageId;
-                if (obs.runtimeHandle > 0) a.handle = obs.runtimeHandle;
-                return;
-            }
-        }
-        Alias a = new Alias();
-        a.wrapper = obs.wrapper;
-        a.id = obs.pageId;
-        a.handle = obs.runtimeHandle;
-        aliases.add(a);
+        addAlias(obs.wrapper, obs.pageId, obs.runtimeHandle);
     }
 
     private void preserveEmptyActiveAsCandidates() {
         if (!hasGroup || !contentKeys.isEmpty()) return;
-        for (Alias a : aliases) recordCandidate(a.wrapper, a.id, a.handle);
+        for (int i = aliases.size() - 1; i >= 0; i--) {
+            if (pruneDeadEntry(aliases, i)) continue;
+            Alias a = aliases.get(i);
+            recordCandidate(a.wrapper(), a.id, a.handle);
+        }
     }
 
     private static boolean identityMatches(Alias a, Object wrapper, String id, int handle) {
-        if (a.wrapper == wrapper) return true;
+        Object aliasWrapper = a.wrapper();
+        if (aliasWrapper != null && wrapper != null && aliasWrapper == wrapper) return true;
         boolean hasId = id != null && id.length() > 0;
         if (hasId && a.id != null) return id.equals(a.id);
         if (hasId != (a.id != null)) {
@@ -511,10 +554,15 @@ public final class PageTracker {
     }
 
     private boolean hasCandidate(Observation obs) {
-        for (Alias a : emptyCandidates) {
-            if (identityMatches(a, obs.wrapper, obs.pageId, obs.runtimeHandle)) return true;
+        boolean matched = false;
+        for (int i = emptyCandidates.size() - 1; i >= 0; i--) {
+            if (pruneDeadEntry(emptyCandidates, i)) continue;
+            if (!matched && identityMatches(emptyCandidates.get(i),
+                    obs.wrapper, obs.pageId, obs.runtimeHandle)) {
+                matched = true;
+            }
         }
-        return false;
+        return matched;
     }
 
     private void recordCandidate(Observation obs) {
@@ -522,29 +570,27 @@ public final class PageTracker {
     }
 
     private void recordCandidate(Object wrapper, String id, int handle) {
-        for (Alias a : emptyCandidates) {
-            if (identityMatches(a, wrapper, id, handle)) {
-                if (wrapper != null) a.wrapper = wrapper;
-                if (id != null) a.id = id;
-                if (handle > 0) a.handle = handle;
-                return;
+        if (wrapper == null && id == null && handle <= 0) return;
+        Alias existing = null;
+        for (int i = emptyCandidates.size() - 1; i >= 0; i--) {
+            if (pruneDeadEntry(emptyCandidates, i)) continue;
+            Alias a = emptyCandidates.get(i);
+            if (existing == null && identityMatches(a, wrapper, id, handle)) {
+                existing = a;
             }
         }
-        Alias a = new Alias();
-        a.wrapper = wrapper;
-        a.id = id;
-        a.handle = handle;
-        emptyCandidates.add(a);
+        if (existing != null) {
+            if (wrapper != null) existing.setWrapper(wrapper);
+            if (id != null) existing.id = id;
+            if (handle > 0) existing.handle = handle;
+            return;
+        }
+        emptyCandidates.add(new Alias(wrapper, id, handle));
         while (emptyCandidates.size() > MAX_EMPTY_CANDIDATES) emptyCandidates.remove(0);
     }
 
     private void removeCandidate(Observation obs) {
-        for (int i = emptyCandidates.size() - 1; i >= 0; i--) {
-            Alias a = emptyCandidates.get(i);
-            if (identityMatches(a, obs.wrapper, obs.pageId, obs.runtimeHandle)) {
-                emptyCandidates.remove(i);
-            }
-        }
+        removeCandidate(obs.wrapper, obs.pageId, obs.runtimeHandle);
     }
 
     private static boolean contentProvesSamePage(List<ObjectKey> previous, List<ObjectKey> next) {

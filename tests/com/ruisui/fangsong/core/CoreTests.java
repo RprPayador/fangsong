@@ -1,5 +1,6 @@
 package com.ruisui.fangsong.core;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -21,6 +22,7 @@ public final class CoreTests {
         testControlProtocol();
         testPageBaseline();
         testPageTracker();
+        testPageTrackerWeakRefs();
         testInkStyles();
         testMixedPlanner();
         testFormulaGate();
@@ -7671,5 +7673,93 @@ public final class CoreTests {
         Replacement.Result<Stroke> undone = Replacement.replace(added, orig, f.page, null);
         check(undone.ok && f.page.sameElements(orig),
                 "v118 converter formula: undo restores originals");
+    }
+
+    private static boolean waitUntilCleared(WeakReference<?> ref) {
+        for (int i = 0; i < 60; i++) {
+            if (ref.get() == null) return true;
+            byte[] pressure = new byte[128 * 1024];
+            if (pressure.length == 0) return false;
+            System.gc();
+            try { Thread.sleep(10L); } catch (InterruptedException ignored) {}
+        }
+        return ref.get() == null;
+    }
+
+    private static void testPageTrackerWeakRefs() {
+        PageTracker.ObjectKey k1 = new PageTracker.ObjectKey("wk-1", 5001);
+        PageTracker.ObjectKey k2 = new PageTracker.ObjectKey("wk-2", 5002);
+        PageTracker.ObjectKey kOther = new PageTracker.ObjectKey("wk-other", 5003);
+
+        // 1. PageTracker does not strongly hold page wrappers in aliases or activePage.
+        PageTracker t1 = new PageTracker();
+        Object wOld = new Object();
+        WeakReference<Object> wOldRef = new WeakReference<Object>(wOld);
+        PageTracker.Decision d0 = t1.onObservation(obs(wOld, "persist-id", 701, k1), true);
+        long group1 = d0.groupId;
+        d0 = null;
+        wOld = null;
+        check(waitUntilCleared(wOldRef),
+                "tracker weakref: old wrapper reclaimed once caller releases it");
+
+        // 2. Alias with valid id/handle retains identity even after its wrapper is GC'd.
+        Object wNew = new Object();
+        check(t1.matchesActivePage(wNew, "persist-id", 701),
+                "tracker weakref: dead wrapper with valid id/handle still matches active page");
+        PageTracker.Decision d1 = t1.onObservation(obs(wNew, "persist-id", 701, k1, k2), true);
+        check(d1.accepted && !d1.pageChanged && d1.groupId == group1
+                && "same-identity".equals(d1.reason),
+                "tracker weakref: new wrapper with same id/handle continues same group");
+
+        // 3. emptyCandidates releases GC'd wrapper-only candidates and does not null==null match.
+        PageTracker t2 = new PageTracker();
+        Object active = new Object();
+        t2.onObservation(obs(active, "active-id", 801, k1), true);
+        Object cand = new Object();
+        WeakReference<Object> candRef = new WeakReference<Object>(cand);
+        PageTracker.Decision c0 = t2.onObservation(obs(cand, null, 0), true);
+        check(!c0.accepted && c0.reason.contains("empty-candidate-recorded"),
+                "tracker weakref: wrapper-only empty candidate recorded");
+        c0 = null;
+        cand = null;
+        check(waitUntilCleared(candRef),
+                "tracker weakref: emptyCandidates does not strongly retain wrapper");
+        Object unrelated = new Object();
+        PageTracker.Decision c1 = t2.onObservation(obs(unrelated, null, 0, kOther), true);
+        check(c1.accepted && c1.pageChanged && !c1.scheduleAuto && c1.baseline == 1
+                && "new-page-baseline".equals(c1.reason),
+                "tracker weakref: dead emptyCandidate does not null==null false-match");
+
+        // 4. Dead wrapper-only active alias never false-matches an unrelated wrapper-only page.
+        PageTracker t3 = new PageTracker();
+        Object wOnly = new Object();
+        WeakReference<Object> wOnlyRef = new WeakReference<Object>(wOnly);
+        PageTracker.Decision a0 = t3.onObservation(obs(wOnly, null, 0, k1), true);
+        long group3 = a0.groupId;
+        a0 = null;
+        wOnly = null;
+        check(waitUntilCleared(wOnlyRef),
+                "tracker weakref: wrapper-only active page reclaimed");
+        Object wOther = new Object();
+        check(!t3.matchesActivePage(wOther, null, 0),
+                "tracker weakref: dead wrapper-only alias does not match unrelated wrapper");
+        PageTracker.Decision a1 = t3.onObservation(obs(wOther, null, 0, kOther), true);
+        check(a1.accepted && a1.pageChanged && a1.groupId != group3
+                && !a1.scheduleAuto && "new-page-baseline".equals(a1.reason),
+                "tracker weakref: dead wrapper-only alias isolates unrelated page fail-closed");
+
+        // 5. Many aliases in one group stay bounded and continue matching by id.
+        PageTracker t4 = new PageTracker();
+        Object first = new Object();
+        PageTracker.Decision b0 = t4.onObservation(obs(first, "bounded-id", 901, k1), true);
+        long group4 = b0.groupId;
+        for (int i = 0; i < PageTracker.MAX_ALIASES + 20; i++) {
+            Object w = new Object();
+            PageTracker.Decision di = t4.onObservation(obs(w, "bounded-id", 901, k1), true);
+            check(di.accepted && !di.pageChanged && di.groupId == group4,
+                    "tracker weakref: bounded alias merge #" + i);
+        }
+        check(t4.matchesActivePage(new Object(), "bounded-id", 901),
+                "tracker weakref: id identity still matches after exceeding MAX_ALIASES");
     }
 }
