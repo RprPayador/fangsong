@@ -8346,6 +8346,24 @@ public final class CoreTests {
                 "ocr prefetch selection: invalidate expires in-flight selection");
         check(!policy.markCommittedIfCurrent(selGen3, selSig2),
                 "ocr prefetch selection: invalidated selection cannot commit");
+
+        // 8. Cold-binding / busy abort must not mark committed or skip subsequent prefetch.
+        OcrPrefetchPolicy coldPolicy = new OcrPrefetchPolicy();
+        long coldAutoGen = coldPolicy.scheduleDebounce();
+        check(coldPolicy.shouldDispatchDebounced(coldAutoGen, sig1),
+                "ocr prefetch cold-bind: initial debounced dispatch accepted");
+        // Service not bound yet (or busy warming up): zero lines queued -> abort, no commit.
+        coldPolicy.onRenderAborted(coldAutoGen);
+        checkEq(coldPolicy.lastCompletedSignature(), null,
+                "ocr prefetch cold-bind: abort leaves completedSignature unset");
+        long retryAutoGen = coldPolicy.scheduleDebounce();
+        check(coldPolicy.shouldDispatchDebounced(retryAutoGen, sig1),
+                "ocr prefetch cold-bind: same signature retries after cold-bind abort");
+        check(coldPolicy.markCommittedIfCurrent(retryAutoGen, sig1),
+                "ocr prefetch cold-bind: retry commits once queued");
+        long dupAfterCommit = coldPolicy.scheduleDebounce();
+        check(!coldPolicy.shouldDispatchDebounced(dupAfterCommit, sig1),
+                "ocr prefetch cold-bind: duplicate skipped only after actual commit");
     }
 
     private static void testOcrAccessPolicy() {

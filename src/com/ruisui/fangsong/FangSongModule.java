@@ -1405,15 +1405,23 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean committed = false;
         try {
             if (!ocrPrefetchPolicy.isGenerationCurrent(req.generation)) return;
+            if (!req.client.isBound()) {
+                req.client.ensureBound();
+                return;
+            }
             List<LineImage> images = OcrPrefetchPlanner.plan(req.points);
             if (images.isEmpty()) return;
-            if (!ocrPrefetchPolicy.markCommittedIfCurrent(req.generation, req.signature)) return;
-            committed = true;
+            int queued = 0;
             for (int i = 0; i < images.size(); i++) {
                 if (!ocrPrefetchPolicy.isGenerationCurrent(req.generation)) return;
-                req.client.prefetch(images.get(i));
+                if (req.client.prefetch(images.get(i))) {
+                    queued++;
+                }
             }
-            log(req.logPrefix + ": ocr prefetch queued lines=" + images.size());
+            if (queued <= 0) return;
+            if (!ocrPrefetchPolicy.markCommittedIfCurrent(req.generation, req.signature)) return;
+            committed = true;
+            log(req.logPrefix + ": ocr prefetch queued lines=" + queued + "/" + images.size());
         } catch (Throwable t) {
             logT("ocr prefetch", t);
         } finally {
