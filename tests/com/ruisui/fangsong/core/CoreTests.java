@@ -82,6 +82,7 @@ public final class CoreTests {
         testSelectionAnnotatedLineKeepV118();
         testConverterFormulaVectorV118();
         testSelectionOcrFallbackR21();
+        testSelectionOcrNarrowPeakFallback();
         testSelectionFormulaFallbackR21();
         testHandwrittenMathGlyphsR22();
         testHandwrittenFormulaRendererR22();
@@ -6600,6 +6601,284 @@ public final class CoreTests {
         check(!rowRes.applied && rowRes.fallbackAttempted
                         && "not_single_row".equals(rowRes.fallbackCategory),
                 "r21 ocr: multi-row selection rejects spatial fallback");
+    }
+
+    private static void testSelectionOcrNarrowPeakFallback() {
+        // 1. 26-stroke multi-character line with realistic 1-timestep CTC peaks
+        // (matching PP-OCRv5 48px height / stride-8 output) and left-right
+        // outer radical strokes that previously triggered mapping_uncovered.
+        int[] perChar = new int[]{5, 5, 4, 4, 4, 4};
+        ArrayList<Stroke> line26 = new ArrayList<Stroke>();
+        ArrayList<Geom.Box> charBoxes = new ArrayList<Geom.Box>();
+        int idx = 0;
+        for (int c = 0; c < perChar.length; c++) {
+            float x0 = 100f + c * 90f;
+            float y0 = 100f;
+            float w = 60f;
+            float h = 70f;
+            // Outer left radical stroke, outer right radical stroke, and inner strokes.
+            line26.add(line("np" + (idx++), x0, y0, x0, y0 + h, 0xFF111111));
+            line26.add(line("np" + (idx++), x0 + 18f, y0, x0 + 18f, y0 + h, 0xFF111111));
+            line26.add(line("np" + (idx++), x0, y0 + h * 0.5f, x0 + w, y0 + h * 0.5f, 0xFF111111));
+            line26.add(line("np" + (idx++), x0 + w, y0, x0 + w, y0 + h, 0xFF111111));
+            if (perChar[c] == 5) {
+                line26.add(line("np" + (idx++), x0 + 42f, y0, x0 + 42f, y0 + h, 0xFF111111));
+            }
+            charBoxes.add(new Geom.Box(x0, y0, x0 + w, y0 + h));
+        }
+        checkEq(line26.size(), 26, "narrow-peak ocr: 26-stroke fixture");
+        List<List<Geom.Point>> pts26 = pointsOf(line26);
+        LineImage img26 = OcrLineRenderer.render(pts26);
+        check(img26 != null, "narrow-peak ocr: 26-stroke line renders");
+        int resized26 = OcrPreprocessor.resizedWidth(img26.width, img26.height);
+        int padded26 = OcrPreprocessor.paddedWidth(resized26);
+        int steps26 = Math.max(8, padded26 / 8);
+        String targetText = "数学公式测试";
+        int n = targetText.length();
+        float[] cc = new float[n];
+        float[] cm = new float[n];
+        float[] cs = new float[n];
+        float[] ce = new float[n];
+        for (int i = 0; i < n; i++) {
+            cc[i] = 0.96f;
+            cm[i] = 0.88f;
+            float cx = img26.projectX(charBoxes.get(i).centerX());
+            int step = Math.max(0, Math.min(steps26 - 1, (int) Math.floor(cx * steps26)));
+            cs[i] = step / (float) steps26;
+            ce[i] = (step + 1f) / (float) steps26;
+        }
+        OcrResult narrowOcr = new OcrResult(targetText, 0.96f, cc, cm, cs, ce);
+        String hwrGarbage = "abcdefghijklmnopqrs";
+        int[] hwrStart = new int[hwrGarbage.length()];
+        int[] hwrEnd = new int[hwrGarbage.length()];
+        for (int i = 0; i < hwrGarbage.length(); i++) {
+            hwrStart[i] = i % line26.size();
+            hwrEnd[i] = i % line26.size();
+        }
+        Converter.Recognition badHwr = hwr(hwrGarbage, hwrStart, hwrEnd);
+        OcrTextAligner.Result directRes = OcrTextAligner.align(
+                badHwr, pts26, OcrResponse.ok(narrowOcr), img26);
+        check(directRes.applied && directRes.fallbackAttempted && directRes.fallbackAccepted,
+                "narrow-peak ocr: 26-stroke 1-step CTC peaks accepted by spatialFallback");
+        checkEq(directRes.fallbackCategory, "accepted",
+                "narrow-peak ocr: 26-stroke fallback category is accepted");
+        checkEq(directRes.recognition.text, targetText,
+                "narrow-peak ocr: 26-stroke fallback text matches target CJK");
+        checkEq(directRes.recognition.start[0], 0, "narrow-peak ocr: char 0 starts at stroke 0");
+        checkEq(directRes.recognition.end[0], 4, "narrow-peak ocr: char 0 ends at stroke 4");
+        checkEq(directRes.recognition.start[5], 22, "narrow-peak ocr: char 5 starts at stroke 22");
+        checkEq(directRes.recognition.end[5], 25, "narrow-peak ocr: char 5 ends at stroke 25");
+
+        // End-to-end conversion through Fixture with 1-timestep narrow peaks.
+        FakeOcrClient client26 = new FakeOcrClient();
+        client26.response = OcrResponse.ok(narrowOcr);
+        Fixture f26 = new Fixture(line26);
+        f26.recText = hwrGarbage;
+        f26.recStart = hwrStart;
+        f26.recEnd = hwrEnd;
+        f26.formulaEnabled = true;
+        f26.latex = "";
+        f26.textRefiner = new OcrTextRefiner<Stroke>(client26, null);
+        Converter.SelectionOutcome<Stroke> out26 = f26.runSelection(true, true);
+        check(out26.outcome.converted && "text".equals(out26.mode),
+                "narrow-peak ocr: 26-stroke selection converts to text");
+        checkEq(out26.outcome.removed, 26,
+                "narrow-peak ocr: all 26 strokes replaced end-to-end");
+
+        // 2. Single-character multi-stroke narrow-peak case: outer left/right
+        // strokes must be covered via lineHeight-based outer half-width.
+        List<Stroke> singleChar = Arrays.asList(
+                line("sc0", 100f, 100f, 100f, 170f, 0xFF111111),
+                line("sc1", 100f, 100f, 125f, 100f, 0xFF111111),
+                line("sc2", 125f, 100f, 125f, 170f, 0xFF111111),
+                line("sc3", 140f, 100f, 140f, 170f, 0xFF111111),
+                line("sc4", 165f, 100f, 165f, 170f, 0xFF111111));
+        List<List<Geom.Point>> singlePts = pointsOf(singleChar);
+        LineImage singleImg = OcrLineRenderer.render(singlePts);
+        check(singleImg != null, "narrow-peak ocr: single char renders");
+        int singleSteps = Math.max(4,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(singleImg.width, singleImg.height)) / 8);
+        float singleCx = singleImg.projectX(132.5f);
+        int singleStep = Math.max(0,
+                Math.min(singleSteps - 1, (int) Math.floor(singleCx * singleSteps)));
+        OcrResult singleOcr = new OcrResult("明", 0.95f,
+                new float[]{0.95f}, new float[]{0.85f},
+                new float[]{singleStep / (float) singleSteps},
+                new float[]{(singleStep + 1f) / (float) singleSteps});
+        Converter.Recognition singleHwr = hwr("ab", new int[]{0, 2}, new int[]{1, 4});
+        OcrTextAligner.Result singleRes = OcrTextAligner.align(
+                singleHwr, singlePts, OcrResponse.ok(singleOcr), singleImg);
+        check(singleRes.applied && singleRes.fallbackAttempted && singleRes.fallbackAccepted
+                        && "accepted".equals(singleRes.fallbackCategory),
+                "narrow-peak ocr: single multi-stroke char accepted with 1-step peak");
+        checkEq(singleRes.recognition.text, "明",
+                "narrow-peak ocr: single char text matches");
+        checkEq(singleRes.recognition.start[0], 0, "narrow-peak ocr: single char start=0");
+        checkEq(singleRes.recognition.end[0], 4, "narrow-peak ocr: single char end=4");
+
+        // 3. First and last characters with wide outer radicals and 1-2 timestep peaks.
+        ArrayList<Stroke> edgeWide = new ArrayList<Stroke>();
+        // Char 0 ("明"): wide [80..160], center 120
+        edgeWide.add(line("ew0", 80f, 100f, 80f, 170f, 0xFF111111));
+        edgeWide.add(line("ew1", 105f, 100f, 105f, 170f, 0xFF111111));
+        edgeWide.add(line("ew2", 135f, 100f, 135f, 170f, 0xFF111111));
+        edgeWide.add(line("ew3", 160f, 100f, 160f, 170f, 0xFF111111));
+        // Char 1 ("清"): [195..255], center 225
+        edgeWide.add(line("ew4", 195f, 100f, 195f, 170f, 0xFF111111));
+        edgeWide.add(line("ew5", 225f, 100f, 225f, 170f, 0xFF111111));
+        edgeWide.add(line("ew6", 255f, 100f, 255f, 170f, 0xFF111111));
+        // Char 2 ("河"): wide [290..370], center 330
+        edgeWide.add(line("ew7", 290f, 100f, 290f, 170f, 0xFF111111));
+        edgeWide.add(line("ew8", 320f, 100f, 320f, 170f, 0xFF111111));
+        edgeWide.add(line("ew9", 345f, 100f, 345f, 170f, 0xFF111111));
+        edgeWide.add(line("ew10", 370f, 100f, 370f, 170f, 0xFF111111));
+        List<List<Geom.Point>> edgePts = pointsOf(edgeWide);
+        LineImage edgeImg = OcrLineRenderer.render(edgePts);
+        check(edgeImg != null, "narrow-peak ocr: edge-wide line renders");
+        int edgeSteps = Math.max(8,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(edgeImg.width, edgeImg.height)) / 8);
+        float[] edgeCenters = new float[]{120f, 225f, 330f};
+        float[] edgeS = new float[3];
+        float[] edgeE = new float[3];
+        for (int i = 0; i < 3; i++) {
+            float cx = edgeImg.projectX(edgeCenters[i]);
+            int st = Math.max(0, Math.min(edgeSteps - 2, (int) Math.floor(cx * edgeSteps)));
+            edgeS[i] = st / (float) edgeSteps;
+            edgeE[i] = (st + (i == 1 ? 2f : 1f)) / (float) edgeSteps;
+        }
+        OcrResult edgeOcr = new OcrResult("明清河", 0.95f,
+                new float[]{0.95f, 0.95f, 0.95f}, new float[]{0.85f, 0.85f, 0.85f},
+                edgeS, edgeE);
+        Converter.Recognition edgeHwr = hwr("xyz12", new int[]{0, 2, 4, 6, 8},
+                new int[]{1, 3, 5, 7, 10});
+        OcrTextAligner.Result edgeRes = OcrTextAligner.align(
+                edgeHwr, edgePts, OcrResponse.ok(edgeOcr), edgeImg);
+        check(edgeRes.applied && edgeRes.fallbackAttempted && edgeRes.fallbackAccepted
+                        && "accepted".equals(edgeRes.fallbackCategory),
+                "narrow-peak ocr: wide outer radicals at line edges accepted");
+        checkEq(edgeRes.recognition.text, "明清河",
+                "narrow-peak ocr: edge-wide line text matches");
+        checkEq(edgeRes.recognition.start[0], 0, "narrow-peak ocr: edge char 0 start=0");
+        checkEq(edgeRes.recognition.end[0], 3, "narrow-peak ocr: edge char 0 end=3");
+        checkEq(edgeRes.recognition.start[2], 7, "narrow-peak ocr: edge char 2 start=7");
+        checkEq(edgeRes.recognition.end[2], 10, "narrow-peak ocr: edge char 2 end=10");
+
+        // 4a. Negative: narrow peaks with cross-character interleaved strokes -> rejected.
+        List<Stroke> interleaved = Arrays.asList(
+                line("il0", 100f, 100f, 100f, 170f, 0xFF111111), // char 0
+                line("il1", 210f, 100f, 210f, 170f, 0xFF111111), // char 1
+                line("il2", 150f, 100f, 150f, 170f, 0xFF111111), // char 0 (interleaved!)
+                line("il3", 260f, 100f, 260f, 170f, 0xFF111111)); // char 1
+        List<List<Geom.Point>> ilPts = pointsOf(interleaved);
+        LineImage ilImg = OcrLineRenderer.render(ilPts);
+        int ilSteps = Math.max(8,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(ilImg.width, ilImg.height)) / 8);
+        int ilS0 = Math.max(0, Math.min(ilSteps - 1,
+                (int) Math.floor(ilImg.projectX(125f) * ilSteps)));
+        int ilS1 = Math.max(0, Math.min(ilSteps - 1,
+                (int) Math.floor(ilImg.projectX(235f) * ilSteps)));
+        OcrResult ilOcr = new OcrResult("中文", 0.95f,
+                new float[]{0.95f, 0.95f}, new float[]{0.85f, 0.85f},
+                new float[]{ilS0 / (float) ilSteps, ilS1 / (float) ilSteps},
+                new float[]{(ilS0 + 1f) / (float) ilSteps, (ilS1 + 1f) / (float) ilSteps});
+        Converter.Recognition ilHwr = hwr("abc", new int[]{0, 1, 2}, new int[]{0, 1, 3});
+        OcrTextAligner.Result ilRes = OcrTextAligner.align(
+                ilHwr, ilPts, OcrResponse.ok(ilOcr), ilImg);
+        check(!ilRes.applied && ilRes.fallbackAttempted && !ilRes.fallbackAccepted
+                        && "mapping_noncontiguous".equals(ilRes.fallbackCategory),
+                "narrow-peak ocr: interleaved strokes rejected as mapping_noncontiguous");
+        FakeOcrClient ilClient = new FakeOcrClient();
+        ilClient.response = OcrResponse.ok(ilOcr);
+        Fixture fIl = new Fixture(interleaved);
+        fIl.recText = "abc";
+        fIl.recStart = new int[]{0, 1, 2};
+        fIl.recEnd = new int[]{0, 1, 3};
+        fIl.formulaEnabled = true;
+        fIl.latex = "";
+        fIl.textRefiner = new OcrTextRefiner<Stroke>(ilClient, null);
+        Converter.SelectionOutcome<Stroke> ilOut = fIl.runSelection();
+        check(!ilOut.outcome.converted && fIl.page.ops.isEmpty()
+                        && fIl.page.sameElements(interleaved),
+                "narrow-peak ocr: interleaved strokes leave original ink untouched");
+
+        // 4b. Negative: narrow peaks with reversed character stroke order -> mapping_order.
+        List<Stroke> reversed = Arrays.asList(
+                line("rv0", 210f, 100f, 210f, 170f, 0xFF111111), // char 1 first
+                line("rv1", 260f, 100f, 260f, 170f, 0xFF111111), // char 1
+                line("rv2", 100f, 100f, 100f, 170f, 0xFF111111), // char 0 second
+                line("rv3", 150f, 100f, 150f, 170f, 0xFF111111)); // char 0
+        List<List<Geom.Point>> rvPts = pointsOf(reversed);
+        LineImage rvImg = OcrLineRenderer.render(rvPts);
+        OcrTextAligner.Result rvRes = OcrTextAligner.align(
+                ilHwr, rvPts, OcrResponse.ok(ilOcr), rvImg);
+        check(!rvRes.applied && rvRes.fallbackAttempted && !rvRes.fallbackAccepted
+                        && "mapping_order".equals(rvRes.fallbackCategory),
+                "narrow-peak ocr: reversed character order rejected as mapping_order");
+
+        // 4c. Negative: narrow peaks with an isolated distant stroke -> mapping_uncovered.
+        List<Stroke> withDistant = Arrays.asList(
+                line("ds0", 100f, 100f, 100f, 170f, 0xFF111111),
+                line("ds1", 150f, 100f, 150f, 170f, 0xFF111111),
+                line("ds2", 210f, 100f, 210f, 170f, 0xFF111111),
+                line("ds3", 260f, 100f, 260f, 170f, 0xFF111111),
+                line("dsFar", 480f, 100f, 490f, 170f, 0xFF111111));
+        List<List<Geom.Point>> dsPts = pointsOf(withDistant);
+        LineImage dsImg = OcrLineRenderer.render(dsPts);
+        int dsSteps = Math.max(8,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(dsImg.width, dsImg.height)) / 8);
+        int dsS0 = Math.max(0, Math.min(dsSteps - 1,
+                (int) Math.floor(dsImg.projectX(125f) * dsSteps)));
+        int dsS1 = Math.max(0, Math.min(dsSteps - 1,
+                (int) Math.floor(dsImg.projectX(235f) * dsSteps)));
+        OcrResult dsOcr = new OcrResult("中文", 0.95f,
+                new float[]{0.95f, 0.95f}, new float[]{0.85f, 0.85f},
+                new float[]{dsS0 / (float) dsSteps, dsS1 / (float) dsSteps},
+                new float[]{(dsS0 + 1f) / (float) dsSteps, (dsS1 + 1f) / (float) dsSteps});
+        Converter.Recognition dsHwr = hwr("abc", new int[]{0, 2, 4}, new int[]{1, 3, 4});
+        OcrTextAligner.Result dsRes = OcrTextAligner.align(
+                dsHwr, dsPts, OcrResponse.ok(dsOcr), dsImg);
+        check(!dsRes.applied && dsRes.fallbackAttempted && !dsRes.fallbackAccepted
+                        && "mapping_uncovered".equals(dsRes.fallbackCategory),
+                "narrow-peak ocr: isolated distant stroke rejected as mapping_uncovered");
+        FakeOcrClient dsClient = new FakeOcrClient();
+        dsClient.response = OcrResponse.ok(dsOcr);
+        Fixture fDs = new Fixture(withDistant);
+        fDs.recText = "abc";
+        fDs.recStart = new int[]{0, 2, 4};
+        fDs.recEnd = new int[]{1, 3, 4};
+        fDs.formulaEnabled = true;
+        fDs.latex = "";
+        fDs.textRefiner = new OcrTextRefiner<Stroke>(dsClient, null);
+        Converter.SelectionOutcome<Stroke> dsOut = fDs.runSelection();
+        check(!dsOut.outcome.converted && fDs.page.ops.isEmpty()
+                        && fDs.page.sameElements(withDistant),
+                "narrow-peak ocr: isolated distant stroke leaves original ink untouched");
+
+        // 4d. Negative: narrow peaks with a stroke centered on the midpoint boundary
+        // between two characters -> mapping_ambiguous.
+        List<Stroke> midAmbig = Arrays.asList(
+                line("ma0", 100f, 100f, 150f, 170f, 0xFF111111), // center 125
+                line("ma1", 180f, 100f, 180f, 170f, 0xFF111111), // center 180 (midpoint of 125 & 235)
+                line("ma2", 210f, 100f, 260f, 170f, 0xFF111111)); // center 235
+        List<List<Geom.Point>> maPts = pointsOf(midAmbig);
+        LineImage maImg = OcrLineRenderer.render(maPts);
+        float maC0 = maImg.projectX(125f);
+        float maC1 = maImg.projectX(235f);
+        float halfStep = 0.01f;
+        OcrResult maOcr = new OcrResult("中文", 0.95f,
+                new float[]{0.95f, 0.95f}, new float[]{0.85f, 0.85f},
+                new float[]{maC0 - halfStep, maC1 - halfStep},
+                new float[]{maC0 + halfStep, maC1 + halfStep});
+        Converter.Recognition maHwr = hwr("abc", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        OcrTextAligner.Result maRes = OcrTextAligner.align(
+                maHwr, maPts, OcrResponse.ok(maOcr), maImg);
+        check(!maRes.applied && maRes.fallbackAttempted && !maRes.fallbackAccepted
+                        && "mapping_ambiguous".equals(maRes.fallbackCategory),
+                "narrow-peak ocr: midpoint boundary stroke rejected as mapping_ambiguous");
     }
 
     private static void testSelectionFormulaFallbackR21() {
