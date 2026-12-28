@@ -21,6 +21,7 @@ public final class CoreTests {
         testControlProtocol();
         testPageBaseline();
         testPageTracker();
+        testPageTrackerEmptyPredicateAndStateRecovery();
         testInkStyles();
         testMixedPlanner();
         testFormulaGate();
@@ -82,12 +83,14 @@ public final class CoreTests {
         testSelectionAnnotatedLineKeepV118();
         testConverterFormulaVectorV118();
         testSelectionOcrFallbackR21();
+        testSelectionOcrNarrowPeakFallback();
         testSelectionFormulaFallbackR21();
         testHandwrittenMathGlyphsR22();
         testHandwrittenFormulaRendererR22();
         testHandwrittenGlyphsR23();
         testHandwrittenFormulaRendererR23();
         testHandwrittenFormulaR24();
+        testOcrAccessPolicy();
         testMultilineSelectionMathMaskAndFallback();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
@@ -1286,6 +1289,204 @@ public final class CoreTests {
                 obs(b10, "b10", 1701, k1, k2, k3, k4, k5, k6), true);
         check(b2.accepted && b2.baseline == 5 && b2.lastSeen == 6 && b2.scheduleAuto,
                 "tracker: stroke beyond synced baseline schedules");
+    }
+
+    private static void testPageTrackerEmptyPredicateAndStateRecovery() {
+        PageTracker.ObjectKey a1 = new PageTracker.ObjectKey("rec-a1", 4001);
+        PageTracker.ObjectKey a2 = new PageTracker.ObjectKey("rec-a2", 4002);
+        PageTracker.ObjectKey b1 = new PageTracker.ObjectKey("rec-b1", 4101);
+        PageTracker.ObjectKey b2 = new PageTracker.ObjectKey("rec-b2", 4102);
+
+        // 1. forceBaseline(size=1) clears contentKeys on a non-empty page; switching away
+        //    and returning to a 1-stroke snapshot must stay fail-closed (no auto conversion).
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision fb = t.forceBaseline(wA, "rec-fb-A", 5001, 1, "history-undo");
+            check(fb.accepted && !fb.scheduleAuto && fb.baseline == 1 && fb.lastSeen == 1,
+                    "empty-predicate: forceBaseline(1) establishes non-empty baseline");
+            PageTracker.Decision sw = t.onObservation(obs(wB, "rec-fb-B", 5002, b1, b2), true);
+            check(sw.accepted && sw.pageChanged && !sw.scheduleAuto,
+                    "empty-predicate: switch away from forceBaseline(1) page");
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-fb-A", 5001, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after forceBaseline(1) does not schedule auto");
+            checkEq(back.baseline, 1, "empty-predicate: return after forceBaseline(1) baseline 1");
+            checkEq(back.lastSeen, 1, "empty-predicate: return after forceBaseline(1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after forceBaseline(1) uses new-page-baseline");
+        }
+
+        // 2. onObjectRemovedEvent(afterCount=1) clears contentKeys while 1 object remains
+        //    (both pending=0 and pending=1 where baseline=0, lastSeen=1).
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-rm-A", 5011, a1, a2), true);
+            PageTracker.Decision rm = t.onObjectRemovedEvent(wA, "rec-rm-A", 5011, 1, 1, 0);
+            check(rm.accepted && !rm.scheduleAuto && rm.baseline == 1 && rm.lastSeen == 1,
+                    "empty-predicate: partial remove keeps non-empty count 1");
+            t.onObservation(obs(wB, "rec-rm-B", 5012, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-rm-A", 5011, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after onObjectRemovedEvent(1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after onObjectRemovedEvent(1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after onObjectRemovedEvent(1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after onObjectRemovedEvent(1) uses new-page-baseline");
+
+            // Also verify baseline=0, lastSeen=1 (remainingPendingCount=1) is not empty.
+            PageTracker tPending = new PageTracker();
+            tPending.onObservation(obs(wA, "rec-rmp-A", 5013, a1, a2), true);
+            PageTracker.Decision rmp = tPending.onObjectRemovedEvent(wA, "rec-rmp-A", 5013, 1, 1, 1);
+            check(rmp.accepted && rmp.baseline == 0 && rmp.lastSeen == 1,
+                    "empty-predicate: partial remove with pending keeps baseline 0 lastSeen 1");
+            tPending.onObservation(obs(wB, "rec-rmp-B", 5014, b1, b2), true);
+            PageTracker.Decision backP = tPending.onObservation(obs(wA, "rec-rmp-A", 5013, a1), true);
+            check(backP.accepted && backP.pageChanged && !backP.scheduleAuto
+                    && backP.baseline == 1 && backP.lastSeen == 1,
+                    "empty-predicate: baseline=0 lastSeen=1 is not treated as empty candidate");
+        }
+
+        // 3. onUserAppend(0, 1) leaves contentKeys empty before snapshot arrives; switching
+        //    away and returning to a 1-stroke snapshot must not treat it as an empty candidate.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision app = t.onUserAppend(wA, "rec-app-A", 5021, 0, 1, true);
+            check(app.accepted && app.baseline == 0 && app.lastSeen == 1,
+                    "empty-predicate: onUserAppend(0, 1) sets baseline 0 lastSeen 1");
+            t.onObservation(obs(wB, "rec-app-B", 5022, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-app-A", 5021, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after onUserAppend(0, 1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after onUserAppend(0, 1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after onUserAppend(0, 1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after onUserAppend(0, 1) uses new-page-baseline");
+        }
+
+        // 4. adoptPendingStart(0, 1) clears contentKeys while lastSeen=1; switching away
+        //    and returning must stay fail-closed.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision ad = t.adoptPendingStart(wA, "rec-ad-A", 5031, 0, 1, true);
+            check(ad.accepted && ad.baseline == 0 && ad.lastSeen == 1,
+                    "empty-predicate: adoptPendingStart(0, 1) sets baseline 0 lastSeen 1");
+            t.onObservation(obs(wB, "rec-ad-B", 5032, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-ad-A", 5031, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after adoptPendingStart(0, 1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after adoptPendingStart(0, 1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after adoptPendingStart(0, 1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after adoptPendingStart(0, 1) uses new-page-baseline");
+        }
+
+        // 5. updateBaseline(-1, -1) puts the active group in unknown-baseline state even when
+        //    contentKeys is empty; switching away and returning must not schedule auto.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-unk-A", 5041), true);
+            t.updateBaseline(-1, -1);
+            checkEq(t.currentBaseline(), -1, "empty-predicate: unknown baseline is -1");
+            checkEq(t.currentLastSeen(), -1, "empty-predicate: unknown lastSeen is -1");
+            t.onObservation(obs(wB, "rec-unk-B", 5042, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-unk-A", 5041, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && !back.scheduleAuto,
+                    "empty-predicate: return after updateBaseline(-1, -1) does not schedule auto");
+            checkEq(back.baseline, 1,
+                    "empty-predicate: return after updateBaseline(-1, -1) baseline 1");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: return after updateBaseline(-1, -1) lastSeen 1");
+            checkEq(back.reason, "new-page-baseline",
+                    "empty-predicate: return after updateBaseline(-1, -1) uses new-page-baseline");
+        }
+
+        // 6. Positive path: genuine blank page via forceBaseline(size=0) preserves empty
+        //    candidate across page switch and schedules first stroke on return.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-fb0-A", 5051, a1), true);
+            PageTracker.Decision fb0 = t.forceBaseline(wA, "rec-fb0-A", 5051, 0, "history-cleared");
+            check(fb0.accepted && !fb0.scheduleAuto && fb0.baseline == 0 && fb0.lastSeen == 0,
+                    "empty-predicate: forceBaseline(0) proves blank page");
+            t.onObservation(obs(wB, "rec-fb0-B", 5052, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-fb0-A", 5051, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && back.scheduleAuto,
+                    "empty-predicate: return after forceBaseline(0) schedules first stroke");
+            checkEq(back.baseline, 0, "empty-predicate: forceBaseline(0) return baseline 0");
+            checkEq(back.lastSeen, 1, "empty-predicate: forceBaseline(0) return lastSeen 1");
+            checkEq(back.reason, "empty-candidate-first-stroke",
+                    "empty-predicate: forceBaseline(0) return hits empty-candidate-first-stroke");
+        }
+
+        // 7. Positive path: genuine blank page via onObjectRemovedEvent(afterCount=0) preserves
+        //    empty candidate across page switch and schedules first stroke on return.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "rec-rm0-A", 5061, a1), true);
+            PageTracker.Decision rm0 = t.onObjectRemovedEvent(wA, "rec-rm0-A", 5061, 1, 0, 0);
+            check(rm0.accepted && !rm0.scheduleAuto && rm0.baseline == 0 && rm0.lastSeen == 0,
+                    "empty-predicate: onObjectRemovedEvent(0) proves blank page");
+            t.onObservation(obs(wB, "rec-rm0-B", 5062, b1, b2), true);
+            PageTracker.Decision back = t.onObservation(obs(wA, "rec-rm0-A", 5061, a1), true);
+            check(back.accepted && back.pageChanged && back.clearUndo && back.scheduleAuto,
+                    "empty-predicate: return after onObjectRemovedEvent(0) schedules first stroke");
+            checkEq(back.baseline, 0,
+                    "empty-predicate: onObjectRemovedEvent(0) return baseline 0");
+            checkEq(back.lastSeen, 1,
+                    "empty-predicate: onObjectRemovedEvent(0) return lastSeen 1");
+            checkEq(back.reason, "empty-candidate-first-stroke",
+                    "empty-predicate: onObjectRemovedEvent(0) hits empty-candidate-first-stroke");
+        }
+
+        // 8. Positive path: initial blank snapshot preserves empty candidate across switches
+        //    initiated by onObservation, onUserAppend, and adoptPendingStart.
+        {
+            PageTracker tObs = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            tObs.onObservation(obs(wA, "rec-init-A", 5071), true);
+            tObs.onObservation(obs(wB, "rec-init-B", 5072, b1, b2), true);
+            PageTracker.Decision backObs = tObs.onObservation(obs(wA, "rec-init-A", 5071, a1), true);
+            check(backObs.accepted && backObs.scheduleAuto && backObs.baseline == 0
+                    && backObs.lastSeen == 1 && "empty-candidate-first-stroke".equals(backObs.reason),
+                    "empty-predicate: initial blank survives onObservation switch");
+
+            PageTracker tApp = new PageTracker();
+            tApp.onObservation(obs(wA, "rec-init2-A", 5073), true);
+            tApp.onUserAppend(wB, "rec-init2-B", 5074, 0, 1, true);
+            PageTracker.Decision backApp = tApp.onObservation(obs(wA, "rec-init2-A", 5073, a1), true);
+            check(backApp.accepted && backApp.scheduleAuto && backApp.baseline == 0
+                    && backApp.lastSeen == 1 && "empty-candidate-first-stroke".equals(backApp.reason),
+                    "empty-predicate: initial blank survives onUserAppend switch");
+
+            PageTracker tAd = new PageTracker();
+            tAd.onObservation(obs(wA, "rec-init3-A", 5075), true);
+            tAd.adoptPendingStart(wB, "rec-init3-B", 5076, 0, 1, true);
+            PageTracker.Decision backAd = tAd.onObservation(obs(wA, "rec-init3-A", 5075, a1), true);
+            check(backAd.accepted && backAd.scheduleAuto && backAd.baseline == 0
+                    && backAd.lastSeen == 1 && "empty-candidate-first-stroke".equals(backAd.reason),
+                    "empty-predicate: initial blank survives adoptPendingStart switch");
+        }
     }
 
     private static void testInkStyles() {
@@ -4444,6 +4645,38 @@ public final class CoreTests {
                 "v132 toolbar chain: contains false for absent id");
         check(!ToolbarChain.contains(ti, 0) && !ToolbarChain.contains(null, 99),
                 "v132 toolbar chain: contains rejects zero/null");
+        check(!ToolbarChain.contains(ti, -1) && !ToolbarChain.contains(new int[]{-1, 10}, -1),
+                "toolbar chain: contains rejects negative/NO_ID");
+        check(ToolbarChain.appendUnique(c1, -1) == null
+                && ToolbarChain.appendUnique(c1, -42) == null,
+                "toolbar chain: appendUnique rejects negative/NO_ID");
+        check(ToolbarChain.insertAfter(new int[]{10, 20}, 10, 0) == null
+                && ToolbarChain.insertAfter(new int[]{10, 20}, 10, -1) == null
+                && ToolbarChain.insertAfter(new int[]{10, 20}, 10, -7) == null,
+                "toolbar chain: insertAfter rejects zero and negative/NO_ID");
+        check(ToolbarChain.insertAfter(new int[]{-1, 20}, -1, 99)[0] == 99,
+                "toolbar chain: insertAfter ignores non-positive anchor id");
+        check(!ToolbarChain.isValidChain(null)
+                && !ToolbarChain.isValidChain(new int[]{})
+                && !ToolbarChain.isValidChain(new int[]{42}),
+                "toolbar chain: isValidChain rejects null/empty/single-node chain");
+        check(!ToolbarChain.isValidChain(new int[]{10, 0})
+                && !ToolbarChain.isValidChain(new int[]{10, -1})
+                && !ToolbarChain.isValidChain(new int[]{10, 10}),
+                "toolbar chain: isValidChain rejects non-positive or duplicate ids");
+        check(ToolbarChain.isValidChain(new int[]{10, 20})
+                && ToolbarChain.isValidChain(ti),
+                "toolbar chain: isValidChain accepts valid chains of length >= 2");
+        check(ToolbarChain.isValidForContainer(new int[]{10, 99, 20}, new int[]{10, 20, 30}, 99),
+                "toolbar chain: isValidForContainer accepts valid chain with pending new id");
+        check(!ToolbarChain.isValidForContainer(new int[]{10, 99, 88}, new int[]{10, 20, 30}, 99),
+                "toolbar chain: isValidForContainer rejects chain with missing container member");
+        check(!ToolbarChain.isValidForContainer(new int[]{99}, new int[]{10, 20}, 99),
+                "toolbar chain: isValidForContainer rejects single-node chain");
+        check(ToolbarChain.isValidForContainer(new int[]{10, 99, 20}, new int[]{10, 99, 20}, 0),
+                "toolbar chain: isValidForContainer accepts in-place rechain when all ids exist");
+        check(!ToolbarChain.isValidForContainer(new int[]{10, 99, 20}, new int[]{10, 20}, 0),
+                "toolbar chain: isValidForContainer rejects in-place rechain when entry id absent");
         ArrayList<Object> wrapperAliases = new ArrayList<Object>();
         for (int i = 0; i < 76; i++) {
             wrapperAliases.add(i % 2 == 0 ? new FakePage("page-1", 701)
@@ -6602,6 +6835,284 @@ public final class CoreTests {
                 "r21 ocr: multi-row selection rejects spatial fallback");
     }
 
+    private static void testSelectionOcrNarrowPeakFallback() {
+        // 1. 26-stroke multi-character line with realistic 1-timestep CTC peaks
+        // (matching PP-OCRv5 48px height / stride-8 output) and left-right
+        // outer radical strokes that previously triggered mapping_uncovered.
+        int[] perChar = new int[]{5, 5, 4, 4, 4, 4};
+        ArrayList<Stroke> line26 = new ArrayList<Stroke>();
+        ArrayList<Geom.Box> charBoxes = new ArrayList<Geom.Box>();
+        int idx = 0;
+        for (int c = 0; c < perChar.length; c++) {
+            float x0 = 100f + c * 90f;
+            float y0 = 100f;
+            float w = 60f;
+            float h = 70f;
+            // Outer left radical stroke, outer right radical stroke, and inner strokes.
+            line26.add(line("np" + (idx++), x0, y0, x0, y0 + h, 0xFF111111));
+            line26.add(line("np" + (idx++), x0 + 18f, y0, x0 + 18f, y0 + h, 0xFF111111));
+            line26.add(line("np" + (idx++), x0, y0 + h * 0.5f, x0 + w, y0 + h * 0.5f, 0xFF111111));
+            line26.add(line("np" + (idx++), x0 + w, y0, x0 + w, y0 + h, 0xFF111111));
+            if (perChar[c] == 5) {
+                line26.add(line("np" + (idx++), x0 + 42f, y0, x0 + 42f, y0 + h, 0xFF111111));
+            }
+            charBoxes.add(new Geom.Box(x0, y0, x0 + w, y0 + h));
+        }
+        checkEq(line26.size(), 26, "narrow-peak ocr: 26-stroke fixture");
+        List<List<Geom.Point>> pts26 = pointsOf(line26);
+        LineImage img26 = OcrLineRenderer.render(pts26);
+        check(img26 != null, "narrow-peak ocr: 26-stroke line renders");
+        int resized26 = OcrPreprocessor.resizedWidth(img26.width, img26.height);
+        int padded26 = OcrPreprocessor.paddedWidth(resized26);
+        int steps26 = Math.max(8, padded26 / 8);
+        String targetText = "数学公式测试";
+        int n = targetText.length();
+        float[] cc = new float[n];
+        float[] cm = new float[n];
+        float[] cs = new float[n];
+        float[] ce = new float[n];
+        for (int i = 0; i < n; i++) {
+            cc[i] = 0.96f;
+            cm[i] = 0.88f;
+            float cx = img26.projectX(charBoxes.get(i).centerX());
+            int step = Math.max(0, Math.min(steps26 - 1, (int) Math.floor(cx * steps26)));
+            cs[i] = step / (float) steps26;
+            ce[i] = (step + 1f) / (float) steps26;
+        }
+        OcrResult narrowOcr = new OcrResult(targetText, 0.96f, cc, cm, cs, ce);
+        String hwrGarbage = "abcdefghijklmnopqrs";
+        int[] hwrStart = new int[hwrGarbage.length()];
+        int[] hwrEnd = new int[hwrGarbage.length()];
+        for (int i = 0; i < hwrGarbage.length(); i++) {
+            hwrStart[i] = i % line26.size();
+            hwrEnd[i] = i % line26.size();
+        }
+        Converter.Recognition badHwr = hwr(hwrGarbage, hwrStart, hwrEnd);
+        OcrTextAligner.Result directRes = OcrTextAligner.align(
+                badHwr, pts26, OcrResponse.ok(narrowOcr), img26);
+        check(directRes.applied && directRes.fallbackAttempted && directRes.fallbackAccepted,
+                "narrow-peak ocr: 26-stroke 1-step CTC peaks accepted by spatialFallback");
+        checkEq(directRes.fallbackCategory, "accepted",
+                "narrow-peak ocr: 26-stroke fallback category is accepted");
+        checkEq(directRes.recognition.text, targetText,
+                "narrow-peak ocr: 26-stroke fallback text matches target CJK");
+        checkEq(directRes.recognition.start[0], 0, "narrow-peak ocr: char 0 starts at stroke 0");
+        checkEq(directRes.recognition.end[0], 4, "narrow-peak ocr: char 0 ends at stroke 4");
+        checkEq(directRes.recognition.start[5], 22, "narrow-peak ocr: char 5 starts at stroke 22");
+        checkEq(directRes.recognition.end[5], 25, "narrow-peak ocr: char 5 ends at stroke 25");
+
+        // End-to-end conversion through Fixture with 1-timestep narrow peaks.
+        FakeOcrClient client26 = new FakeOcrClient();
+        client26.response = OcrResponse.ok(narrowOcr);
+        Fixture f26 = new Fixture(line26);
+        f26.recText = hwrGarbage;
+        f26.recStart = hwrStart;
+        f26.recEnd = hwrEnd;
+        f26.formulaEnabled = true;
+        f26.latex = "";
+        f26.textRefiner = new OcrTextRefiner<Stroke>(client26, null);
+        Converter.SelectionOutcome<Stroke> out26 = f26.runSelection(true, true);
+        check(out26.outcome.converted && "text".equals(out26.mode),
+                "narrow-peak ocr: 26-stroke selection converts to text");
+        checkEq(out26.outcome.removed, 26,
+                "narrow-peak ocr: all 26 strokes replaced end-to-end");
+
+        // 2. Single-character multi-stroke narrow-peak case: outer left/right
+        // strokes must be covered via lineHeight-based outer half-width.
+        List<Stroke> singleChar = Arrays.asList(
+                line("sc0", 100f, 100f, 100f, 170f, 0xFF111111),
+                line("sc1", 100f, 100f, 125f, 100f, 0xFF111111),
+                line("sc2", 125f, 100f, 125f, 170f, 0xFF111111),
+                line("sc3", 140f, 100f, 140f, 170f, 0xFF111111),
+                line("sc4", 165f, 100f, 165f, 170f, 0xFF111111));
+        List<List<Geom.Point>> singlePts = pointsOf(singleChar);
+        LineImage singleImg = OcrLineRenderer.render(singlePts);
+        check(singleImg != null, "narrow-peak ocr: single char renders");
+        int singleSteps = Math.max(4,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(singleImg.width, singleImg.height)) / 8);
+        float singleCx = singleImg.projectX(132.5f);
+        int singleStep = Math.max(0,
+                Math.min(singleSteps - 1, (int) Math.floor(singleCx * singleSteps)));
+        OcrResult singleOcr = new OcrResult("明", 0.95f,
+                new float[]{0.95f}, new float[]{0.85f},
+                new float[]{singleStep / (float) singleSteps},
+                new float[]{(singleStep + 1f) / (float) singleSteps});
+        Converter.Recognition singleHwr = hwr("ab", new int[]{0, 2}, new int[]{1, 4});
+        OcrTextAligner.Result singleRes = OcrTextAligner.align(
+                singleHwr, singlePts, OcrResponse.ok(singleOcr), singleImg);
+        check(singleRes.applied && singleRes.fallbackAttempted && singleRes.fallbackAccepted
+                        && "accepted".equals(singleRes.fallbackCategory),
+                "narrow-peak ocr: single multi-stroke char accepted with 1-step peak");
+        checkEq(singleRes.recognition.text, "明",
+                "narrow-peak ocr: single char text matches");
+        checkEq(singleRes.recognition.start[0], 0, "narrow-peak ocr: single char start=0");
+        checkEq(singleRes.recognition.end[0], 4, "narrow-peak ocr: single char end=4");
+
+        // 3. First and last characters with wide outer radicals and 1-2 timestep peaks.
+        ArrayList<Stroke> edgeWide = new ArrayList<Stroke>();
+        // Char 0 ("明"): wide [80..160], center 120
+        edgeWide.add(line("ew0", 80f, 100f, 80f, 170f, 0xFF111111));
+        edgeWide.add(line("ew1", 105f, 100f, 105f, 170f, 0xFF111111));
+        edgeWide.add(line("ew2", 135f, 100f, 135f, 170f, 0xFF111111));
+        edgeWide.add(line("ew3", 160f, 100f, 160f, 170f, 0xFF111111));
+        // Char 1 ("清"): [195..255], center 225
+        edgeWide.add(line("ew4", 195f, 100f, 195f, 170f, 0xFF111111));
+        edgeWide.add(line("ew5", 225f, 100f, 225f, 170f, 0xFF111111));
+        edgeWide.add(line("ew6", 255f, 100f, 255f, 170f, 0xFF111111));
+        // Char 2 ("河"): wide [290..370], center 330
+        edgeWide.add(line("ew7", 290f, 100f, 290f, 170f, 0xFF111111));
+        edgeWide.add(line("ew8", 320f, 100f, 320f, 170f, 0xFF111111));
+        edgeWide.add(line("ew9", 345f, 100f, 345f, 170f, 0xFF111111));
+        edgeWide.add(line("ew10", 370f, 100f, 370f, 170f, 0xFF111111));
+        List<List<Geom.Point>> edgePts = pointsOf(edgeWide);
+        LineImage edgeImg = OcrLineRenderer.render(edgePts);
+        check(edgeImg != null, "narrow-peak ocr: edge-wide line renders");
+        int edgeSteps = Math.max(8,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(edgeImg.width, edgeImg.height)) / 8);
+        float[] edgeCenters = new float[]{120f, 225f, 330f};
+        float[] edgeS = new float[3];
+        float[] edgeE = new float[3];
+        for (int i = 0; i < 3; i++) {
+            float cx = edgeImg.projectX(edgeCenters[i]);
+            int st = Math.max(0, Math.min(edgeSteps - 2, (int) Math.floor(cx * edgeSteps)));
+            edgeS[i] = st / (float) edgeSteps;
+            edgeE[i] = (st + (i == 1 ? 2f : 1f)) / (float) edgeSteps;
+        }
+        OcrResult edgeOcr = new OcrResult("明清河", 0.95f,
+                new float[]{0.95f, 0.95f, 0.95f}, new float[]{0.85f, 0.85f, 0.85f},
+                edgeS, edgeE);
+        Converter.Recognition edgeHwr = hwr("xyz12", new int[]{0, 2, 4, 6, 8},
+                new int[]{1, 3, 5, 7, 10});
+        OcrTextAligner.Result edgeRes = OcrTextAligner.align(
+                edgeHwr, edgePts, OcrResponse.ok(edgeOcr), edgeImg);
+        check(edgeRes.applied && edgeRes.fallbackAttempted && edgeRes.fallbackAccepted
+                        && "accepted".equals(edgeRes.fallbackCategory),
+                "narrow-peak ocr: wide outer radicals at line edges accepted");
+        checkEq(edgeRes.recognition.text, "明清河",
+                "narrow-peak ocr: edge-wide line text matches");
+        checkEq(edgeRes.recognition.start[0], 0, "narrow-peak ocr: edge char 0 start=0");
+        checkEq(edgeRes.recognition.end[0], 3, "narrow-peak ocr: edge char 0 end=3");
+        checkEq(edgeRes.recognition.start[2], 7, "narrow-peak ocr: edge char 2 start=7");
+        checkEq(edgeRes.recognition.end[2], 10, "narrow-peak ocr: edge char 2 end=10");
+
+        // 4a. Negative: narrow peaks with cross-character interleaved strokes -> rejected.
+        List<Stroke> interleaved = Arrays.asList(
+                line("il0", 100f, 100f, 100f, 170f, 0xFF111111), // char 0
+                line("il1", 210f, 100f, 210f, 170f, 0xFF111111), // char 1
+                line("il2", 150f, 100f, 150f, 170f, 0xFF111111), // char 0 (interleaved!)
+                line("il3", 260f, 100f, 260f, 170f, 0xFF111111)); // char 1
+        List<List<Geom.Point>> ilPts = pointsOf(interleaved);
+        LineImage ilImg = OcrLineRenderer.render(ilPts);
+        int ilSteps = Math.max(8,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(ilImg.width, ilImg.height)) / 8);
+        int ilS0 = Math.max(0, Math.min(ilSteps - 1,
+                (int) Math.floor(ilImg.projectX(125f) * ilSteps)));
+        int ilS1 = Math.max(0, Math.min(ilSteps - 1,
+                (int) Math.floor(ilImg.projectX(235f) * ilSteps)));
+        OcrResult ilOcr = new OcrResult("中文", 0.95f,
+                new float[]{0.95f, 0.95f}, new float[]{0.85f, 0.85f},
+                new float[]{ilS0 / (float) ilSteps, ilS1 / (float) ilSteps},
+                new float[]{(ilS0 + 1f) / (float) ilSteps, (ilS1 + 1f) / (float) ilSteps});
+        Converter.Recognition ilHwr = hwr("abc", new int[]{0, 1, 2}, new int[]{0, 1, 3});
+        OcrTextAligner.Result ilRes = OcrTextAligner.align(
+                ilHwr, ilPts, OcrResponse.ok(ilOcr), ilImg);
+        check(!ilRes.applied && ilRes.fallbackAttempted && !ilRes.fallbackAccepted
+                        && "mapping_noncontiguous".equals(ilRes.fallbackCategory),
+                "narrow-peak ocr: interleaved strokes rejected as mapping_noncontiguous");
+        FakeOcrClient ilClient = new FakeOcrClient();
+        ilClient.response = OcrResponse.ok(ilOcr);
+        Fixture fIl = new Fixture(interleaved);
+        fIl.recText = "abc";
+        fIl.recStart = new int[]{0, 1, 2};
+        fIl.recEnd = new int[]{0, 1, 3};
+        fIl.formulaEnabled = true;
+        fIl.latex = "";
+        fIl.textRefiner = new OcrTextRefiner<Stroke>(ilClient, null);
+        Converter.SelectionOutcome<Stroke> ilOut = fIl.runSelection();
+        check(!ilOut.outcome.converted && fIl.page.ops.isEmpty()
+                        && fIl.page.sameElements(interleaved),
+                "narrow-peak ocr: interleaved strokes leave original ink untouched");
+
+        // 4b. Negative: narrow peaks with reversed character stroke order -> mapping_order.
+        List<Stroke> reversed = Arrays.asList(
+                line("rv0", 210f, 100f, 210f, 170f, 0xFF111111), // char 1 first
+                line("rv1", 260f, 100f, 260f, 170f, 0xFF111111), // char 1
+                line("rv2", 100f, 100f, 100f, 170f, 0xFF111111), // char 0 second
+                line("rv3", 150f, 100f, 150f, 170f, 0xFF111111)); // char 0
+        List<List<Geom.Point>> rvPts = pointsOf(reversed);
+        LineImage rvImg = OcrLineRenderer.render(rvPts);
+        OcrTextAligner.Result rvRes = OcrTextAligner.align(
+                ilHwr, rvPts, OcrResponse.ok(ilOcr), rvImg);
+        check(!rvRes.applied && rvRes.fallbackAttempted && !rvRes.fallbackAccepted
+                        && "mapping_order".equals(rvRes.fallbackCategory),
+                "narrow-peak ocr: reversed character order rejected as mapping_order");
+
+        // 4c. Negative: narrow peaks with an isolated distant stroke -> mapping_uncovered.
+        List<Stroke> withDistant = Arrays.asList(
+                line("ds0", 100f, 100f, 100f, 170f, 0xFF111111),
+                line("ds1", 150f, 100f, 150f, 170f, 0xFF111111),
+                line("ds2", 210f, 100f, 210f, 170f, 0xFF111111),
+                line("ds3", 260f, 100f, 260f, 170f, 0xFF111111),
+                line("dsFar", 480f, 100f, 490f, 170f, 0xFF111111));
+        List<List<Geom.Point>> dsPts = pointsOf(withDistant);
+        LineImage dsImg = OcrLineRenderer.render(dsPts);
+        int dsSteps = Math.max(8,
+                OcrPreprocessor.paddedWidth(
+                        OcrPreprocessor.resizedWidth(dsImg.width, dsImg.height)) / 8);
+        int dsS0 = Math.max(0, Math.min(dsSteps - 1,
+                (int) Math.floor(dsImg.projectX(125f) * dsSteps)));
+        int dsS1 = Math.max(0, Math.min(dsSteps - 1,
+                (int) Math.floor(dsImg.projectX(235f) * dsSteps)));
+        OcrResult dsOcr = new OcrResult("中文", 0.95f,
+                new float[]{0.95f, 0.95f}, new float[]{0.85f, 0.85f},
+                new float[]{dsS0 / (float) dsSteps, dsS1 / (float) dsSteps},
+                new float[]{(dsS0 + 1f) / (float) dsSteps, (dsS1 + 1f) / (float) dsSteps});
+        Converter.Recognition dsHwr = hwr("abc", new int[]{0, 2, 4}, new int[]{1, 3, 4});
+        OcrTextAligner.Result dsRes = OcrTextAligner.align(
+                dsHwr, dsPts, OcrResponse.ok(dsOcr), dsImg);
+        check(!dsRes.applied && dsRes.fallbackAttempted && !dsRes.fallbackAccepted
+                        && "mapping_uncovered".equals(dsRes.fallbackCategory),
+                "narrow-peak ocr: isolated distant stroke rejected as mapping_uncovered");
+        FakeOcrClient dsClient = new FakeOcrClient();
+        dsClient.response = OcrResponse.ok(dsOcr);
+        Fixture fDs = new Fixture(withDistant);
+        fDs.recText = "abc";
+        fDs.recStart = new int[]{0, 2, 4};
+        fDs.recEnd = new int[]{1, 3, 4};
+        fDs.formulaEnabled = true;
+        fDs.latex = "";
+        fDs.textRefiner = new OcrTextRefiner<Stroke>(dsClient, null);
+        Converter.SelectionOutcome<Stroke> dsOut = fDs.runSelection();
+        check(!dsOut.outcome.converted && fDs.page.ops.isEmpty()
+                        && fDs.page.sameElements(withDistant),
+                "narrow-peak ocr: isolated distant stroke leaves original ink untouched");
+
+        // 4d. Negative: narrow peaks with a stroke centered on the midpoint boundary
+        // between two characters -> mapping_ambiguous.
+        List<Stroke> midAmbig = Arrays.asList(
+                line("ma0", 100f, 100f, 150f, 170f, 0xFF111111), // center 125
+                line("ma1", 180f, 100f, 180f, 170f, 0xFF111111), // center 180 (midpoint of 125 & 235)
+                line("ma2", 210f, 100f, 260f, 170f, 0xFF111111)); // center 235
+        List<List<Geom.Point>> maPts = pointsOf(midAmbig);
+        LineImage maImg = OcrLineRenderer.render(maPts);
+        float maC0 = maImg.projectX(125f);
+        float maC1 = maImg.projectX(235f);
+        float halfStep = 0.01f;
+        OcrResult maOcr = new OcrResult("中文", 0.95f,
+                new float[]{0.95f, 0.95f}, new float[]{0.85f, 0.85f},
+                new float[]{maC0 - halfStep, maC1 - halfStep},
+                new float[]{maC0 + halfStep, maC1 + halfStep});
+        Converter.Recognition maHwr = hwr("abc", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        OcrTextAligner.Result maRes = OcrTextAligner.align(
+                maHwr, maPts, OcrResponse.ok(maOcr), maImg);
+        check(!maRes.applied && maRes.fallbackAttempted && !maRes.fallbackAccepted
+                        && "mapping_ambiguous".equals(maRes.fallbackCategory),
+                "narrow-peak ocr: midpoint boundary stroke rejected as mapping_ambiguous");
+    }
+
     private static void testSelectionFormulaFallbackR21() {
         List<Stroke> simple = Arrays.asList(
                 line("x1", 100, 100, 130, 140, 0xFF222222),
@@ -7519,6 +8030,24 @@ public final class CoreTests {
                 checkSpecsStrictInside(res.specs, bound, "r24 bound " + latex);
                 check(res.pointCount() >= 8 && res.pointCount() <= 30000,
                         "r24 render: bounded points " + latex);
+                float sampleWMin = Float.MAX_VALUE, sampleWMax = -Float.MAX_VALUE;
+                boolean pressuresOk = !res.specs.isEmpty();
+                for (StrokeSpec spec : res.specs) {
+                    if (spec.pressures == null || spec.pressures.length == 0
+                            || spec.pressures.length != spec.xs.length
+                            || spec.penSize <= 0f) {
+                        pressuresOk = false;
+                        break;
+                    }
+                    for (int k = 0; k < spec.pressures.length; k++) {
+                        float w = spec.penSize * spec.pressures[k];
+                        if (w < sampleWMin) sampleWMin = w;
+                        if (w > sampleWMax) sampleWMax = w;
+                    }
+                }
+                check(pressuresOk, "r24 render: non-empty pressures " + latex);
+                check(sampleWMax > sampleWMin + 0.05f,
+                        "r24 render: variable width range " + latex);
             }
         }
         Geom.Box tight = new Geom.Box(220f, 200f, 420f, 260f);
@@ -7848,5 +8377,103 @@ public final class CoreTests {
                 "multiline regression: 2-row mixed selection reports mixed math and text; keep whole group");
         check(mixed2Fx.page.ops.isEmpty(),
                 "multiline regression: 2-row mixed selection writes nothing to page");
+    }
+
+    private static void testOcrAccessPolicy() {
+        final int[] lookupCount = new int[]{0};
+        final boolean[] notesAllowed = new boolean[]{true};
+        final Boolean[] transientResult = new Boolean[]{null};
+        OcrAccessPolicy.UidLookup lookup = new OcrAccessPolicy.UidLookup() {
+            @Override public Boolean lookup(int uid) {
+                lookupCount[0]++;
+                if (uid == 10001) return Boolean.valueOf(notesAllowed[0]);
+                if (uid == 10002) return Boolean.TRUE;
+                if (uid == 10999) return transientResult[0];
+                return Boolean.FALSE;
+            }
+        };
+
+        OcrAccessPolicy policy = new OcrAccessPolicy(1000L, 3, 5000L);
+
+        // Invalid UIDs are rejected immediately without calling lookup or polluting cache.
+        check(!policy.isAllowed(0, 100L, lookup), "ocr access: uid 0 rejected");
+        check(!policy.isAllowed(-1, 100L, lookup), "ocr access: negative uid rejected");
+        checkEq(lookupCount[0], 0, "ocr access: invalid uids do not invoke lookup");
+        checkEq(policy.cacheSize(), 0, "ocr access: invalid uids are not cached");
+
+        // Cache hit within short TTL for allowed and denied callers.
+        check(policy.isAllowed(10001, 1000L, lookup), "ocr access: host uid allowed");
+        checkEq(lookupCount[0], 1, "ocr access: first host check queries lookup");
+        check(policy.isAllowed(10001, 1500L, lookup), "ocr access: host uid cached within ttl");
+        checkEq(lookupCount[0], 1, "ocr access: cached host check skips lookup");
+
+        check(!policy.isAllowed(20001, 1500L, lookup), "ocr access: unauthorized uid denied");
+        checkEq(lookupCount[0], 2, "ocr access: first unauthorized check queries lookup");
+        for (int i = 0; i < 10; i++) {
+            check(!policy.isAllowed(20001, 1500L + i * 50L, lookup),
+                    "ocr access: repeated unauthorized uid denied from cache");
+        }
+        checkEq(lookupCount[0], 2, "ocr access: unauthorized flood does not re-query lookup within ttl");
+
+        // TTL expiry re-queries lookup and refreshes cached decision.
+        notesAllowed[0] = false;
+        check(!policy.isAllowed(10001, 2000L, lookup), "ocr access: ttl expired triggers re-lookup");
+        checkEq(lookupCount[0], 3, "ocr access: expired entry re-queried");
+        notesAllowed[0] = true;
+        check(!policy.isAllowed(10001, 2500L, lookup), "ocr access: refreshed decision stays cached");
+        checkEq(lookupCount[0], 3, "ocr access: refreshed decision served from cache");
+
+        // Backward clock jump does not trust stale cache.
+        check(policy.isAllowed(10001, 1900L, lookup), "ocr access: backward clock invalidates cache");
+        checkEq(lookupCount[0], 4, "ocr access: backward clock re-queried lookup");
+
+        // Transient lookup failure (null) rejects without caching.
+        check(!policy.isAllowed(10999, 2500L, lookup), "ocr access: null lookup fails closed");
+        checkEq(lookupCount[0], 5, "ocr access: transient failure queried once");
+        transientResult[0] = Boolean.TRUE;
+        check(policy.isAllowed(10999, 2501L, lookup), "ocr access: transient failure was not cached");
+        checkEq(lookupCount[0], 6, "ocr access: subsequent check after transient failure re-queries");
+
+        // Capacity bound evicts oldest entries under UID flood.
+        OcrAccessPolicy bounded = new OcrAccessPolicy(10_000L, 4, 5000L);
+        final int[] boundedLookups = new int[]{0};
+        OcrAccessPolicy.UidLookup denyAll = new OcrAccessPolicy.UidLookup() {
+            @Override public Boolean lookup(int uid) {
+                boundedLookups[0]++;
+                return Boolean.FALSE;
+            }
+        };
+        for (int uid = 30000; uid < 30100; uid++) {
+            check(!bounded.isAllowed(uid, 100L, denyAll), "ocr access: flood uid denied");
+            check(bounded.cacheSize() <= 4, "ocr access: cache size never exceeds maxEntries");
+        }
+        checkEq(bounded.cacheSize(), 4, "ocr access: cache holds exactly maxEntries after flood");
+        // Most recent 4 UIDs (30096..30099) remain cached; oldest (30000) was evicted.
+        int before = boundedLookups[0];
+        check(!bounded.isAllowed(30099, 200L, denyAll), "ocr access: recent uid still cached");
+        checkEq(boundedLookups[0], before, "ocr access: recent uid did not re-query");
+        check(!bounded.isAllowed(30000, 200L, denyAll), "ocr access: evicted uid re-checked");
+        checkEq(boundedLookups[0], before + 1, "ocr access: evicted uid triggered lookup");
+
+        // Rejection log throttling: first logs, suppressed inside cooldown, logs again after cooldown.
+        OcrAccessPolicy logPolicy = new OcrAccessPolicy(1000L, 3, 5000L);
+        check(logPolicy.shouldLogRejection(40001, 0L), "ocr access log: first rejection at t=0 logs");
+        check(!logPolicy.shouldLogRejection(40001, 0L), "ocr access log: immediate repeat suppressed");
+        check(!logPolicy.shouldLogRejection(40001, 4999L), "ocr access log: inside cooldown suppressed");
+        check(logPolicy.shouldLogRejection(40001, 5000L), "ocr access log: at cooldown boundary logs again");
+        check(!logPolicy.shouldLogRejection(40001, 9999L), "ocr access log: inside second cooldown suppressed");
+        // Distinct UIDs tracked independently while respecting maxEntries bound.
+        check(logPolicy.shouldLogRejection(40002, 5100L), "ocr access log: distinct uid logs immediately");
+        check(logPolicy.shouldLogRejection(40003, 5200L), "ocr access log: third uid logs immediately");
+        check(logPolicy.shouldLogRejection(40004, 5300L), "ocr access log: fourth uid logs and evicts oldest");
+        check(logPolicy.denyLogStateSize() <= 3, "ocr access log: deny log state stays bounded");
+        checkEq(logPolicy.denyLogStateSize(), 3, "ocr access log: deny log state capped at maxEntries");
+
+        // Invalid constructor arguments clamp safely to >= 1.
+        OcrAccessPolicy clamped = new OcrAccessPolicy(0L, 0, -10L);
+        check(!clamped.isAllowed(50001, 10L, denyAll), "ocr access: clamped policy works");
+        checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
+        check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
+        check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
     }
 }

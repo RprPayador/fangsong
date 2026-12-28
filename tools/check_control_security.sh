@@ -43,6 +43,7 @@ svcs = [e for e in manifest.findall(".//service")
 assert len(svcs) == 1, "exactly one OCR service declaration expected"
 assert svcs[0].attrib.get(ANDROID + "process") == ":ocr", "OCR service must run in :ocr process"
 assert svcs[0].attrib.get(ANDROID + "exported") == "true", "OCR service must be bindable by Notes process"
+assert svcs[0].attrib.get(ANDROID + "permission") is None, "OCR service must not require signature permission so Notes can bind"
 app = manifest.find("application")
 assert app is not None and app.attrib.get(ANDROID + "extractNativeLibs") == "true", \
     "native OCR runtime must be extractable on install"
@@ -574,10 +575,30 @@ for bad in ("java.net", "HttpURLConnection", "Socket", "URLConnection", "INTERNE
         "v116 OCR must remain offline: " + bad
 service_src = read("src/com/ruisui/fangsong/OcrService.java")
 guard_src = read("src/com/ruisui/fangsong/OcrAccessGuard.java")
+policy_src = read("src/com/ruisui/fangsong/core/OcrAccessPolicy.java")
 client_src = read("src/com/ruisui/fangsong/OcrRemoteClient.java")
 engine_src = read("src/com/ruisui/fangsong/OcrEngine.java")
+on_start_body = method_body(service_src, r"public int onStartCommand\(Intent intent, int flags, int startId\)")
+assert "stopSelf(startId)" in on_start_body and "START_NOT_STICKY" in on_start_body, \
+    "OcrService.onStartCommand must stopSelf(startId) and return START_NOT_STICKY to prevent keep-alive"
+assert "private final OcrBinder binder = new OcrBinder();" in service_src, \
+    "OcrService must hold a singleton OcrBinder instance"
+on_bind_body = method_body(service_src, r"public IBinder onBind\(Intent intent\)")
+assert "return binder;" in on_bind_body and "new OcrBinder()" not in on_bind_body, \
+    "OcrService.onBind must return the singleton binder without allocating per bind"
+assert "getCallingUid" not in on_bind_body and "isAllowedCaller" not in on_bind_body, \
+    "OcrService.onBind must not rely on ineffective main-thread Binder.getCallingUid() checks"
 assert "OcrAccessGuard.isAllowedCaller(OcrService.this, uid)" in service_src, "service must check caller on every transact"
-assert "OcrAccessGuard.isAllowedCaller(this, uid)" in service_src, "service must check caller on bind"
+assert "OcrAccessGuard.shouldLogRejection(uid)" in service_src, "service must throttle unauthorized transaction logs"
+assert service_src.index("OcrAccessGuard.isAllowedCaller(OcrService.this, uid)") < service_src.index("enforceInterface(OcrProtocol.DESCRIPTOR)"), \
+    "onTransact must verify caller UID before parsing Parcel payloads"
+assert "OcrAccessPolicy" in guard_src and "SystemClock.elapsedRealtime()" in guard_src, \
+    "OcrAccessGuard must use OcrAccessPolicy with monotonic clock"
+assert "shouldLogRejection" in guard_src, "OcrAccessGuard must expose rejection log throttling"
+assert "DEFAULT_CACHE_TTL_MS" in policy_src and "DEFAULT_MAX_ENTRIES" in policy_src and "DEFAULT_DENY_LOG_COOLDOWN_MS" in policy_src, \
+    "OcrAccessPolicy must define bounded TTL cache and deny-log cooldown constants"
+assert "LinkedHashMap" in policy_src and "evictOldestLocked" in policy_src, \
+    "OcrAccessPolicy must bound memory with capacity eviction"
 assert "getPackagesForUid(callingUid)" in guard_src
 assert 'OcrProtocol.HOST_PACKAGE.equals(pkg)' in guard_src and 'OcrProtocol.MODULE_PACKAGE.equals(pkg)' in guard_src
 assert "getCallingUid()" in service_src
@@ -809,6 +830,42 @@ assert "scheduleToolbarReattachLocked" not in module, \
     "v132: master click must never schedule delayed remove+readd on ConstraintLayout"
 assert "ToolbarChain.contains(" in module_n, \
     "v132: attachToolbarEntryToOrder must reuse existing chained entry idempotently"
+toolbar_chain_src = read("src/com/ruisui/fangsong/core/ToolbarChain.java")
+assert "MIN_CHAIN_LENGTH = 2" in toolbar_chain_src, \
+    "toolbar chain: must enforce minimum chain length of 2"
+assert toolbar_chain_src.count("id <= 0") >= 3, \
+    "toolbar chain: appendUnique, insertAfter, and contains must reject id <= 0"
+assert "isValidChain(" in toolbar_chain_src and "isValidForContainer(" in toolbar_chain_src, \
+    "toolbar chain: must expose chain and container membership validators"
+attach_start = module.index("private static void attachToolbarEntryToOrder(Object manager)")
+attach_end = module.index("private static int[] removeOldToolbarIds(", attach_start)
+attach_body = module[attach_start:attach_end]
+remove_at_idx = attach_body.index("container.removeViewAt(")
+for pre_check in ("everyChildHasId(container)", "nativeToolbarItemLayout()", ".inflate(",
+                  "ToolbarChain.isValidForContainer(extended,"):
+    check_idx = attach_body.index(pre_check)
+    assert check_idx < remove_at_idx, \
+        "toolbar transactional: " + pre_check + " must run before container.removeViewAt"
+assert "ToolbarChain.isValidForContainer(rechained," in attach_body and \
+       "toolbar: entry rechained" in attach_body, \
+    "toolbar rechain: single existing entry must support validated in-place re-chaining"
+assert "container.removeView(entry);" in attach_body and \
+       'logT("toolbar chain writeback"' in attach_body, \
+    "toolbar rollback: mChainViewIds writeback failure must roll back added entry and log"
+assert 'logT("toolbar updateGapMargin"' in attach_body and \
+       'logT("toolbar rechain updateGapMargin"' in attach_body, \
+    "toolbar logging: updateGapMargin failures must be logged, not silently swallowed"
+remove_ids_start = module.index("private static int[] removeOldToolbarIds(")
+remove_ids_end = module.index("private static int toolbarIndex(", remove_ids_start)
+remove_ids_body = module[remove_ids_start:remove_ids_end]
+assert "synchronized (lock)" in remove_ids_body, \
+    "toolbar sync: removeOldToolbarIds must synchronize on lock before reading shared collections"
+assert remove_ids_body.index("synchronized (lock)") < remove_ids_body.index("ownedToolbarViewIds") and \
+       remove_ids_body.index("synchronized (lock)") < remove_ids_body.index("toolbarButtons"), \
+    "toolbar sync: ownedToolbarViewIds and toolbarButtons reads must be inside synchronized (lock)"
+assert "pruneToolbarButtonsLocked()" in module and \
+       "ownedToolbarViewIds.retainAll(" in module, \
+    "toolbar cleanup: ownedToolbarViewIds must prune dead/detached view IDs with toolbarButtons"
 assert (root / "assets/icons/toolbar_d_light.png").is_file(), "v132: missing light icon D asset"
 assert (root / "assets/icons/toolbar_d_dark.png").is_file(), "v132: missing dark icon D asset"
 if apk.exists():
@@ -1094,6 +1151,9 @@ assert "evidence/v118/r24-preview.png" in r24_script and "R24Preview" in r24_scr
 r24_png = root / "evidence/v118/r24-preview.png"
 assert r24_png.is_file() and r24_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", \
     "r24: preview PNG missing or invalid"
+r24_log_path = root / "evidence/v118/r24-preview.log"
+assert r24_log_path.is_file(), \
+    "r24: preview metrics log missing (run bash tools/preview/render_r24_preview.sh)"
 r24_log = read("evidence/v118/r24-preview.log")
 assert "pressure=" in r24_log and "width=" in r24_log and "sample=" in r24_log, \
     "r24: preview metrics log missing"

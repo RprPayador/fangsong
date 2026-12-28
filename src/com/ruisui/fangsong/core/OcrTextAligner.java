@@ -43,6 +43,10 @@ public final class OcrTextAligner {
     public static final float FALLBACK_MIN_LINE_CONFIDENCE = 0.80f;
     public static final float FALLBACK_MIN_CHAR_CONFIDENCE = 0.80f;
     public static final float FALLBACK_MIN_CHAR_MARGIN = 0.50f;
+    /** Outer half-width multiplier (of median pitch / line height) for edge characters. */
+    public static final float FALLBACK_OUTER_HALF_RATIO = 0.75f;
+    /** Conservative half-width around interior center midpoints treated as ambiguous. */
+    public static final float FALLBACK_MID_AMBIGUITY_RATIO = 0.04f;
 
     private OcrTextAligner() {}
 
@@ -365,6 +369,8 @@ public final class OcrTextAligner {
         int strokeCount = points.size();
         Geom.Box[] boxes = new Geom.Box[strokeCount];
         float[] strokeCenters = new float[strokeCount];
+        float lineTop = Float.POSITIVE_INFINITY;
+        float lineBottom = Float.NEGATIVE_INFINITY;
         for (int i = 0; i < strokeCount; i++) {
             List<Geom.Point> pts = points.get(i);
             if (Geom.shapeOf(pts) == null) {
@@ -376,11 +382,15 @@ public final class OcrTextAligner {
                 return new SpatialResult(null, "geometry_invalid");
             }
             strokeCenters[i] = boxes[i].centerX();
+            if (boxes[i].top < lineTop) lineTop = boxes[i].top;
+            if (boxes[i].bottom > lineBottom) lineBottom = boxes[i].bottom;
         }
-        // Convert OCR normalized x intervals back into source coordinates.
+        float lineHeight = lineBottom >= lineTop ? (lineBottom - lineTop) : 0f;
+        // Convert OCR normalized x intervals back into source coordinates and
+        // treat each CTC peak interval as a horizontal character centre anchor.
         float[] srcStart = new float[n];
         float[] srcEnd = new float[n];
-        float[] widths = new float[n];
+        float[] srcCenter = new float[n];
         for (int j = 0; j < n; j++) {
             float s0 = image.sourceLeft
                     + (startX[j] * image.modelSpan - image.margin) / image.scale;
@@ -391,11 +401,36 @@ public final class OcrTextAligner {
             }
             srcStart[j] = s0;
             srcEnd[j] = s1;
-            widths[j] = s1 - s0;
+            srcCenter[j] = (s0 + s1) * 0.5f;
+            if (j > 0 && srcCenter[j] <= srcCenter[j - 1]) {
+                return new SpatialResult(null, "geometry_order");
+            }
         }
-        float medianWidth = median(widths);
-        float tolerance = Math.max(2f, medianWidth * 0.10f);
-        int[] assign = new int[strokeCount];
+        float medianPitch = 0f;
+        float[] midBounds = n > 1 ? new float[n - 1] : new float[0];
+        float[] midAmbiguity = n > 1 ? new float[n - 1] : new float[0];
+        if (n > 1) {
+            float[] pitches = new float[n - 1];
+            for (int j = 0; j < n - 1; j++) {
+                float gap = srcCenter[j + 1] - srcCenter[j];
+                pitches[j] = gap;
+                midBounds[j] = (srcCenter[j] + srcCenter[j + 1]) * 0.5f;
+                midAmbiguity[j] = Math.max(0.5f, gap * FALLBACK_MID_AMBIGUITY_RATIO);
+            }
+            medianPitch = median(pitches);
+        }
+        float outerScale = n > 1 ? Math.max(medianPitch, lineHeight) : lineHeight;
+        float outerHalf = Math.max(2f, outerScale * FALLBACK_OUTER_HALF_RATIO);
+        float[] slotLeft = new float[n];
+        float[] slotRight = new float[n];
+        for (int j = 0; j < n; j++) {
+            slotLeft[j] = j == 0
+                    ? Math.min(srcStart[0], srcCenter[0] - outerHalf)
+                    : midBounds[j - 1];
+            slotRight[j] = j == n - 1
+                    ? Math.max(srcEnd[n - 1], srcCenter[n - 1] + outerHalf)
+                    : midBounds[j];
+        }
         int[] minIdx = new int[n];
         int[] maxIdx = new int[n];
         int[] counts = new int[n];
@@ -404,16 +439,30 @@ public final class OcrTextAligner {
             maxIdx[j] = -1;
         }
         for (int i = 0; i < strokeCount; i++) {
+            float x = strokeCenters[i];
+            if (x < slotLeft[0] || x > slotRight[n - 1]) {
+                return new SpatialResult(null, "mapping_uncovered");
+            }
+            int rawHits = 0;
+            for (int j = 0; j < n; j++) {
+                if (x >= srcStart[j] - 0.5f && x <= srcEnd[j] + 0.5f) {
+                    rawHits++;
+                    if (rawHits > 1) return new SpatialResult(null, "mapping_ambiguous");
+                }
+            }
+            for (int j = 0; j < n - 1; j++) {
+                if (Math.abs(x - midBounds[j]) <= midAmbiguity[j]) {
+                    return new SpatialResult(null, "mapping_ambiguous");
+                }
+            }
             int found = -1;
             for (int j = 0; j < n; j++) {
-                if (strokeCenters[i] >= srcStart[j] - tolerance
-                        && strokeCenters[i] <= srcEnd[j] + tolerance) {
+                if (x >= slotLeft[j] && x <= slotRight[j]) {
                     if (found >= 0) return new SpatialResult(null, "mapping_ambiguous");
                     found = j;
                 }
             }
             if (found < 0) return new SpatialResult(null, "mapping_uncovered");
-            assign[i] = found;
             counts[found]++;
             if (i < minIdx[found]) minIdx[found] = i;
             if (i > maxIdx[found]) maxIdx[found] = i;

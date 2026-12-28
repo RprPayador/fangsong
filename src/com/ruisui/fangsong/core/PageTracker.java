@@ -199,7 +199,6 @@ public final class PageTracker {
         boolean fromEmptyCandidate = hasCandidate(obs);
         if (fromEmptyCandidate) {
             removeCandidate(obs);
-            preserveEmptyActiveAsCandidates();
             if (obs.objects.size() == 1) {
                 return startNewGroup(obs, 0, 1, autoEnabled,
                         "empty-candidate-first-stroke");
@@ -207,7 +206,6 @@ public final class PageTracker {
             return startNewGroup(obs, obs.objects.size(), obs.objects.size(), false,
                     "empty-candidate-loaded-content");
         }
-        preserveEmptyActiveAsCandidates();
         return startNewGroup(obs, obs.objects.size(), obs.objects.size(), false,
                 "new-page-baseline");
     }
@@ -495,8 +493,12 @@ public final class PageTracker {
         aliases.add(a);
     }
 
+    private boolean isProvenEmptyActivePage() {
+        return hasGroup && baseline == 0 && lastSeen == 0 && contentKeys.isEmpty();
+    }
+
     private void preserveEmptyActiveAsCandidates() {
-        if (!hasGroup || !contentKeys.isEmpty()) return;
+        if (!isProvenEmptyActivePage()) return;
         for (Alias a : aliases) recordCandidate(a.wrapper, a.id, a.handle);
     }
 
