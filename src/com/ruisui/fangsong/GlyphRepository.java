@@ -2,35 +2,39 @@ package com.ruisui.fangsong;
 
 import android.content.Context;
 import com.ruisui.fangsong.core.Geom;
-import java.io.ByteArrayOutputStream;
+import com.ruisui.fangsong.core.GlyphLruCache;
+import com.ruisui.fangsong.core.GlyphStreamReader;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.zip.GZIPInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Read-only access to the module's own gzip glyph asset. */
 final class GlyphRepository {
     private final JSONObject root;
+    private final GlyphLruCache cache = new GlyphLruCache(GlyphLruCache.DEFAULT_MAX_ENTRIES);
 
     GlyphRepository(Context appCtx, String modulePackage) throws Exception {
-        InputStream in = null;
-        try {
-            Context mod = appCtx.createPackageContext(modulePackage, 2);
-            in = new GZIPInputStream(mod.getAssets().open("glyphs.txt"));
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            root = new JSONObject(new String(bo.toByteArray(), "UTF-8"));
-        } finally {
-            if (in != null) try { in.close(); } catch (Throwable ignored) {}
+        Context mod = appCtx.createPackageContext(modulePackage, 2);
+        String json;
+        try (InputStream raw = mod.getAssets().open("glyphs.txt")) {
+            json = GlyphStreamReader.readGzipUtf8(raw);
         }
+        root = new JSONObject(json);
+        if (root.length() == 0) throw new IllegalStateException("empty glyph asset");
+    }
+
+    GlyphRepository(InputStream rawGzipStream) throws Exception {
+        String json = GlyphStreamReader.readGzipUtf8(rawGzipStream);
+        root = new JSONObject(json);
         if (root.length() == 0) throw new IllegalStateException("empty glyph asset");
     }
 
     int size() { return root.length(); }
+
+    int cacheSize() { return cache.size(); }
 
     boolean hasGlyph(char ch) {
         JSONArray a = root.optJSONArray(String.valueOf(ch));
@@ -47,9 +51,14 @@ final class GlyphRepository {
     }
 
     List<List<Geom.Point>> getSkeletonGlyph(char ch) {
-        ArrayList<List<Geom.Point>> strokes = new ArrayList<List<Geom.Point>>();
+        List<List<Geom.Point>> cached = cache.get(ch);
+        if (cached != null) return cached;
+
         JSONArray rawStrokes = root.optJSONArray(String.valueOf(ch));
-        if (rawStrokes == null) return strokes;
+        if (rawStrokes == null) return Collections.emptyList();
+
+        ArrayList<List<Geom.Point>> strokes =
+                new ArrayList<List<Geom.Point>>(rawStrokes.length());
         for (int si = 0; si < rawStrokes.length(); si++) {
             JSONArray arr = rawStrokes.optJSONArray(si);
             if (arr == null) continue;
@@ -59,7 +68,7 @@ final class GlyphRepository {
                 ptsArr = arr.optJSONArray(1);
             }
             if (ptsArr == null) continue;
-            ArrayList<Geom.Point> pts = new ArrayList<Geom.Point>();
+            ArrayList<Geom.Point> pts = new ArrayList<Geom.Point>(ptsArr.length());
             for (int k = 0; k < ptsArr.length(); k++) {
                 JSONArray pt = ptsArr.optJSONArray(k);
                 if (pt == null) continue;
@@ -69,11 +78,18 @@ final class GlyphRepository {
                         || Double.isNaN(dy) || Double.isInfinite(dy)) continue;
                 float x = (float) dx;
                 float y = (float) dy;
-                if (!Geom.validPoint(new Geom.Point(x, y))) continue;
-                pts.add(new Geom.Point(x, y));
+                Geom.Point p = new Geom.Point(x, y);
+                if (!Geom.validPoint(p)) continue;
+                pts.add(p);
             }
-            if (pts.size() >= 2) strokes.add(pts);
+            if (pts.size() >= 2) {
+                strokes.add(Collections.unmodifiableList(pts));
+            }
         }
-        return strokes;
+        List<List<Geom.Point>> immutable = strokes.isEmpty()
+                ? Collections.<List<Geom.Point>>emptyList()
+                : Collections.unmodifiableList(strokes);
+        cache.put(ch, immutable);
+        return immutable;
     }
 }

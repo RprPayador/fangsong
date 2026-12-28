@@ -104,6 +104,9 @@ public final class CoreTests {
         testOcrCtcDecoderFloatBuffer();
         testBrushProfileDominantPenName();
         testToolbarThemeSpec();
+        testGlyphStreamReader();
+        testGlyphLruCache();
+        testGlyphPrewarmCoordinator();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -9277,6 +9280,280 @@ public final class CoreTests {
                     PageTracker.HISTORY_REDO, undoEntryGroupId, t.currentGroupId(), true, false);
             checkEq(redoAction, UndoReconcile.Action.CLEAR,
                     "cross-page history redo: UndoReconcile returns CLEAR when groupId mismatches");
+        }
+    }
+
+    private static void testGlyphStreamReader() {
+        // 1. Valid gzip UTF-8 payload decodes cleanly and closes underlying stream.
+        try {
+            String sample = "{\"手\":[[[100,200],[300,400]]]}";
+            java.io.ByteArrayOutputStream gzOut = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzOut)) {
+                gz.write(sample.getBytes("UTF-8"));
+            }
+            final boolean[] closed = new boolean[]{false};
+            java.io.InputStream tracked = new java.io.ByteArrayInputStream(gzOut.toByteArray()) {
+                @Override public void close() throws java.io.IOException {
+                    closed[0] = true;
+                    super.close();
+                }
+            };
+            String decoded = GlyphStreamReader.readGzipUtf8(tracked, 64);
+            checkEq(decoded, sample, "glyph stream: valid gzip UTF-8 decoded");
+            check(closed[0], "glyph stream: underlying stream closed on success");
+        } catch (Throwable t) {
+            check(false, "glyph stream: valid gzip threw " + t);
+        }
+
+        // 2. Invalid gzip header (GZIPInputStream constructor throws) still closes raw stream.
+        final boolean[] badHeaderClosed = new boolean[]{false};
+        java.io.InputStream badHeader = new java.io.ByteArrayInputStream(
+                new byte[]{0x00, 0x01, 0x02, 0x03}) {
+            @Override public void close() throws java.io.IOException {
+                badHeaderClosed[0] = true;
+                super.close();
+            }
+        };
+        boolean threwOnBadHeader = false;
+        try {
+            GlyphStreamReader.readGzipUtf8(badHeader, 64);
+        } catch (java.io.IOException expected) {
+            threwOnBadHeader = true;
+        }
+        check(threwOnBadHeader, "glyph stream: invalid gzip header throws IOException");
+        check(badHeaderClosed[0], "glyph stream: underlying stream closed when GZIPInputStream ctor fails");
+
+        // 3. Mid-stream IOException during read still closes raw stream.
+        final boolean[] midErrorClosed = new boolean[]{false};
+        try {
+            java.io.ByteArrayOutputStream gzOut = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzOut)) {
+                gz.write("{\"中\":[[[1,2],[3,4]]]}".getBytes("UTF-8"));
+            }
+            final byte[] rawBytes = gzOut.toByteArray();
+            java.io.InputStream failingMid = new java.io.InputStream() {
+                private int pos = 0;
+                @Override public int read() throws java.io.IOException {
+                    if (pos >= 12) throw new java.io.IOException("simulated mid-stream failure");
+                    return rawBytes[pos++] & 0xFF;
+                }
+                @Override public void close() {
+                    midErrorClosed[0] = true;
+                }
+            };
+            boolean threwMid = false;
+            try {
+                GlyphStreamReader.readGzipUtf8(failingMid, 64);
+            } catch (java.io.IOException expected) {
+                threwMid = true;
+            }
+            check(threwMid, "glyph stream: mid-stream IO error throws IOException");
+            check(midErrorClosed[0], "glyph stream: underlying stream closed on mid-stream IO error");
+        } catch (Throwable t) {
+            check(false, "glyph stream: mid-stream setup threw " + t);
+        }
+
+        // 4. Default initial buffer capacity is ~8 MiB (>= decompressed 7.46 MiB glyphs.txt).
+        check(GlyphStreamReader.INITIAL_BUFFER_BYTES == 8 * 1024 * 1024,
+                "glyph stream: initial buffer capacity is 8 MiB");
+    }
+
+    private static void testGlyphLruCache() {
+        GlyphLruCache cache = new GlyphLruCache(3);
+        checkEq(cache.maxEntries(), 3, "glyph cache: maxEntries");
+        List<List<Geom.Point>> a = java.util.Collections.unmodifiableList(
+                Arrays.asList(java.util.Collections.unmodifiableList(
+                        Arrays.asList(new Geom.Point(1f, 2f), new Geom.Point(3f, 4f)))));
+        List<List<Geom.Point>> b = java.util.Collections.unmodifiableList(
+                Arrays.asList(java.util.Collections.unmodifiableList(
+                        Arrays.asList(new Geom.Point(5f, 6f), new Geom.Point(7f, 8f)))));
+        List<List<Geom.Point>> c = java.util.Collections.unmodifiableList(
+                Arrays.asList(java.util.Collections.unmodifiableList(
+                        Arrays.asList(new Geom.Point(9f, 10f), new Geom.Point(11f, 12f)))));
+        List<List<Geom.Point>> d = java.util.Collections.unmodifiableList(
+                Arrays.asList(java.util.Collections.unmodifiableList(
+                        Arrays.asList(new Geom.Point(13f, 14f), new Geom.Point(15f, 16f)))));
+
+        cache.put('一', a);
+        cache.put('二', b);
+        cache.put('三', c);
+        checkEq(cache.size(), 3, "glyph cache: size is 3");
+        // Access '一' so '二' becomes least-recently-used.
+        check(cache.get('一') == a, "glyph cache: hit returns exact same immutable reference");
+        cache.put('四', d);
+        checkEq(cache.size(), 3, "glyph cache: bounded at maxEntries");
+        check(cache.get('二') == null, "glyph cache: LRU entry '二' evicted");
+        check(cache.get('一') == a, "glyph cache: recently accessed '一' retained");
+        check(cache.get('三') == c, "glyph cache: '三' retained");
+        check(cache.get('四') == d, "glyph cache: '四' retained");
+        checkEq(GlyphLruCache.DEFAULT_MAX_ENTRIES, 512, "glyph cache: default capacity is 512");
+    }
+
+    private static void testGlyphPrewarmCoordinator() {
+        // 1. One-shot background daemon prewarm succeeds and getOrLoad reuses without reloading.
+        try {
+            final GlyphPrewarmCoordinator<String> coord =
+                    new GlyphPrewarmCoordinator<String>("Test-GlyphPrewarm-1");
+            final java.util.concurrent.atomic.AtomicInteger loadCount =
+                    new java.util.concurrent.atomic.AtomicInteger(0);
+            final java.util.concurrent.CountDownLatch done =
+                    new java.util.concurrent.CountDownLatch(1);
+            final boolean[] ranOnDaemon = new boolean[]{false};
+            final boolean[] reused = new boolean[]{false};
+            boolean started = coord.startPrewarmOnce(
+                    new java.util.concurrent.Callable<String>() {
+                        @Override public String call() {
+                            ranOnDaemon[0] = Thread.currentThread().isDaemon();
+                            loadCount.incrementAndGet();
+                            return "GLYPHS_OK";
+                        }
+                    },
+                    new GlyphPrewarmCoordinator.PrewarmListener<String>() {
+                        @Override public void onPrewarmSuccess(String value, long elapsedMs) {
+                            done.countDown();
+                        }
+                        @Override public void onPrewarmFailure(Throwable error, long elapsedMs) {
+                            done.countDown();
+                        }
+                    });
+            check(started, "glyph prewarm: first startPrewarmOnce returns true");
+            check(!coord.startPrewarmOnce(
+                    new java.util.concurrent.Callable<String>() {
+                        @Override public String call() {
+                            loadCount.incrementAndGet();
+                            return "SECOND";
+                        }
+                    }, null), "glyph prewarm: second startPrewarmOnce is one-shot no-op");
+            check(done.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                    "glyph prewarm: background thread completes");
+            check(ranOnDaemon[0], "glyph prewarm: runs on daemon thread");
+            String result = coord.getOrLoad(
+                    new java.util.concurrent.Callable<String>() {
+                        @Override public String call() {
+                            loadCount.incrementAndGet();
+                            return "ON_DEMAND";
+                        }
+                    },
+                    new GlyphPrewarmCoordinator.LoadListener<String>() {
+                        @Override public void onReusedPrewarmed(String value) { reused[0] = true; }
+                        @Override public void onWaitedForPrewarm(String value, long waitMs) {}
+                        @Override public void onPrewarmFailedRetrying(Throwable e) {}
+                        @Override public void onLoadedOnDemand(String value, long elapsedMs) {}
+                    });
+            checkEq(result, "GLYPHS_OK", "glyph prewarm: getOrLoad returns prewarmed instance");
+            check(reused[0], "glyph prewarm: getOrLoad reused prewarmed instance");
+            checkEq(loadCount.get(), 1, "glyph prewarm: loader invoked exactly once");
+        } catch (Throwable t) {
+            check(false, "glyph prewarm case 1 threw " + t);
+        }
+
+        // 2. Caller arriving while prewarm is in flight waits for single load without duplicate load or deadlock.
+        try {
+            final GlyphPrewarmCoordinator<String> coord =
+                    new GlyphPrewarmCoordinator<String>("Test-GlyphPrewarm-2");
+            final java.util.concurrent.CountDownLatch enteredLoader =
+                    new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.CountDownLatch allowFinish =
+                    new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicInteger loadCount =
+                    new java.util.concurrent.atomic.AtomicInteger(0);
+            final boolean[] waited = new boolean[]{false};
+            final Object externalLock = new Object();
+
+            coord.startPrewarmOnce(
+                    new java.util.concurrent.Callable<String>() {
+                        @Override public String call() throws Exception {
+                            loadCount.incrementAndGet();
+                            enteredLoader.countDown();
+                            allowFinish.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                            return "IN_FLIGHT_RESULT";
+                        }
+                    }, null);
+            check(enteredLoader.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                    "glyph prewarm: loader entered on background thread");
+
+            Thread releaser = new Thread(new Runnable() {
+                @Override public void run() {
+                    try { Thread.sleep(30); } catch (InterruptedException ignored) {}
+                    allowFinish.countDown();
+                }
+            });
+            releaser.setDaemon(true);
+            releaser.start();
+
+            String val;
+            synchronized (externalLock) {
+                val = coord.getOrLoad(
+                        new java.util.concurrent.Callable<String>() {
+                            @Override public String call() {
+                                loadCount.incrementAndGet();
+                                return "DUPLICATE_SHOULD_NOT_RUN";
+                            }
+                        },
+                        new GlyphPrewarmCoordinator.LoadListener<String>() {
+                            @Override public void onReusedPrewarmed(String value) {}
+                            @Override public void onWaitedForPrewarm(String value, long waitMs) {
+                                waited[0] = true;
+                            }
+                            @Override public void onPrewarmFailedRetrying(Throwable e) {}
+                            @Override public void onLoadedOnDemand(String value, long elapsedMs) {}
+                        });
+            }
+            checkEq(val, "IN_FLIGHT_RESULT", "glyph prewarm: caller gets in-flight result");
+            check(waited[0], "glyph prewarm: caller waited on in-flight prewarm");
+            checkEq(loadCount.get(), 1, "glyph prewarm: no duplicate load during concurrent wait");
+        } catch (Throwable t) {
+            check(false, "glyph prewarm case 2 threw " + t);
+        }
+
+        // 3. Prewarm failure is caught on daemon thread and allows subsequent on-demand retry.
+        try {
+            final GlyphPrewarmCoordinator<String> coord =
+                    new GlyphPrewarmCoordinator<String>("Test-GlyphPrewarm-3");
+            final java.util.concurrent.CountDownLatch failedLatch =
+                    new java.util.concurrent.CountDownLatch(1);
+            final boolean[] failureLogged = new boolean[]{false};
+            final boolean[] loadedOnDemand = new boolean[]{false};
+
+            coord.startPrewarmOnce(
+                    new java.util.concurrent.Callable<String>() {
+                        @Override public String call() throws Exception {
+                            throw new java.io.IOException("simulated asset failure");
+                        }
+                    },
+                    new GlyphPrewarmCoordinator.PrewarmListener<String>() {
+                        @Override public void onPrewarmSuccess(String value, long elapsedMs) {
+                            failedLatch.countDown();
+                        }
+                        @Override public void onPrewarmFailure(Throwable error, long elapsedMs) {
+                            failureLogged[0] = (error instanceof java.io.IOException);
+                            failedLatch.countDown();
+                        }
+                    });
+            check(failedLatch.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                    "glyph prewarm: failure callback invoked");
+            check(failureLogged[0], "glyph prewarm: daemon caught IOException");
+            check(coord.peekReady() == null, "glyph prewarm: ready remains null after failure");
+
+            String retryResult = coord.getOrLoad(
+                    new java.util.concurrent.Callable<String>() {
+                        @Override public String call() {
+                            return "RETRY_OK";
+                        }
+                    },
+                    new GlyphPrewarmCoordinator.LoadListener<String>() {
+                        @Override public void onReusedPrewarmed(String value) {}
+                        @Override public void onWaitedForPrewarm(String value, long waitMs) {}
+                        @Override public void onPrewarmFailedRetrying(Throwable e) {}
+                        @Override public void onLoadedOnDemand(String value, long elapsedMs) {
+                            loadedOnDemand[0] = true;
+                        }
+                    });
+            checkEq(retryResult, "RETRY_OK", "glyph prewarm: on-demand retry succeeds after failure");
+            check(loadedOnDemand[0], "glyph prewarm: onLoadedOnDemand callback invoked");
+            checkEq(coord.peekReady(), "RETRY_OK", "glyph prewarm: retry result cached as ready");
+        } catch (Throwable t) {
+            check(false, "glyph prewarm case 3 threw " + t);
         }
     }
 
