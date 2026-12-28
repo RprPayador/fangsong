@@ -241,16 +241,28 @@ public final class Geom {
                 float lineCy = sortedMedian(centers, b.centerY());
                 float lineSize = Math.max(MIN_CELL, sortedMedian(sizes, MIN_CELL));
                 float dy = b.centerY() - lineCy;
+                float absDy = Math.abs(dy);
+                float coreTop = lineCy - lineSize * 0.5f;
                 float coreBottom = lineCy + lineSize * 0.5f;
                 float topGap = b.top - lineBounds.bottom;
+                float bottomGap = lineBounds.top - b.bottom;
                 float coreGap = b.top - coreBottom;
+                float coreAboveGap = coreTop - b.bottom;
                 boolean local = hasLocalContinuity(b, recent, lineSize, minGap);
                 boolean below = dy > lineSize * 0.90f;
+                boolean above = -dy > lineSize * 0.90f;
                 boolean startsLeft = b.centerX() < lineBounds.right - lineSize * 0.50f;
                 boolean farBelow = b.top > coreBottom + Math.max(minGap, lineSize * 0.55f);
+                boolean farAbove = b.bottom < coreTop - Math.max(minGap, lineSize * 0.55f);
                 boolean deepGap = topGap > Math.max(minGap, lineSize * 0.75f);
-                boolean newLine = !local && ((below && (startsLeft || farBelow))
-                        || farBelow || deepGap);
+                boolean deepAboveGap = bottomGap > Math.max(minGap, lineSize * 0.75f);
+                float combinedHeight = Math.max(b.bottom, lineBounds.bottom)
+                        - Math.min(b.top, lineBounds.top);
+                boolean coreSeparated = combinedHeight > lineSize * 1.45f
+                        && ((below && coreGap > lineSize * 0.50f)
+                                || (above && coreAboveGap > lineSize * 0.50f));
+                boolean newLine = !local && ((absDy > lineSize * 0.90f && startsLeft)
+                        || coreSeparated || farBelow || farAbove || deepGap || deepAboveGap);
                 if (newLine) {
                     groups.add(current);
                     current = new ArrayList<T>();
@@ -273,13 +285,16 @@ public final class Geom {
     }
 
     private static boolean hasLocalContinuity(Box b, List<Box> recent, float lineSize, float minGap) {
-        float maxGap = Math.max(minGap * 0.75f, lineSize * 0.90f);
+        float maxGap = Math.min(minGap * 0.60f, lineSize * 0.40f);
+        float maxUnionHeight = lineSize * 1.50f;
         for (int i = recent.size() - 1; i >= 0; i--) {
             Box r = recent.get(i);
             float hOverlap = Math.min(b.right, r.right) - Math.max(b.left, r.left);
             if (hOverlap <= 0f) continue;
             float vGap = Math.max(b.top - r.bottom, r.top - b.bottom);
-            if (vGap <= maxGap) return true;
+            if (vGap <= 0f) return true;
+            float unionHeight = Math.max(b.bottom, r.bottom) - Math.min(b.top, r.top);
+            if (vGap <= maxGap && unionHeight <= maxUnionHeight) return true;
         }
         return false;
     }

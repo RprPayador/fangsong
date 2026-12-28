@@ -21,6 +21,7 @@ import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.HandStyle;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.SelectionMode;
+import com.ruisui.fangsong.core.ToolbarLayoutSpec;
 
 /** A real launcher entry for users who should never need adb to stay safe. */
 public class ControlActivity extends Activity {
@@ -35,13 +36,18 @@ public class ControlActivity extends Activity {
     private boolean currentFormula = false;
     private final Handler handler = new Handler();
 
+    private int dp(float value) {
+        return ToolbarLayoutSpec.dpToPx(value, getResources().getDisplayMetrics().density);
+    }
+
     private TextView text(String value, float size, int color) {
         TextView v = new TextView(this);
         v.setText(value);
         v.setTextSize(size);
         v.setTextColor(color);
         v.setGravity(Gravity.START);
-        v.setPadding(0, 12, 0, 12);
+        int vPad = dp(6f);
+        v.setPadding(0, vPad, 0, vPad);
         return v;
     }
 
@@ -49,11 +55,12 @@ public class ControlActivity extends Activity {
         Button b = new Button(this);
         b.setText(value);
         b.setTextSize(20);
-        b.setMinHeight(120);
+        b.setMinHeight(dp(60f));
         b.setOnClickListener(listener);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        p.setMargins(0, 12, 0, 12);
+        int vMargin = dp(6f);
+        p.setMargins(0, vMargin, 0, vMargin);
         b.setLayoutParams(p);
         return b;
     }
@@ -62,7 +69,7 @@ public class ControlActivity extends Activity {
         super.onCreate(savedInstanceState);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(28 * getResources().getDisplayMetrics().density);
+        int pad = dp(28f);
         content.setPadding(pad, pad, pad, pad);
         content.addView(text("仿宋手写开关", 30, Color.rgb(25, 25, 25)));
         content.addView(text("安全重建最小版：仅作用于三星笔记，自动转换默认关闭。开启后只处理新增中文笔画，连续 2.5 秒无新笔画才转换；不确定时保留原笔迹。", 18,
@@ -182,13 +189,19 @@ public class ControlActivity extends Activity {
         return checkSelfPermission(ControlProtocol.PERMISSION) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** 构造定向投递到三星笔记的控制广播 Intent，避免隐式广播被第三方应用拦截或窃听。 */
+    private Intent newControlIntent(String op) {
+        return new Intent(ControlProtocol.ACTION)
+                .setPackage(ControlProtocol.NOTES_PACKAGE)
+                .putExtra(ControlProtocol.EXTRA_OP, op);
+    }
+
     private void setAuto(boolean enabled) {
         if (!hasControlPermission()) {
             stateView.setText("缺少同签名控制权限，无法发送开关指令。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
+        Intent intent = newControlIntent(enabled ? ControlProtocol.OP_ON : ControlProtocol.OP_OFF);
         stateView.setText(enabled ? "正在请求开启…" : "正在请求关闭…");
         stateView.setTextColor(Color.rgb(25, 25, 25));
         // Sender-side permission is granted by uses-permission in our own
@@ -222,8 +235,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法查询状态。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_STATUS);
+        Intent intent = newControlIntent(ControlProtocol.OP_STATUS);
         // Receiver permission is deliberately null: Notes does not hold and
         // must not be asked to declare this module permission.
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
@@ -263,8 +275,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改笔形。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_INK_STYLE)
+        Intent intent = newControlIntent(ControlProtocol.OP_INK_STYLE)
                 .putExtra(ControlProtocol.EXTRA_VALUE, key);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -293,8 +304,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改字迹候选。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_HAND_STYLE)
+        Intent intent = newControlIntent(ControlProtocol.OP_HAND_STYLE)
                 .putExtra(ControlProtocol.EXTRA_VALUE, key);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -324,8 +334,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改该开关。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, op)
+        Intent intent = newControlIntent(op)
                 .putExtra(ControlProtocol.EXTRA_VALUE, enable);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -351,8 +360,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法修改框选模式。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_SELECTION_MODE)
+        Intent intent = newControlIntent(ControlProtocol.OP_SELECTION_MODE)
                 .putExtra(ControlProtocol.EXTRA_VALUE, key);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -377,8 +385,7 @@ public class ControlActivity extends Activity {
             stateView.setText("缺少同签名控制权限，无法发送撤销指令。");
             return;
         }
-        Intent intent = new Intent(ControlProtocol.ACTION)
-                .putExtra(ControlProtocol.EXTRA_OP, ControlProtocol.OP_UNDO);
+        Intent intent = newControlIntent(ControlProtocol.OP_UNDO);
         stateView.setText("正在撤销最近一次转换…");
         stateView.setTextColor(Color.rgb(25, 25, 25));
         // Same signature-protected ordered broadcast chain; receiverPermission

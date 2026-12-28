@@ -357,12 +357,18 @@ final class OcrRemoteClient implements OcrClient {
     }
 
     private void dropConnection(String reason) {
+        IBinder oldBinder;
         OcrConnection old;
         synchronized (lock) {
+            oldBinder = binder;
             binder = null;
             binding = false;
             old = connection;
             connection = null;
+            clearCache();
+        }
+        if (oldBinder != null) {
+            try { oldBinder.unlinkToDeath(deathRecipient, 0); } catch (Throwable ignored) {}
         }
         if (old != null && appCtx != null) {
             try { appCtx.unbindService(old); } catch (Throwable ignored) {}
