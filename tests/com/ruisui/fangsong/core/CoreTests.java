@@ -4644,6 +4644,38 @@ public final class CoreTests {
                 "v132 toolbar chain: contains false for absent id");
         check(!ToolbarChain.contains(ti, 0) && !ToolbarChain.contains(null, 99),
                 "v132 toolbar chain: contains rejects zero/null");
+        check(!ToolbarChain.contains(ti, -1) && !ToolbarChain.contains(new int[]{-1, 10}, -1),
+                "toolbar chain: contains rejects negative/NO_ID");
+        check(ToolbarChain.appendUnique(c1, -1) == null
+                && ToolbarChain.appendUnique(c1, -42) == null,
+                "toolbar chain: appendUnique rejects negative/NO_ID");
+        check(ToolbarChain.insertAfter(new int[]{10, 20}, 10, 0) == null
+                && ToolbarChain.insertAfter(new int[]{10, 20}, 10, -1) == null
+                && ToolbarChain.insertAfter(new int[]{10, 20}, 10, -7) == null,
+                "toolbar chain: insertAfter rejects zero and negative/NO_ID");
+        check(ToolbarChain.insertAfter(new int[]{-1, 20}, -1, 99)[0] == 99,
+                "toolbar chain: insertAfter ignores non-positive anchor id");
+        check(!ToolbarChain.isValidChain(null)
+                && !ToolbarChain.isValidChain(new int[]{})
+                && !ToolbarChain.isValidChain(new int[]{42}),
+                "toolbar chain: isValidChain rejects null/empty/single-node chain");
+        check(!ToolbarChain.isValidChain(new int[]{10, 0})
+                && !ToolbarChain.isValidChain(new int[]{10, -1})
+                && !ToolbarChain.isValidChain(new int[]{10, 10}),
+                "toolbar chain: isValidChain rejects non-positive or duplicate ids");
+        check(ToolbarChain.isValidChain(new int[]{10, 20})
+                && ToolbarChain.isValidChain(ti),
+                "toolbar chain: isValidChain accepts valid chains of length >= 2");
+        check(ToolbarChain.isValidForContainer(new int[]{10, 99, 20}, new int[]{10, 20, 30}, 99),
+                "toolbar chain: isValidForContainer accepts valid chain with pending new id");
+        check(!ToolbarChain.isValidForContainer(new int[]{10, 99, 88}, new int[]{10, 20, 30}, 99),
+                "toolbar chain: isValidForContainer rejects chain with missing container member");
+        check(!ToolbarChain.isValidForContainer(new int[]{99}, new int[]{10, 20}, 99),
+                "toolbar chain: isValidForContainer rejects single-node chain");
+        check(ToolbarChain.isValidForContainer(new int[]{10, 99, 20}, new int[]{10, 99, 20}, 0),
+                "toolbar chain: isValidForContainer accepts in-place rechain when all ids exist");
+        check(!ToolbarChain.isValidForContainer(new int[]{10, 99, 20}, new int[]{10, 20}, 0),
+                "toolbar chain: isValidForContainer rejects in-place rechain when entry id absent");
         ArrayList<Object> wrapperAliases = new ArrayList<Object>();
         for (int i = 0; i < 76; i++) {
             wrapperAliases.add(i % 2 == 0 ? new FakePage("page-1", 701)
