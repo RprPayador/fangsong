@@ -4502,7 +4502,7 @@ public final class CoreTests {
         }
         check(overStepsRejected, "ocr bounds: ctc timeSteps=4097 rejected");
 
-        // Exact boundary timeSteps = MAX_TIME_STEPS (4096) is accepted.
+        // Exact boundary timeSteps = MAX_TIME_STEPS (4096) is accepted for both float[] and FloatBuffer.
         float[] maxStepsLogits = new float[OcrProtocol.MAX_TIME_STEPS * classes];
         for (int t = 0; t < OcrProtocol.MAX_TIME_STEPS; t++) {
             maxStepsLogits[t * classes] = 0.99f;
@@ -4510,6 +4510,31 @@ public final class CoreTests {
         OcrResult maxStepsRes = OcrCtcDecoder.decode(
                 maxStepsLogits, OcrProtocol.MAX_TIME_STEPS, classes, small);
         checkEq(maxStepsRes.text, "", "ocr bounds: ctc timeSteps=4096 all-blank accepted");
+        OcrResult maxStepsFbRes = OcrCtcDecoder.decode(
+                FloatBuffer.wrap(maxStepsLogits), OcrProtocol.MAX_TIME_STEPS, classes, small);
+        checkEq(maxStepsFbRes.text, "", "ocr bounds: ctc fb timeSteps=4096 all-blank accepted");
+
+        // Overflow guard: expected = (long) timeSteps * classes > Integer.MAX_VALUE rejected on both overloads.
+        List<String> hugeDict = new java.util.AbstractList<String>() {
+            @Override public String get(int index) { return "一"; }
+            @Override public int size() { return 1_000_000; }
+        };
+        int hugeClasses = hugeDict.size() + 2;
+        boolean hugeArrRejected = false;
+        try {
+            OcrCtcDecoder.decode(new float[0], OcrProtocol.MAX_TIME_STEPS, hugeClasses, hugeDict);
+        } catch (IllegalArgumentException expected) {
+            hugeArrRejected = true;
+        }
+        check(hugeArrRejected, "ocr bounds: ctc float[] expected > Integer.MAX_VALUE rejected");
+
+        boolean hugeFbRejected = false;
+        try {
+            OcrCtcDecoder.decode(FloatBuffer.wrap(new float[0]), OcrProtocol.MAX_TIME_STEPS, hugeClasses, hugeDict);
+        } catch (IllegalArgumentException expected) {
+            hugeFbRejected = true;
+        }
+        check(hugeFbRejected, "ocr bounds: ctc FloatBuffer expected > Integer.MAX_VALUE rejected");
     }
 
     // ---------- v118: formula vector tracing, selection modes/batch ----------
