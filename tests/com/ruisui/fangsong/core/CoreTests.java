@@ -27,6 +27,7 @@ public final class CoreTests {
         testPageTracker();
         testPageTrackerWeakRefs();
         testPageTrackerEmptyPredicateAndStateRecovery();
+        testPageTrackerForceBaselineCrossPageIsolation();
         testInkStyles();
         testMixedPlanner();
         testFormulaGate();
@@ -102,6 +103,7 @@ public final class CoreTests {
         testFormulaPrecheckAndMixedFallback();
         testOcrCtcDecoderFloatBuffer();
         testBrushProfileDominantPenName();
+        testToolbarThemeSpec();
         testGlyphStreamReader();
         testGlyphLruCache();
         testGlyphPrewarmCoordinator();
@@ -9139,6 +9141,148 @@ public final class CoreTests {
         check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
     }
 
+    private static void testPageTrackerForceBaselineCrossPageIsolation() {
+        PageTracker.ObjectKey a1 = new PageTracker.ObjectKey("fb-iso-a1", 7001);
+        PageTracker.ObjectKey a2 = new PageTracker.ObjectKey("fb-iso-a2", 7002);
+        PageTracker.ObjectKey a3 = new PageTracker.ObjectKey("fb-iso-a3", 7003);
+
+        // 1. Same-page forceBaseline keeps groupId unchanged and returns pageChanged=false, clearUndo=false.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wA2 = new Object();
+            PageTracker.Decision init = t.onObservation(obs(wA, "fb-same-A", 8001, a1, a2), true);
+            long g1 = init.groupId;
+            PageTracker.Decision fb = t.forceBaseline(wA2, "fb-same-A", 8001, 2, "same-page-fb");
+            check(fb.accepted && !fb.pageChanged && !fb.clearUndo && !fb.scheduleAuto,
+                    "forceBaseline same-page: no pageChanged, no clearUndo, no scheduleAuto");
+            checkEq(fb.groupId, g1, "forceBaseline same-page: groupId unchanged");
+            checkEq(fb.baseline, 2, "forceBaseline same-page: baseline updated");
+            checkEq(fb.lastSeen, 2, "forceBaseline same-page: lastSeen updated");
+            check(t.hasAuthoritativeBaseline(), "forceBaseline same-page: authoritative is true");
+            check(t.matchesActivePage(wA, "fb-same-A", 8001),
+                    "forceBaseline same-page: original wrapper still matches");
+            check(t.matchesActivePage(wA2, "fb-same-A", 8001),
+                    "forceBaseline same-page: new alias wrapper matches");
+        }
+
+        // 2. Cross-page forceBaseline allocates new groupId, clears old aliases,
+        //    returns pageChanged=true, clearUndo=true, scheduleAuto=false,
+        //    and preserves empty active page as candidate.
+        {
+            PageTracker t = new PageTracker();
+            Object wA = new Object();
+            Object wB = new Object();
+            PageTracker.Decision init = t.onObservation(obs(wA, "fb-cross-A", 8011), true);
+            long gA = init.groupId;
+            PageTracker.Decision fb = t.forceBaseline(wB, "fb-cross-B", 8012, 2, "cross-page-fb");
+            check(fb.accepted && fb.pageChanged && fb.clearUndo && !fb.scheduleAuto,
+                    "forceBaseline cross-page: pageChanged=true, clearUndo=true, scheduleAuto=false");
+            check(fb.groupId > gA, "forceBaseline cross-page: groupId incremented");
+            check(!t.matchesActivePage(wA, "fb-cross-A", 8011),
+                    "forceBaseline cross-page: old page alias cleared");
+            check(t.matchesActivePage(wB, "fb-cross-B", 8012),
+                    "forceBaseline cross-page: new page alias active");
+            // Blank old page A was preserved as empty candidate; returning with 1 stroke schedules auto.
+            PageTracker.Decision backA = t.onObservation(obs(wA, "fb-cross-A", 8011, a1), true);
+            check(backA.accepted && backA.pageChanged && backA.scheduleAuto
+                    && "empty-candidate-first-stroke".equals(backA.reason),
+                    "forceBaseline cross-page: blank old page preserved as empty candidate");
+        }
+
+        // 3. After cross-page forceBaseline, passive snapshot of old page with more objects than
+        //    new page baseline does not match new group aliases and never returns scheduleAuto=true.
+        {
+            PageTracker t = new PageTracker();
+            Object wLeft = new Object();
+            Object wRight = new Object();
+            PageTracker.Decision leftInit = t.onObservation(
+                    obs(wLeft, "spread-left", 8021, a1, a2, a3), true);
+            long leftGroup = leftInit.groupId;
+            PageTracker.Decision rightSwitch = t.forceBaseline(
+                    wRight, "spread-right", 8022, 1, "selection-fangsong-switch");
+            check(rightSwitch.pageChanged && rightSwitch.clearUndo && !rightSwitch.scheduleAuto,
+                    "forceBaseline spread: switched to right page cleanly");
+            check(rightSwitch.groupId != leftGroup,
+                    "forceBaseline spread: right page has distinct groupId");
+            check(!t.matchesActivePage(wLeft, "spread-left", 8021),
+                    "forceBaseline spread: left page no longer matches active group");
+
+            // Notes polls left page (3 objects > right baseline 1) with zero new handwriting.
+            PageTracker.Decision pollLeft = t.onObservation(
+                    obs(wLeft, "spread-left", 8021, a1, a2, a3), true);
+            check(pollLeft.accepted && pollLeft.pageChanged && !pollLeft.scheduleAuto,
+                    "forceBaseline spread: polling old page never triggers scheduleAuto");
+            checkEq(pollLeft.baseline, 3, "forceBaseline spread: old page re-baselined at 3");
+            checkEq(pollLeft.lastSeen, 3, "forceBaseline spread: old page lastSeen at 3");
+            checkEq(pollLeft.reason, "new-page-baseline",
+                    "forceBaseline spread: old page isolated as new-page-baseline");
+        }
+
+        // 4. Two-page selection conversion: pre-switch forceBaseline -> commit -> post-commit
+        //    forceBaseline keeps the new groupId stable and returns clearUndo=false.
+        {
+            PageTracker t = new PageTracker();
+            Object wLeft = new Object();
+            Object wRight = new Object();
+            t.onObservation(obs(wLeft, "sel-left", 8031, a1, a2, a3), true);
+            long oldGroup = t.currentGroupId();
+            check(!t.matchesActivePage(wRight, "sel-right", 8032),
+                    "selection two-page: right page initially not active");
+            PageTracker.Decision preSwitch = t.forceBaseline(
+                    wRight, "sel-right", 8032, 2, "selection-fangsong-switch");
+            check(preSwitch.pageChanged && preSwitch.clearUndo && !preSwitch.scheduleAuto,
+                    "selection two-page: pre-switch clears old group undo");
+            long committedGroup = t.currentGroupId();
+            check(committedGroup != oldGroup && committedGroup == preSwitch.groupId,
+                    "selection two-page: pushUndo observes new groupId");
+
+            // Post-commit forceBaseline updates object count on the same right page.
+            PageTracker.Decision postCommit = t.forceBaseline(
+                    wRight, "sel-right", 8032, 5, "selection-fangsong");
+            check(postCommit.accepted && !postCommit.pageChanged && !postCommit.clearUndo
+                    && !postCommit.scheduleAuto,
+                    "selection two-page: post-commit forceBaseline keeps new undo entry");
+            checkEq(postCommit.groupId, committedGroup,
+                    "selection two-page: post-commit groupId remains stable");
+            checkEq(postCommit.baseline, 5, "selection two-page: post-commit baseline updated");
+            checkEq(postCommit.lastSeen, 5, "selection two-page: post-commit lastSeen updated");
+        }
+
+        // 5. Cross-page native history event: forceBaseline switches group, HistoryGuard binds to
+        //    the new group, and UndoReconcile.decide returns CLEAR for the old-group undo entry.
+        {
+            PageTracker t = new PageTracker();
+            HistoryGuard guard = new HistoryGuard();
+            Object wA = new Object();
+            Object wB = new Object();
+            t.onObservation(obs(wA, "hist-A", 8041, a1, a2), true);
+            long undoEntryGroupId = t.currentGroupId();
+
+            PageTracker.Decision adopted = t.forceBaseline(
+                    wB, "hist-B", 8042, 4, "history-" + PageTracker.HISTORY_UNDO);
+            check(adopted.pageChanged && adopted.clearUndo && !adopted.scheduleAuto,
+                    "cross-page history: forceBaseline switches group and signals clearUndo");
+            check(adopted.groupId != undoEntryGroupId,
+                    "cross-page history: adopted groupId differs from old undo entry groupId");
+
+            guard.onHistoryEvent(PageTracker.HISTORY_UNDO, adopted.groupId);
+            check(guard.isSuppressedFor(adopted.groupId),
+                    "cross-page history: HistoryGuard suppresses new target group");
+            check(!guard.isSuppressedFor(undoEntryGroupId),
+                    "cross-page history: HistoryGuard not bound to stale old group");
+
+            UndoReconcile.Action action = UndoReconcile.decide(
+                    PageTracker.HISTORY_UNDO, undoEntryGroupId, t.currentGroupId(), false, false);
+            checkEq(action, UndoReconcile.Action.CLEAR,
+                    "cross-page history: UndoReconcile returns CLEAR when groupId mismatches");
+            UndoReconcile.Action redoAction = UndoReconcile.decide(
+                    PageTracker.HISTORY_REDO, undoEntryGroupId, t.currentGroupId(), true, false);
+            checkEq(redoAction, UndoReconcile.Action.CLEAR,
+                    "cross-page history redo: UndoReconcile returns CLEAR when groupId mismatches");
+        }
+    }
+
     private static void testGlyphStreamReader() {
         // 1. Valid gzip UTF-8 payload decodes cleanly and closes underlying stream.
         try {
@@ -9661,6 +9805,96 @@ public final class CoreTests {
                 "precheck edge: over-limit fallback converts only CJK");
         checkEq(countLatexCalls(overFallback.calls), 0,
                 "precheck edge: over-limit fallback never calls HME");
+    }
+
+    private static void testToolbarThemeSpec() {
+        // 1. Light and dark palettes are distinct, opaque, and cover all popup surfaces/text roles.
+        ToolbarThemeSpec.Palette light = ToolbarThemeSpec.palette(false);
+        ToolbarThemeSpec.Palette dark = ToolbarThemeSpec.palette(true);
+        check(light != null && dark != null, "toolbar theme: palettes non-null");
+        check(light == ToolbarThemeSpec.LIGHT, "toolbar theme: palette(false) returns LIGHT");
+        check(dark == ToolbarThemeSpec.DARK, "toolbar theme: palette(true) returns DARK");
+        check(light.panelBg != dark.panelBg, "toolbar theme: panelBg differs between light and dark");
+        check(light.windowBg != dark.windowBg, "toolbar theme: windowBg differs between light and dark");
+        check(light.rowBg != dark.rowBg, "toolbar theme: rowBg differs between light and dark");
+        check(light.titleText != dark.titleText, "toolbar theme: titleText differs between light and dark");
+        check(light.bodyText != dark.bodyText, "toolbar theme: bodyText differs between light and dark");
+        check(light.selectedText != dark.selectedText, "toolbar theme: selectedText differs between light and dark");
+        check(light.unselectedText != dark.unselectedText, "toolbar theme: unselectedText differs between light and dark");
+        check(dark.panelBg != 0xFFFFFFFF && dark.windowBg != 0xFFFFFFFF && dark.rowBg != 0xFFFAFAFA,
+                "toolbar theme: dark surfaces must not use light constants");
+        check((dark.panelBg >>> 24) == 0xFF && (dark.titleText >>> 24) == 0xFF
+                && (dark.bodyText >>> 24) == 0xFF && (dark.selectedText >>> 24) == 0xFF,
+                "toolbar theme: dark palette colors are fully opaque");
+        check(dark.titleText != dark.panelBg && dark.bodyText != dark.rowBg
+                && dark.selectedText != dark.unselectedText,
+                "toolbar theme: dark palette maintains contrast and selection distinction");
+
+        // 2. Host native probe takes precedence over Android context night mode.
+        check(ToolbarThemeSpec.resolveDark(Boolean.TRUE, false),
+                "toolbar theme: native dark overrides light context");
+        check(!ToolbarThemeSpec.resolveDark(Boolean.FALSE, true),
+                "toolbar theme: native light overrides dark context");
+        check(ToolbarThemeSpec.resolveDark(null, true),
+                "toolbar theme: null native probe falls back to dark context");
+        check(!ToolbarThemeSpec.resolveDark(null, false),
+                "toolbar theme: null native probe falls back to light context");
+
+        // 3. Configuration change filter preserves native probe across non-theme changes.
+        int nightNo = 0x10;  // Configuration.UI_MODE_NIGHT_NO
+        int nightYes = 0x20; // Configuration.UI_MODE_NIGHT_YES
+        check(!ToolbarThemeSpec.shouldResetNativeProbe(nightNo, nightNo),
+                "toolbar theme: rotation/split/font change in light mode keeps native probe");
+        check(!ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightYes),
+                "toolbar theme: rotation/split/font change in dark mode keeps native probe");
+        check(ToolbarThemeSpec.shouldResetNativeProbe(nightNo, nightYes),
+                "toolbar theme: light->dark night mask change triggers reprobe");
+        check(ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightNo),
+                "toolbar theme: dark->light night mask change triggers reprobe");
+
+        // 4. IconLoadGate cooldown retry and ready short-circuit.
+        ToolbarThemeSpec.IconLoadGate gate = new ToolbarThemeSpec.IconLoadGate();
+        checkEq(gate.retryCooldownMs(), ToolbarThemeSpec.DEFAULT_RETRY_COOLDOWN_MS,
+                "toolbar icon gate: default cooldown is 5000ms");
+        check(gate.shouldAttempt(false, false, 0L),
+                "toolbar icon gate: initial attempt at t=0 allowed");
+        gate.recordResult(false, false, 0L);
+        check(!gate.shouldAttempt(false, false, 0L),
+                "toolbar icon gate: immediate retry after failure suppressed");
+        check(!gate.shouldAttempt(false, false, 4999L),
+                "toolbar icon gate: retry inside cooldown suppressed");
+        check(gate.shouldAttempt(false, false, 5000L),
+                "toolbar icon gate: retry at cooldown boundary allowed");
+
+        // Partial load (light loaded, dark still missing) retries after cooldown.
+        gate.recordResult(true, false, 5000L);
+        check(!gate.shouldAttempt(true, false, 9999L),
+                "toolbar icon gate: partial load suppressed inside cooldown");
+        check(gate.shouldAttempt(true, false, 10000L),
+                "toolbar icon gate: partial load allowed after cooldown");
+
+        // Backward clock jump does not stall retry forever.
+        gate.recordResult(false, true, 20000L);
+        check(gate.shouldAttempt(false, true, 15000L),
+                "toolbar icon gate: backward clock allows retry");
+
+        // Once both bitmaps are ready, gate immediately short-circuits.
+        gate.recordResult(true, true, 20000L);
+        check(!gate.shouldAttempt(true, true, 20000L),
+                "toolbar icon gate: both ready short-circuits immediately");
+        check(!gate.shouldAttempt(true, true, 999999L),
+                "toolbar icon gate: both ready stays short-circuited");
+
+        // If a bitmap is later recycled, cleared failure state allows immediate recovery.
+        check(gate.shouldAttempt(true, false, 20001L),
+                "toolbar icon gate: recycled bitmap after success recovers immediately");
+
+        // Negative cooldown clamps safely to 0.
+        ToolbarThemeSpec.IconLoadGate zeroGate = new ToolbarThemeSpec.IconLoadGate(-100L);
+        checkEq(zeroGate.retryCooldownMs(), 0L, "toolbar icon gate: negative cooldown clamped to 0");
+        zeroGate.recordResult(false, false, 100L);
+        check(zeroGate.shouldAttempt(false, false, 100L),
+                "toolbar icon gate: zero cooldown allows immediate retry");
     }
 
     private static void checkOcrResultEq(OcrResult actual, OcrResult expected, String label) {

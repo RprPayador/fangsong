@@ -38,11 +38,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.ConversionSettings;
 import com.ruisui.fangsong.core.PanelLayout;
 import com.ruisui.fangsong.core.ToolbarEntryModel;
 import com.ruisui.fangsong.core.ToolbarLayoutSpec;
+import com.ruisui.fangsong.core.ToolbarThemeSpec;
 import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.Geom;
 import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
@@ -189,7 +191,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final String TOOLBAR_ICON_ASSET_DARK = "icons/toolbar_d_dark.png";
     static volatile Bitmap toolbarIconLightBitmap;
     static volatile Bitmap toolbarIconDarkBitmap;
-    static volatile boolean toolbarIconAssetsAttempted = false;
+    static final ToolbarThemeSpec.IconLoadGate toolbarIconLoadGate =
+            new ToolbarThemeSpec.IconLoadGate();
     static final String TOOLBAR_ENTRY_TAG = "fangsong_selection_entry";
     static final String TOOLBAR_MAIN_TAG = "fangsong_entry_main";
     static final String TOOLBAR_DETAIL_TAG = "fangsong_entry_detail";
@@ -268,20 +271,40 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean isValidBitmap(Bitmap bmp) {
+        return bmp != null && !bmp.isRecycled();
+    }
+
     private static void ensureToolbarIconBitmapsLoaded(Context ctx) {
-        if (toolbarIconAssetsAttempted || ctx == null) return;
-        toolbarIconAssetsAttempted = true;
+        if (ctx == null) return;
+        boolean lightReady = isValidBitmap(toolbarIconLightBitmap);
+        boolean darkReady = isValidBitmap(toolbarIconDarkBitmap);
+        long nowMs = SystemClock.uptimeMillis();
+        if (!toolbarIconLoadGate.shouldAttempt(lightReady, darkReady, nowMs)) return;
         try {
             Context mod = ctx.createPackageContext(MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY);
-            toolbarIconLightBitmap = decodeModuleAssetBitmap(mod, TOOLBAR_ICON_ASSET_LIGHT);
-            toolbarIconDarkBitmap = decodeModuleAssetBitmap(mod, TOOLBAR_ICON_ASSET_DARK);
+            if (!lightReady) {
+                Bitmap decoded = decodeModuleAssetBitmap(mod, TOOLBAR_ICON_ASSET_LIGHT);
+                if (isValidBitmap(decoded)) toolbarIconLightBitmap = decoded;
+            }
+            if (!darkReady) {
+                Bitmap decoded = decodeModuleAssetBitmap(mod, TOOLBAR_ICON_ASSET_DARK);
+                if (isValidBitmap(decoded)) toolbarIconDarkBitmap = decoded;
+            }
+            lightReady = isValidBitmap(toolbarIconLightBitmap);
+            darkReady = isValidBitmap(toolbarIconDarkBitmap);
+            toolbarIconLoadGate.recordResult(lightReady, darkReady, nowMs);
             log("toolbar: icon D assets loaded light="
-                    + (toolbarIconLightBitmap != null ? toolbarIconLightBitmap.getWidth() + "x"
+                    + (lightReady ? toolbarIconLightBitmap.getWidth() + "x"
                             + toolbarIconLightBitmap.getHeight() : "null")
                     + " dark="
-                    + (toolbarIconDarkBitmap != null ? toolbarIconDarkBitmap.getWidth() + "x"
+                    + (darkReady ? toolbarIconDarkBitmap.getWidth() + "x"
                             + toolbarIconDarkBitmap.getHeight() : "null"));
         } catch (Throwable t) {
+            toolbarIconLoadGate.recordResult(
+                    isValidBitmap(toolbarIconLightBitmap),
+                    isValidBitmap(toolbarIconDarkBitmap),
+                    nowMs);
             log("toolbar: icon D asset load fallback: "
                     + t.getClass().getSimpleName() + ": " + t.getMessage());
         }
@@ -301,14 +324,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
-    private static boolean isContextNightMode(Context ctx) {
-        if (ctx == null) return false;
+    private static int readContextNightMask(Context ctx) {
+        if (ctx == null) return 0;
         try {
-            int uiMode = ctx.getResources().getConfiguration().uiMode;
-            return (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            return ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         } catch (Throwable ignored) {
-            return false;
+            return 0;
         }
+    }
+
+    private static boolean isContextNightMode(Context ctx) {
+        return readContextNightMask(ctx) == Configuration.UI_MODE_NIGHT_YES;
     }
 
     /** Detects dark toolbar theme from Notes' own inflated native ImageView tint. */
@@ -336,6 +362,41 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return null;
     }
 
+    /** Detects dark toolbar theme from neighboring native toolbar children in mItemContainer. */
+    private static Boolean detectDarkToolbarFromContainer(ViewGroup container) {
+        if (container == null) return null;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child == null || TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+            Boolean found = detectDarkToolbarFromNativeView(child);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** Syncs toolbar entry icon theme in-place and triggers cooldown-gated icon recovery. */
+    private static void syncToolbarEntryTheme(View entry, ViewGroup container, Boolean detectedDark) {
+        if (entry == null) return;
+        Boolean dark = detectedDark;
+        if (dark == null) {
+            ViewGroup parent = container;
+            if (parent == null && entry.getParent() instanceof ViewGroup) {
+                parent = (ViewGroup) entry.getParent();
+            }
+            dark = detectDarkToolbarFromContainer(parent);
+        }
+        ensureToolbarIconBitmapsLoaded(entry.getContext());
+        View icon = entry.findViewWithTag(TOOLBAR_ICON_TAG);
+        if (icon instanceof ConversionIconView) {
+            ConversionIconView iconView = (ConversionIconView) icon;
+            if (dark != null) {
+                iconView.setNativeDarkToolbar(dark);
+            } else {
+                iconView.refreshTheme();
+            }
+        }
+    }
+
     static final class ConversionIconView extends View {
         private static final int LIGHT_ON_PILL = 0x1C1F8A7B;
         private static final int DARK_ON_PILL = 0x2841C3B0;
@@ -354,6 +415,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         private final RectF pillRect = new RectF();
         private boolean enabledState = true;
         private Boolean nativeDarkToolbar;
+        private int lastNightMask;
 
         ConversionIconView(Context context) {
             super(context);
@@ -362,11 +424,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
             setFocusable(true);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             setTag(TOOLBAR_ICON_TAG);
+            lastNightMask = readContextNightMask(context);
             ensureToolbarIconBitmapsLoaded(context);
         }
 
         void setNativeDarkToolbar(Boolean dark) {
             nativeDarkToolbar = dark;
+            fallbackIcon.setColor(resolveFallbackColor());
+            invalidate();
+        }
+
+        void refreshTheme() {
+            fallbackIcon.setColor(resolveFallbackColor());
             invalidate();
         }
 
@@ -381,9 +450,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
             invalidate();
         }
 
-        private boolean isDarkTheme() {
-            if (nativeDarkToolbar != null) return nativeDarkToolbar.booleanValue();
-            return isContextNightMode(getContext());
+        boolean isDarkTheme() {
+            return ToolbarThemeSpec.resolveDark(nativeDarkToolbar, isContextNightMode(getContext()));
         }
 
         private int resolveFallbackColor() {
@@ -394,7 +462,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
         @Override protected void onConfigurationChanged(Configuration newConfig) {
             super.onConfigurationChanged(newConfig);
-            nativeDarkToolbar = null;
+            int currentNightMask = newConfig != null
+                    ? (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    : readContextNightMask(getContext());
+            if (ToolbarThemeSpec.shouldResetNativeProbe(lastNightMask, currentNightMask)) {
+                lastNightMask = currentNightMask;
+                View entry = resolveToolbarEntryView(this);
+                ViewGroup toolbarContainer = (entry != null && entry.getParent() instanceof ViewGroup)
+                        ? (ViewGroup) entry.getParent() : null;
+                nativeDarkToolbar = detectDarkToolbarFromContainer(toolbarContainer);
+            }
+            ensureToolbarIconBitmapsLoaded(getContext());
+            fallbackIcon.setColor(resolveFallbackColor());
             invalidate();
         }
 
@@ -804,18 +883,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 // genuine user addition arrives.
                 cancelPendingLocked();
                 clearPendingAddedLocked();
-                historyGuard.onHistoryEvent(historyType, pageTracker.currentGroupId());
                 int restored = publicObjectCount(pageObj);
-                if (restored < 0) restored = lastSeenSize;
+                if (restored < 0) restored = Math.max(0, lastSeenSize);
                 page = pageObj;
                 String histId = pageIdOf(pageObj);
-                if (histId != null) lastPageId = histId;
                 PageTracker.Decision adopted = pageTracker.forceBaseline(pageObj, histId,
                         pageRuntimeHandleOf(pageObj), restored, "history-" + historyType);
+                if (histId != null || adopted.pageChanged) lastPageId = histId;
+                historyGuard.onHistoryEvent(historyType, adopted.groupId);
                 autoBaseline = adopted.baseline;
                 lastSeenSize = adopted.lastSeen;
+                if (adopted.pageChanged) {
+                    pageTypography.ensureGroup(adopted.groupId);
+                }
                 refreshLastListForceLocked();
                 pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
+                if (adopted.clearUndo && !undoStack.isEmpty()) {
+                    undoStack.clear();
+                    log("history: page group changed; cleared in-memory undo");
+                }
                 reconcileUndoAfterHistoryLocked(historyType);
                 log("history: type=" + historyType + " restored=" + restored
                         + " baseline=" + adopted.baseline + " auto suppressed"
@@ -2410,6 +2496,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (existingCount == 1 && existingEntry != null) {
             int existingId = existingEntry.getId();
             if (verticalList || (existingId > 0 && ToolbarChain.contains(chain, existingId))) {
+                Boolean containerDark = detectDarkToolbarFromContainer(container);
+                syncToolbarEntryTheme(existingEntry, container, containerDark);
                 synchronized (lock) {
                     pruneToolbarButtonsLocked();
                     boolean tracked = false;
@@ -2423,6 +2511,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     if (existingId > 0) recordOwnedToolbarViewIdLocked(existingId);
                     recordToolbarPresenterLocked(existingEntry, manager);
                     updateToolbarButtonTextsLocked();
+                    if (detailPopupRef != null) refreshPanelLocked();
                 }
                 return;
             }
@@ -2454,6 +2543,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         logT("toolbar rechain updateGapMargin", t);
                     }
                 }
+                Boolean containerDark = detectDarkToolbarFromContainer(container);
+                syncToolbarEntryTheme(existingEntry, container, containerDark);
                 synchronized (lock) {
                     pruneToolbarButtonsLocked();
                     boolean tracked = false;
@@ -2467,6 +2558,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     recordOwnedToolbarViewIdLocked(existingId);
                     recordToolbarPresenterLocked(existingEntry, manager);
                     updateToolbarButtonTextsLocked();
+                    if (detailPopupRef != null) refreshPanelLocked();
                     log("toolbar: entry rechained container="
                             + container.getClass().getSimpleName()
                             + " chainIds=" + rechained.length
@@ -2537,6 +2629,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         // Inspect Notes' native toolbar item tint before clearing its children
         // so our icon matches Samsung Notes' exact light/dark toolbar theme.
         Boolean nativeDarkToolbar = detectDarkToolbarFromNativeView(entry);
+        if (nativeDarkToolbar == null) {
+            nativeDarkToolbar = detectDarkToolbarFromContainer(container);
+        }
         clearDescendantIds(entry);
         entry.setId(id);
         entry.setTag(TOOLBAR_ENTRY_TAG);
@@ -2928,6 +3023,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean resolvePanelDarkTheme(View anchor) {
+        if (anchor != null) {
+            View icon = anchor.findViewWithTag(TOOLBAR_ICON_TAG);
+            if (icon instanceof ConversionIconView) {
+                return ((ConversionIconView) icon).isDarkTheme();
+            }
+            ViewGroup parent = anchor.getParent() instanceof ViewGroup
+                    ? (ViewGroup) anchor.getParent() : null;
+            Boolean detected = detectDarkToolbarFromContainer(parent);
+            return ToolbarThemeSpec.resolveDark(detected, isContextNightMode(anchor.getContext()));
+        }
+        return isContextNightMode(appCtx);
+    }
+
     /** Settings panel anchored to the real toolbar item. */
     private static void showDetailPanelLocked() {
         showDetailPanelLocked(null);
@@ -2955,17 +3064,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return;
         }
         markActiveToolbarEntryLocked(anchor);
+        syncToolbarEntryTheme(anchor, null, null);
         // Always dismiss any previous popup instance before constructing a new one.
         dismissDetailPanelLocked(false);
 
         Context ctx = anchor.getContext();
+        boolean darkTheme = resolvePanelDarkTheme(anchor);
+        ToolbarThemeSpec.Palette palette = ToolbarThemeSpec.palette(darkTheme);
         float density = ctx.getResources().getDisplayMetrics().density;
         int margin = Math.round(8f * density);
         int gap = Math.round(8f * density);
         LinearLayout panel = new LinearLayout(ctx);
         panel.setTag(PANEL_CONTENT_TAG);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(0xFFFFFFFF);
+        panel.setBackgroundColor(palette.panelBg);
         panel.setClickable(true);
         int pad = Math.round(8f * density);
         panel.setPadding(pad, pad, pad, pad);
@@ -2975,22 +3087,22 @@ public class FangSongModule implements IXposedHookLoadPackage {
         title.setText(ConversionSettings.PANEL_TITLE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_TITLE_SP);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(0xFF212121);
+        title.setTextColor(palette.titleText);
         title.setGravity(Gravity.CENTER_VERTICAL);
         int titlePad = Math.round(6f * density);
         title.setPadding(titlePad, titlePad, titlePad, titlePad);
         panel.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        addPanelToggleRow(panel, ConversionSettings.KEY_ENABLED, "\u603b\u5f00\u5173");
-        addPanelToggleRow(panel, ConversionSettings.KEY_AUTO, "\u81ea\u52a8\u505c\u7b14\u8f6c\u6362");
-        addPanelToggleRow(panel, ConversionSettings.KEY_FORMULA, "\u516c\u5f0f\u8f6c\u6362");
-        addPanelToggleRow(panel, ConversionSettings.KEY_SELECTION, "\u9009\u533a\u8f6c\u6362");
-        addPanelToolRow(panel);
+        addPanelToggleRow(panel, ConversionSettings.KEY_ENABLED, "\u603b\u5f00\u5173", palette);
+        addPanelToggleRow(panel, ConversionSettings.KEY_AUTO, "\u81ea\u52a8\u505c\u7b14\u8f6c\u6362", palette);
+        addPanelToggleRow(panel, ConversionSettings.KEY_FORMULA, "\u516c\u5f0f\u8f6c\u6362", palette);
+        addPanelToggleRow(panel, ConversionSettings.KEY_SELECTION, "\u9009\u533a\u8f6c\u6362", palette);
+        addPanelToolRow(panel, palette);
 
         ScrollView scrollView = new ScrollView(ctx);
         scrollView.setFillViewport(true);
         scrollView.setVerticalScrollBarEnabled(true);
-        scrollView.setBackgroundColor(0xFFFFFFFF);
+        scrollView.setBackgroundColor(palette.panelBg);
         scrollView.addView(panel, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -3025,7 +3137,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             popup.setOutsideTouchable(true);
             popup.setTouchable(true);
             popup.setClippingEnabled(true);
-            popup.setBackgroundDrawable(new ColorDrawable(0xFFFFFFFF));
+            popup.setBackgroundDrawable(new ColorDrawable(palette.windowBg));
             popup.setOnDismissListener(new PopupWindow.OnDismissListener() {
                 @Override public void onDismiss() {
                     synchronized (lock) {
@@ -3071,23 +3183,25 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 + " pos=" + pos[0] + "," + pos[1]
                 + " area=" + area.left + "," + area.top + "," + area.right + "," + area.bottom
                 + " anchor=" + anchor.getWidth() + "x" + anchor.getHeight()
-                + " horizontal=" + horizontalToolbar);
+                + " horizontal=" + horizontalToolbar
+                + " dark=" + darkTheme);
     }
 
-    private static void addPanelToggleRow(LinearLayout panel, final String key, String label) {
+    private static void addPanelToggleRow(LinearLayout panel, final String key, String label,
+            ToolbarThemeSpec.Palette palette) {
         final Context ctx = panel.getContext();
         float density = ctx.getResources().getDisplayMetrics().density;
         TextView row = new TextView(ctx);
         row.setTag(key);
         row.setText(conversionSettings.panelRowText(key));
         row.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_ROW_SP);
-        row.setTextColor(0xFF212121);
+        row.setTextColor(palette.bodyText);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(Math.round(ToolbarLayoutSpec.PANEL_ROW_MIN_DP * density));
         int pad = Math.round(10f * density);
         row.setPadding(pad, pad, pad, pad);
         row.setClickable(true);
-        row.setBackgroundColor(0xFFFAFAFA);
+        row.setBackgroundColor(palette.rowBg);
         row.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 synchronized (lock) {
@@ -3102,7 +3216,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
-    private static void addPanelToolRow(LinearLayout panel) {
+    private static void addPanelToolRow(LinearLayout panel, ToolbarThemeSpec.Palette palette) {
         final Context ctx = panel.getContext();
         float density = ctx.getResources().getDisplayMetrics().density;
         int minH = Math.round(ToolbarLayoutSpec.PANEL_ROW_MIN_DP * density);
@@ -3111,12 +3225,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(minH);
-        row.setBackgroundColor(0xFFFAFAFA);
+        row.setBackgroundColor(palette.rowBg);
         int pad = Math.round(8f * density);
         TextView label = new TextView(ctx);
         label.setText("\u9009\u533a\u65b9\u5f0f");
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_ROW_SP);
-        label.setTextColor(0xFF212121);
+        label.setTextColor(palette.bodyText);
         label.setPadding(pad, 0, pad, 0);
         final TextView rect = new TextView(ctx);
         rect.setTag(PREF_RECT_TAG);
@@ -3134,7 +3248,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         lasso.setMinimumWidth(Math.round(72f * density));
         lasso.setPadding(pad, pad, pad, pad);
         lasso.setClickable(true);
-        applyPreferredOptionStyle(rect, lasso);
+        applyPreferredOptionStyle(rect, lasso, palette);
         rect.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 synchronized (lock) {
@@ -3162,16 +3276,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
-    private static void applyPreferredOptionStyle(TextView rect, TextView lasso) {
+    private static void applyPreferredOptionStyle(TextView rect, TextView lasso,
+            ToolbarThemeSpec.Palette palette) {
         boolean isRect = ConversionSettings.TOOL_RECT.equals(conversionSettings.preferred);
         if (rect != null) {
             rect.setText((isRect ? "\u25cf " : "\u25cb ") + "\u77e9\u5f62");
-            rect.setTextColor(isRect ? 0xFF1B5E20 : 0xFF616161);
+            rect.setTextColor(isRect ? palette.selectedText : palette.unselectedText);
             rect.setSelected(isRect);
         }
         if (lasso != null) {
             lasso.setText((isRect ? "\u25cb " : "\u25cf ") + "\u5957\u7d22");
-            lasso.setTextColor(isRect ? 0xFF616161 : 0xFF1B5E20);
+            lasso.setTextColor(isRect ? palette.unselectedText : palette.selectedText);
             lasso.setSelected(!isRect);
         }
     }
@@ -3190,13 +3305,22 @@ public class FangSongModule implements IXposedHookLoadPackage {
             toolbarEntryModel.closeDetails();
             return;
         }
+        View anchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
+        boolean darkTheme = resolvePanelDarkTheme(anchor);
+        ToolbarThemeSpec.Palette palette = ToolbarThemeSpec.palette(darkTheme);
         View content = popup.getContentView();
+        if (content instanceof ScrollView) {
+            content.setBackgroundColor(palette.panelBg);
+        }
         View panelView = content == null ? null : content.findViewWithTag(PANEL_CONTENT_TAG);
         if (panelView == null && content instanceof ScrollView
                 && ((ScrollView) content).getChildCount() > 0) {
             panelView = ((ScrollView) content).getChildAt(0);
         }
         if (panelView == null) panelView = content;
+        if (panelView != null) {
+            panelView.setBackgroundColor(palette.panelBg);
+        }
         if (panelView instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) panelView;
             for (int i = 0; i < group.getChildCount(); i++) {
@@ -3204,9 +3328,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 Object tag = child.getTag();
                 if (!(tag instanceof String)) continue;
                 String key = (String) tag;
-                if (PANEL_TITLE_TAG.equals(key)) continue;
+                if (PANEL_TITLE_TAG.equals(key)) {
+                    if (child instanceof TextView) {
+                        ((TextView) child).setTextColor(palette.titleText);
+                    }
+                    continue;
+                }
                 if (ConversionSettings.KEY_PREFERRED.equals(key) && child instanceof ViewGroup) {
                     ViewGroup row = (ViewGroup) child;
+                    row.setBackgroundColor(palette.rowBg);
                     TextView rect = null;
                     TextView lasso = null;
                     for (int j = 0; j < row.getChildCount(); j++) {
@@ -3216,18 +3346,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         } else if (PREF_LASSO_TAG.equals(opt.getTag())
                                 && opt instanceof TextView) {
                             lasso = (TextView) opt;
+                        } else if (opt instanceof TextView) {
+                            ((TextView) opt).setTextColor(palette.bodyText);
                         }
                     }
-                    applyPreferredOptionStyle(rect, lasso);
+                    applyPreferredOptionStyle(rect, lasso, palette);
                 } else if (child instanceof TextView) {
-                    ((TextView) child).setText(conversionSettings.panelRowText(key));
+                    TextView rowView = (TextView) child;
+                    rowView.setText(conversionSettings.panelRowText(key));
+                    rowView.setTextColor(palette.bodyText);
+                    rowView.setBackgroundColor(palette.rowBg);
                 }
             }
         }
         log("settings: panel refreshed enabled=" + conversionSettings.enabled
                 + " auto=" + conversionSettings.auto + " formula=" + conversionSettings.formula
                 + " selection=" + conversionSettings.selection
-                + " preferred=" + conversionSettings.preferred);
+                + " preferred=" + conversionSettings.preferred
+                + " dark=" + darkTheme);
     }
 
     private static void detachDetailPopupAnchorListenerLocked() {
@@ -3286,6 +3422,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 entry.setContentDescription(description);
                 entry.setSelected(conversionSettings.enabled);
                 entry.setAlpha(1f);
+                syncToolbarEntryTheme(entry, null, null);
                 View mainV = entry.findViewWithTag(TOOLBAR_MAIN_TAG);
                 View detailV = entry.findViewWithTag(TOOLBAR_DETAIL_TAG);
                 applyToolbarEntryStyle(mainV instanceof TextView ? (TextView) mainV : null,
@@ -3556,8 +3693,26 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         ensureGlyphsLocked();
         page = pageObj;
-        if (id != null) lastPageId = id;
         refreshLastListForceLocked();
+        if (!pageTracker.matchesActivePage(pageObj, id, handle)) {
+            int preCount = livePageCountLocked();
+            PageTracker.Decision switched = pageTracker.forceBaseline(
+                    pageObj, id, handle, preCount, "selection-" + mode + "-switch");
+            autoBaseline = switched.baseline;
+            lastSeenSize = switched.lastSeen;
+            if (id != null || switched.pageChanged) lastPageId = id;
+            if (switched.pageChanged) {
+                cancelPendingLocked();
+                clearPendingAddedLocked();
+            }
+            pageTypography.ensureGroup(switched.groupId);
+            if (switched.clearUndo && !undoStack.isEmpty()) {
+                undoStack.clear();
+                log("selection: page group changed; cleared in-memory undo");
+            }
+        } else if (id != null) {
+            lastPageId = id;
+        }
         modifying = true;
         try {
             SelectionBatch.Result<Object> result = convertSelectionLocked(liveSelected, mode);
