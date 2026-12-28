@@ -97,6 +97,18 @@ public final class Geom {
         return !Float.isNaN(v) && !Float.isInfinite(v);
     }
 
+    /** Validates that a raw host point array has at least 2 non-null points. */
+    public static void requireValidPointArray(Object[] pts) {
+        if (pts == null || pts.length < 2) {
+            throw new IllegalStateException("invalid original stroke points");
+        }
+        for (int i = 0; i < pts.length; i++) {
+            if (pts[i] == null) {
+                throw new IllegalStateException("null point in original stroke at index " + i);
+            }
+        }
+    }
+
     public static boolean validPoint(Point p) {
         return p != null && finite(p.x) && finite(p.y)
                 && Math.abs(p.x) <= MAX_COORD && Math.abs(p.y) <= MAX_COORD;

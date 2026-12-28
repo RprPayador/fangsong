@@ -57,6 +57,7 @@ import com.ruisui.fangsong.core.SelectionPolicy;
 import com.ruisui.fangsong.core.FormulaGate;
 import com.ruisui.fangsong.core.FormulaSizing;
 import com.ruisui.fangsong.core.GlyphRenderer;
+import com.ruisui.fangsong.core.GlyphWarmupPolicy;
 import com.ruisui.fangsong.core.HandStrokeBuilder;
 import com.ruisui.fangsong.core.HandStyle;
 import com.ruisui.fangsong.core.HandwrittenFormulaRenderer;
@@ -72,9 +73,11 @@ import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.PageTypography;
 import com.ruisui.fangsong.core.PendingBatch;
 import com.ruisui.fangsong.core.Replacement;
+import com.ruisui.fangsong.core.SafeCall;
 import com.ruisui.fangsong.core.StrokeSpec;
 import com.ruisui.fangsong.core.ToolbarChain;
 import com.ruisui.fangsong.core.UndoReconcile;
+import com.ruisui.fangsong.core.WeakIdentitySet;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -144,15 +147,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static int initRetryCount = 0;
     static Object appendBeforePage;
     static int appendBeforeCount = -1;
-    static final ArrayList<WeakReference<Object>> registeredNotes =
-            new ArrayList<WeakReference<Object>>();
-    static final ArrayList<WeakReference<Object>> closedNotes =
-            new ArrayList<WeakReference<Object>>();
+    static final WeakIdentitySet<Object> registeredNotes =
+            new WeakIdentitySet<Object>();
     static final int CLOSED_NOTE_LIMIT = 64;
+    static final WeakIdentitySet<Object> closedNotes =
+            new WeakIdentitySet<Object>(CLOSED_NOTE_LIMIT);
     static final HistoryGuard historyGuard = new HistoryGuard();
     static final ClosedNoteLogPolicy closedNoteLog =
             new ClosedNoteLogPolicy(ClosedNoteLogPolicy.DEFAULT_REPORT_EVERY, CLOSED_NOTE_LIMIT);
-    static GlyphRepository glyphs;
+    static volatile GlyphRepository glyphs;
+    static final GlyphWarmupPolicy glyphWarmupPolicy = new GlyphWarmupPolicy();
+    private static final Object glyphWarmupExecLock = new Object();
+    private static ThreadPoolExecutor glyphWarmupExecutor;
+    private static final SafeCall.ErrorHandler SAFE_ERROR_HANDLER =
+            new SafeCall.ErrorHandler() {
+                @Override public void onError(String tag, Throwable t) {
+                    logT(tag, t);
+                }
+            };
 
     static OcrRemoteClient ocrClient;
     static Converter.TextRefiner<Object> ocrRefiner;
@@ -631,64 +643,56 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
-    private static boolean containsNoteLocked(ArrayList<WeakReference<Object>> list, Object note) {
-        boolean found = false;
-        for (int i = list.size() - 1; i >= 0; i--) {
-            Object existing = list.get(i).get();
-            if (existing == null) {
-                list.remove(i);
-            } else if (existing == note) {
-                found = true;
-            }
-        }
-        return found;
-    }
-
-    private static void registerNoteListener(final Object note, Class<?> pageClass,
+    private static void registerNoteListener(Object note, Class<?> pageClass,
             Class<?> listenerClass) {
         try {
             synchronized (lock) {
-                if (containsNoteLocked(registeredNotes, note)) return;
-                if (containsNoteLocked(closedNotes, note)) return;
+                if (registeredNotes.contains(note)) return;
+                if (closedNotes.contains(note)) return;
                 if (isNoteClosed(note)) {
                     // Samsung reuses/closes note instances during load; a closed
                     // note can never deliver events, so stop retrying it instead
                     // of throwing SpenAlreadyClosedException on every stroke.
                     // Logging is throttled: first degrade, then sparse summaries.
-                    if (closedNotes.size() < CLOSED_NOTE_LIMIT) {
-                        closedNotes.add(new WeakReference<Object>(note));
-                    }
-                    if (closedNoteLog.shouldLog(closedNotes.size())) {
+                    closedNotes.add(note);
+                    int closedCount = closedNotes.size();
+                    if (closedNoteLog.shouldLog(closedCount)) {
                         log("note already closed; listener skipped ("
-                                + closedNotes.size() + " closed notes known, "
+                                + closedCount + " closed notes known, "
                                 + "limit=" + CLOSED_NOTE_LIMIT + ")");
                     }
                     return;
                 }
             }
+            final WeakReference<Object> noteRef = new WeakReference<Object>(note);
             Object listener = java.lang.reflect.Proxy.newProxyInstance(
                     listenerClass.getClassLoader(), new Class<?>[]{listenerClass},
                     new java.lang.reflect.InvocationHandler() {
-                        @Override public Object invoke(Object proxy, Method m, Object[] args) {
-                            try {
-                                if ("onObjectAdded".equals(m.getName())) {
-                                    onObjectAddedEvent(note, args);
-                                } else if ("onObjectRemoved".equals(m.getName())) {
-                                    onObjectRemovedEvent(note, args);
+                        @Override public Object invoke(Object proxy, final Method m,
+                                final Object[] args) {
+                            SafeCall.run("object listener", SAFE_ERROR_HANDLER,
+                                    new SafeCall.Body() {
+                                @Override public void run() {
+                                    Object targetNote = noteRef.get();
+                                    if (targetNote == null || isNoteClosed(targetNote)) return;
+                                    synchronized (lock) {
+                                        if (closedNotes.contains(targetNote)) return;
+                                    }
+                                    String name = m == null ? null : m.getName();
+                                    if ("onObjectAdded".equals(name)) {
+                                        onObjectAddedEvent(targetNote, args);
+                                    } else if ("onObjectRemoved".equals(name)) {
+                                        onObjectRemovedEvent(targetNote, args);
+                                    }
                                 }
-                                return null;
-                            } catch (Throwable t) {
-                                logT("object listener", t);
-                                return null;
-                            }
+                            });
+                            return null;
                         }
                     });
             note.getClass().getMethod("registerObjectEventListener", listenerClass)
                     .invoke(note, listener);
             synchronized (lock) {
-                if (!containsNoteLocked(registeredNotes, note)) {
-                    registeredNotes.add(new WeakReference<Object>(note));
-                }
+                registeredNotes.add(note);
             }
             log("object listener registered on note @" + Integer.toHexString(
                     System.identityHashCode(note)));
@@ -696,13 +700,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
             Throwable root = rootCause(t);
             if (isAlreadyClosed(root) || isAlreadyClosed(t)) {
                 synchronized (lock) {
-                    if (!containsNoteLocked(closedNotes, note)
-                            && closedNotes.size() < CLOSED_NOTE_LIMIT) {
-                        closedNotes.add(new WeakReference<Object>(note));
-                    }
-                    if (closedNoteLog.shouldLog(closedNotes.size())) {
+                    closedNotes.add(note);
+                    int closedCount = closedNotes.size();
+                    if (closedNoteLog.shouldLog(closedCount)) {
                         log("registerObjectEventListener skipped: note already closed"
-                                + " (closed notes known=" + closedNotes.size()
+                                + " (closed notes known=" + closedCount
                                 + ", limit=" + CLOSED_NOTE_LIMIT + ")");
                     }
                 }
@@ -950,32 +952,40 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return;
         }
         XC_MethodHook appendHook = new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                if (p.thisObject == null) return;
-                synchronized (lock) {
-                    if (modifying) return;
-                    appendBeforePage = p.thisObject;
-                    appendBeforeCount = publicObjectCount(p.thisObject);
-                }
+            @Override protected void beforeHookedMethod(final MethodHookParam p) {
+                SafeCall.run("append before", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                    @Override public void run() {
+                        if (p == null || p.thisObject == null) return;
+                        synchronized (lock) {
+                            if (modifying) return;
+                            appendBeforePage = p.thisObject;
+                            appendBeforeCount = publicObjectCount(p.thisObject);
+                        }
+                    }
+                });
             }
 
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                synchronized (lock) {
-                    try {
-                        if (p.thisObject == null || p.hasThrowable()) return;
-                        if (modifying) return;
-                        if (appendBeforePage != p.thisObject || appendBeforeCount < 0) return;
-                        int added = appendedCount(p);
-                        if (added <= 0) return;
-                        int before = appendBeforeCount;
-                        appendBeforePage = null;
-                        appendBeforeCount = -1;
-                        onUserAppendLocked(p.thisObject, before, before + added);
-                    } finally {
-                        appendBeforePage = null;
-                        appendBeforeCount = -1;
+            @Override protected void afterHookedMethod(final MethodHookParam p) {
+                SafeCall.run("append after", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                    @Override public void run() {
+                        synchronized (lock) {
+                            try {
+                                if (p == null || p.thisObject == null || p.hasThrowable()) return;
+                                if (modifying) return;
+                                if (appendBeforePage != p.thisObject || appendBeforeCount < 0) return;
+                                int added = appendedCount(p);
+                                if (added <= 0) return;
+                                int before = appendBeforeCount;
+                                appendBeforePage = null;
+                                appendBeforeCount = -1;
+                                onUserAppendLocked(p.thisObject, before, before + added);
+                            } finally {
+                                appendBeforePage = null;
+                                appendBeforeCount = -1;
+                            }
+                        }
                     }
-                }
+                });
             }
         };
         try { if (single != null) XposedBridge.hookMethod(single, appendHook); }
@@ -1252,7 +1262,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + "will retry/fail closed");
             }
         }
-        if (appCtx != null) loadSettingsLocked();
+        if (appCtx != null) {
+            loadSettingsLocked();
+            requestGlyphWarmupAsync(appCtx);
+        }
     }
 
     private static void scheduleInitRetryLocked() {
@@ -1269,12 +1282,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
             initRetryCount++;
             mainHandler.postDelayed(new Runnable() {
                 @Override public void run() {
-                    synchronized (lock) {
-                        if (reg) return;
-                        ensureEnvironmentLocked();
-                        if (!reg) regReceiverLocked();
-                        if (!reg) scheduleInitRetryLocked();
-                    }
+                    SafeCall.run("init retry", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                        @Override public void run() {
+                            synchronized (lock) {
+                                if (reg) return;
+                                ensureEnvironmentLocked();
+                                if (!reg) regReceiverLocked();
+                                if (!reg) scheduleInitRetryLocked();
+                            }
+                        }
+                    });
                 }
             }, INIT_RETRY_MS);
         } catch (Throwable t) {
@@ -1339,10 +1356,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveAutoLocked(boolean value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putBoolean("auto", value).commit();
-            if (ok) log("setting saved: auto=" + value);
-            else log("setting save failed: auto=" + value);
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean("auto", value).apply();
+            log("setting saved: auto=" + value);
         } catch (Throwable t) {
             logT("setting save auto", t);
         }
@@ -1351,9 +1367,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveStringLocked(String key, String value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putString(key, value).commit();
-            log("setting saved: " + key + "=" + value + " ok=" + ok);
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putString(key, value).apply();
+            log("setting saved: " + key + "=" + value);
         } catch (Throwable t) {
             logT("setting save " + key, t);
         }
@@ -1362,9 +1378,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveBoolLocked(String key, boolean value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putBoolean(key, value).commit();
-            log("setting saved: " + key + "=" + value + " ok=" + ok);
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean(key, value).apply();
+            log("setting saved: " + key + "=" + value);
         } catch (Throwable t) {
             logT("setting save " + key, t);
         }
@@ -1690,7 +1706,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         int preCount = usedPending ? livePageCountLocked()
                 : (lastList != null ? lastList.size() : livePageCountLocked());
         try {
-            ensureGlyphsLocked();
+            if (!isGlyphsReadyOrWarmupLocked("auto")) return;
             pageTypography.ensureGroup(currentGroup);
             pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
             List<List<Object>> lines = Geom.splitSpatialGroups(newObjects, new Geom.BoxOf<Object>() {
@@ -1786,12 +1802,73 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return out;
     }
 
-    private static void ensureGlyphsLocked() throws Exception {
-        if (glyphs != null) return;
-        if (appCtx == null) throw new IllegalStateException("no application context");
-        long t0 = System.currentTimeMillis();
-        glyphs = new GlyphRepository(appCtx, MODULE_PACKAGE);
-        log("glyphs loaded " + glyphs.size() + " in " + (System.currentTimeMillis() - t0) + "ms");
+    private static ThreadPoolExecutor getGlyphWarmupExecutor() {
+        synchronized (glyphWarmupExecLock) {
+            if (glyphWarmupExecutor == null) {
+                ThreadFactory factory = new ThreadFactory() {
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "FangSongGlyphWarmup");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                };
+                ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                        1, 1, 60L, TimeUnit.SECONDS,
+                        new ArrayBlockingQueue<Runnable>(1),
+                        factory,
+                        new ThreadPoolExecutor.AbortPolicy());
+                exec.allowCoreThreadTimeOut(true);
+                glyphWarmupExecutor = exec;
+            }
+            return glyphWarmupExecutor;
+        }
+    }
+
+    /**
+     * Triggers off-lock background decompression and parsing of the glyph asset
+     * on a dedicated single daemon thread. Never blocks the caller or holds
+     * {@code lock} during I/O.
+     */
+    private static void requestGlyphWarmupAsync(Context ctx) {
+        if (glyphs != null || ctx == null) return;
+        final Context app = ctx.getApplicationContext() != null
+                ? ctx.getApplicationContext() : ctx;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!glyphWarmupPolicy.beginLoad(now)) return;
+        try {
+            getGlyphWarmupExecutor().execute(new Runnable() {
+                @Override public void run() {
+                    long t0 = System.currentTimeMillis();
+                    try {
+                        GlyphRepository loaded = new GlyphRepository(app, MODULE_PACKAGE);
+                        glyphs = loaded;
+                        glyphWarmupPolicy.onLoaded();
+                        log("glyphs loaded " + loaded.size() + " in "
+                                + (System.currentTimeMillis() - t0) + "ms (async)");
+                    } catch (Throwable t) {
+                        glyphWarmupPolicy.onFailed(android.os.SystemClock.elapsedRealtime());
+                        logT("glyph warmup", t);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            glyphWarmupPolicy.onFailed(android.os.SystemClock.elapsedRealtime());
+            logT("glyph warmup dispatch", t);
+        }
+    }
+
+    /**
+     * Non-blocking glyph readiness check for main-thread conversion paths.
+     * Triggers background warmup and logs a rate-limited skip message if the
+     * repository has not finished loading yet.
+     */
+    private static boolean isGlyphsReadyOrWarmupLocked(String source) {
+        if (glyphs != null) return true;
+        requestGlyphWarmupAsync(appCtx);
+        if (glyphWarmupPolicy.shouldLogNotReady(android.os.SystemClock.elapsedRealtime())) {
+            log(source + ": glyphs warming up; skipped conversion");
+        }
+        return false;
     }
 
     private static String dominantPenName(List<Object> strokes) {
@@ -2488,24 +2565,29 @@ public class FangSongModule implements IXposedHookLoadPackage {
         final ViewGroup parentContainer = container;
         entry.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             private boolean logged;
-            @Override public void onLayoutChange(View v, int l, int t, int r, int b,
-                    int ol, int ot, int or, int ob) {
-                if (logged || (r - l) <= 0) return;
-                logged = true;
-                View parent = (View) v.getParent();
-                View mainV = v.findViewWithTag(TOOLBAR_MAIN_TAG);
-                View detailV = v.findViewWithTag(TOOLBAR_DETAIL_TAG);
-                log("toolbar: entry size=" + (r - l) + "x" + (b - t)
-                        + " main=" + (mainV == null ? 0 : mainV.getWidth()) + "x"
-                        + (mainV == null ? 0 : mainV.getHeight())
-                        + " detail=" + (detailV == null ? 0 : detailV.getWidth()) + "x"
-                        + (detailV == null ? 0 : detailV.getHeight())
-                        + " parent=" + (parent == null ? 0
-                                : parent.getWidth()) + "x"
-                        + (parent == null ? 0 : parent.getHeight())
-                        + " index=" + toolbarIndex(parentContainer, v)
-                        + " count=" + parentContainer.getChildCount()
-                        + " enabled=" + conversionSettings.enabled);
+            @Override public void onLayoutChange(final View v, final int l, final int t,
+                    final int r, final int b, int ol, int ot, int or, int ob) {
+                SafeCall.run("toolbar layout", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                    @Override public void run() {
+                        if (logged || v == null || (r - l) <= 0) return;
+                        logged = true;
+                        ViewParent rawParent = v.getParent();
+                        View parent = rawParent instanceof View ? (View) rawParent : null;
+                        View mainV = v.findViewWithTag(TOOLBAR_MAIN_TAG);
+                        View detailV = v.findViewWithTag(TOOLBAR_DETAIL_TAG);
+                        log("toolbar: entry size=" + (r - l) + "x" + (b - t)
+                                + " main=" + (mainV == null ? 0 : mainV.getWidth()) + "x"
+                                + (mainV == null ? 0 : mainV.getHeight())
+                                + " detail=" + (detailV == null ? 0 : detailV.getWidth()) + "x"
+                                + (detailV == null ? 0 : detailV.getHeight())
+                                + " parent=" + (parent == null ? 0
+                                        : parent.getWidth()) + "x"
+                                + (parent == null ? 0 : parent.getHeight())
+                                + " index=" + toolbarIndex(parentContainer, v)
+                                + " count=" + parentContainer.getChildCount()
+                                + " enabled=" + conversionSettings.enabled);
+                    }
+                });
             }
         });
         // Commit phase: drop stale entries only after the replacement view and
@@ -2557,6 +2639,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             recordOwnedToolbarViewIdLocked(id);
             recordToolbarPresenterLocked(entry, manager);
             if (ocrClient == null) ensureEnvironmentLocked();
+            requestGlyphWarmupAsync(appCtx);
             warmOcrForAreaLocked();
             log("toolbar: entry added container="
                     + container.getClass().getSimpleName()
@@ -2679,28 +2762,32 @@ public class FangSongModule implements IXposedHookLoadPackage {
         onToolbarMasterClick(null);
     }
 
-    private static void onToolbarMasterClick(View clickedView) {
-        synchronized (lock) {
-            if (appCtx == null) ensureEnvironmentLocked();
-            View entry = resolveToolbarEntryView(clickedView);
-            markActiveToolbarEntryLocked(entry);
-            ToolbarEntryModel.Action action = toolbarEntryModel.onMainClick(conversionSettings);
-            if (action == ToolbarEntryModel.Action.NONE) {
-                dismissDetailPanelLocked();
-                refreshToolbarButtonsLocked();
-                return;
+    private static void onToolbarMasterClick(final View clickedView) {
+        SafeCall.run("toolbar master click", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+            @Override public void run() {
+                synchronized (lock) {
+                    if (appCtx == null) ensureEnvironmentLocked();
+                    View entry = resolveToolbarEntryView(clickedView);
+                    markActiveToolbarEntryLocked(entry);
+                    ToolbarEntryModel.Action action =
+                            toolbarEntryModel.onMainClick(conversionSettings);
+                    if (action == ToolbarEntryModel.Action.NONE) {
+                        dismissDetailPanelLocked();
+                        refreshToolbarButtonsLocked();
+                        return;
+                    }
+                    applyConversionSettingsLocked("master");
+                    if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
+                        showDetailPanelLocked(entry);
+                    } else {
+                        dismissDetailPanelLocked();
+                    }
+                    log("toolbar: master enabled=" + conversionSettings.enabled
+                            + " mode=" + selectionMode + " auto=" + autoEnabled
+                            + " details=" + toolbarEntryModel.isDetailsOpen());
+                }
             }
-            saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
-            applyConversionSettingsLocked("master");
-            if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
-                showDetailPanelLocked(entry);
-            } else {
-                dismissDetailPanelLocked();
-            }
-            log("toolbar: master enabled=" + conversionSettings.enabled
-                    + " mode=" + selectionMode + " auto=" + autoEnabled
-                    + " details=" + toolbarEntryModel.isDetailsOpen());
-        }
+        });
     }
 
     /** Detail button tap: expands/collapses the anchored settings panel. */
@@ -2708,18 +2795,22 @@ public class FangSongModule implements IXposedHookLoadPackage {
         onToolbarDetailClick(null);
     }
 
-    private static void onToolbarDetailClick(View clickedView) {
-        synchronized (lock) {
-            if (appCtx == null) ensureEnvironmentLocked();
-            View entry = resolveToolbarEntryView(clickedView);
-            markActiveToolbarEntryLocked(entry);
-            ToolbarEntryModel.Action action = toolbarEntryModel.onDetailClick();
-            if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
-                showDetailPanelLocked(entry);
-            } else {
-                dismissDetailPanelLocked();
+    private static void onToolbarDetailClick(final View clickedView) {
+        SafeCall.run("toolbar detail click", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+            @Override public void run() {
+                synchronized (lock) {
+                    if (appCtx == null) ensureEnvironmentLocked();
+                    View entry = resolveToolbarEntryView(clickedView);
+                    markActiveToolbarEntryLocked(entry);
+                    ToolbarEntryModel.Action action = toolbarEntryModel.onDetailClick();
+                    if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
+                        showDetailPanelLocked(entry);
+                    } else {
+                        dismissDetailPanelLocked();
+                    }
+                }
             }
-        }
+        });
     }
 
     /**
@@ -2729,20 +2820,29 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void applyConversionSettingsLocked(String reason) {
         boolean allowed = conversionSettings.conversionAllowed();
         selectionMode = allowed ? conversionSettings.selectionModeKey() : SelectionMode.OFF;
-        saveStringLocked("selectionMode", selectionMode);
         autoEnabled = conversionSettings.runtimeAutoEnabled();
         formulaEnabled = conversionSettings.runtimeFormulaEnabled();
         if (allowed) {
             autoEnabledBeforeArea = autoEnabled;
             autoRestoreCaptured = true;
         }
-        // Persist the user's desired preferences, never the master-off runtime
-        // gate, so a restart with master off cannot erase auto/formula choices.
-        saveAutoLocked(conversionSettings.auto);
-        saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);
-        saveBoolLocked(ConversionSettings.KEY_SELECTION, conversionSettings.selection);
-        saveStringLocked(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred);
-        saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
+        // Persist the user's desired preferences in one async batch, never the
+        // master-off runtime gate, so a restart with master off cannot erase
+        // auto/formula choices and the main thread never blocks on commit().
+        if (appCtx != null) {
+            try {
+                appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE).edit()
+                        .putString("selectionMode", selectionMode)
+                        .putBoolean(ConversionSettings.KEY_AUTO, conversionSettings.auto)
+                        .putBoolean(ConversionSettings.KEY_FORMULA, conversionSettings.formula)
+                        .putBoolean(ConversionSettings.KEY_SELECTION, conversionSettings.selection)
+                        .putString(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred)
+                        .putBoolean(ConversionSettings.KEY_ENABLED, conversionSettings.enabled)
+                        .apply();
+            } catch (Throwable t) {
+                logT("settings batch save", t);
+            }
+        }
         if ((allowed && conversionSettings.selection) || "panel-preferred".equals(reason)) {
             applyPreferredSelectionToolLocked();
         }
@@ -2801,93 +2901,92 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void showDetailPanelLocked(View preferredAnchor) {
-        View anchor = null;
-        View resolvedPreferred = resolveToolbarEntryView(preferredAnchor);
-        if (isValidPopupAnchor(resolvedPreferred)) {
-            anchor = resolvedPreferred;
-        } else if (isValidPopupAnchor(preferredAnchor)) {
-            anchor = preferredAnchor;
-        } else {
-            for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
-                View v = toolbarButtons.get(i).get();
-                if (isValidPopupAnchor(v)) {
-                    anchor = v;
-                    break;
+        try {
+            View anchor = null;
+            View resolvedPreferred = resolveToolbarEntryView(preferredAnchor);
+            if (isValidPopupAnchor(resolvedPreferred)) {
+                anchor = resolvedPreferred;
+            } else if (isValidPopupAnchor(preferredAnchor)) {
+                anchor = preferredAnchor;
+            } else {
+                for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
+                    View v = toolbarButtons.get(i).get();
+                    if (isValidPopupAnchor(v)) {
+                        anchor = v;
+                        break;
+                    }
                 }
             }
-        }
-        if (anchor == null) {
-            dismissDetailPanelLocked();
-            logToolbarUnavailableOnce("detail panel has no anchored toolbar item");
-            return;
-        }
-        markActiveToolbarEntryLocked(anchor);
-        // Always dismiss any previous popup instance before constructing a new one.
-        dismissDetailPanelLocked(false);
+            if (anchor == null) {
+                dismissDetailPanelLocked();
+                logToolbarUnavailableOnce("detail panel has no anchored toolbar item");
+                return;
+            }
+            markActiveToolbarEntryLocked(anchor);
+            // Always dismiss any previous popup instance before constructing a new one.
+            dismissDetailPanelLocked(false);
 
-        Context ctx = anchor.getContext();
-        float density = ctx.getResources().getDisplayMetrics().density;
-        int margin = Math.round(8f * density);
-        int gap = Math.round(8f * density);
-        LinearLayout panel = new LinearLayout(ctx);
-        panel.setTag(PANEL_CONTENT_TAG);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(0xFFFFFFFF);
-        panel.setClickable(true);
-        int pad = Math.round(8f * density);
-        panel.setPadding(pad, pad, pad, pad);
-        // Clear panel title so the popup is self-explanatory.
-        TextView title = new TextView(ctx);
-        title.setTag(PANEL_TITLE_TAG);
-        title.setText(ConversionSettings.PANEL_TITLE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_TITLE_SP);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(0xFF212121);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        int titlePad = Math.round(6f * density);
-        title.setPadding(titlePad, titlePad, titlePad, titlePad);
-        panel.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        addPanelToggleRow(panel, ConversionSettings.KEY_ENABLED, "\u603b\u5f00\u5173");
-        addPanelToggleRow(panel, ConversionSettings.KEY_AUTO, "\u81ea\u52a8\u505c\u7b14\u8f6c\u6362");
-        addPanelToggleRow(panel, ConversionSettings.KEY_FORMULA, "\u516c\u5f0f\u8f6c\u6362");
-        addPanelToggleRow(panel, ConversionSettings.KEY_SELECTION, "\u9009\u533a\u8f6c\u6362");
-        addPanelToolRow(panel);
+            Context ctx = anchor.getContext();
+            float density = ctx.getResources().getDisplayMetrics().density;
+            int margin = Math.round(8f * density);
+            int gap = Math.round(8f * density);
+            LinearLayout panel = new LinearLayout(ctx);
+            panel.setTag(PANEL_CONTENT_TAG);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackgroundColor(0xFFFFFFFF);
+            panel.setClickable(true);
+            int pad = Math.round(8f * density);
+            panel.setPadding(pad, pad, pad, pad);
+            // Clear panel title so the popup is self-explanatory.
+            TextView title = new TextView(ctx);
+            title.setTag(PANEL_TITLE_TAG);
+            title.setText(ConversionSettings.PANEL_TITLE);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, ToolbarLayoutSpec.PANEL_TITLE_SP);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(0xFF212121);
+            title.setGravity(Gravity.CENTER_VERTICAL);
+            int titlePad = Math.round(6f * density);
+            title.setPadding(titlePad, titlePad, titlePad, titlePad);
+            panel.addView(title, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            addPanelToggleRow(panel, ConversionSettings.KEY_ENABLED, "\u603b\u5f00\u5173");
+            addPanelToggleRow(panel, ConversionSettings.KEY_AUTO, "\u81ea\u52a8\u505c\u7b14\u8f6c\u6362");
+            addPanelToggleRow(panel, ConversionSettings.KEY_FORMULA, "\u516c\u5f0f\u8f6c\u6362");
+            addPanelToggleRow(panel, ConversionSettings.KEY_SELECTION, "\u9009\u533a\u8f6c\u6362");
+            addPanelToolRow(panel);
 
-        ScrollView scrollView = new ScrollView(ctx);
-        scrollView.setFillViewport(true);
-        scrollView.setVerticalScrollBarEnabled(true);
-        scrollView.setBackgroundColor(0xFFFFFFFF);
-        scrollView.addView(panel, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ScrollView scrollView = new ScrollView(ctx);
+            scrollView.setFillViewport(true);
+            scrollView.setVerticalScrollBarEnabled(true);
+            scrollView.setBackgroundColor(0xFFFFFFFF);
+            scrollView.addView(panel, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Measure the visible window first, then clamp the panel position so
-        // it is always fully on screen even when the toolbar entry is near a
-        // screen edge or docked horizontally (never blind showAsDropDown).
-        Rect area = new Rect();
-        try { anchor.getWindowVisibleDisplayFrame(area); } catch (Throwable ignored) {}
-        if (area.width() <= 0 || area.height() <= 0) {
-            area.set(0, 0, ctx.getResources().getDisplayMetrics().widthPixels,
-                    ctx.getResources().getDisplayMetrics().heightPixels);
-        }
-        int maxW = Math.max(1, area.width() - 2 * margin);
-        int maxH = Math.max(1, area.height() - 2 * margin);
-        int wSpec = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST);
-        int hSpec = View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST);
-        scrollView.measure(wSpec, hSpec);
-        int panelW = Math.max(1, Math.min(scrollView.getMeasuredWidth(), maxW));
-        int panelH = Math.max(1, Math.min(scrollView.getMeasuredHeight(), maxH));
-        int[] loc = new int[2];
-        anchor.getLocationOnScreen(loc);
-        boolean horizontalToolbar = isHorizontalToolbarAnchor(anchor);
-        int[] pos = PanelLayout.position(loc[0], loc[1],
-                loc[0] + anchor.getWidth(), loc[1] + anchor.getHeight(),
-                panelW, panelH, area.left, area.top, area.right, area.bottom,
-                gap, margin, horizontalToolbar);
-        final PopupWindow popup;
-        final View anchoredView = anchor;
-        try {
-            popup = new PopupWindow(scrollView, panelW, panelH, true);
+            // Measure the visible window first, then clamp the panel position so
+            // it is always fully on screen even when the toolbar entry is near a
+            // screen edge or docked horizontally (never blind showAsDropDown).
+            Rect area = new Rect();
+            try { anchor.getWindowVisibleDisplayFrame(area); } catch (Throwable ignored) {}
+            if (area.width() <= 0 || area.height() <= 0) {
+                area.set(0, 0, ctx.getResources().getDisplayMetrics().widthPixels,
+                        ctx.getResources().getDisplayMetrics().heightPixels);
+            }
+            int maxW = Math.max(1, area.width() - 2 * margin);
+            int maxH = Math.max(1, area.height() - 2 * margin);
+            int wSpec = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST);
+            int hSpec = View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST);
+            scrollView.measure(wSpec, hSpec);
+            int panelW = Math.max(1, Math.min(scrollView.getMeasuredWidth(), maxW));
+            int panelH = Math.max(1, Math.min(scrollView.getMeasuredHeight(), maxH));
+            int[] loc = new int[2];
+            anchor.getLocationOnScreen(loc);
+            boolean horizontalToolbar = isHorizontalToolbarAnchor(anchor);
+            int[] pos = PanelLayout.position(loc[0], loc[1],
+                    loc[0] + anchor.getWidth(), loc[1] + anchor.getHeight(),
+                    panelW, panelH, area.left, area.top, area.right, area.bottom,
+                    gap, margin, horizontalToolbar);
+            final PopupWindow popup = new PopupWindow(scrollView, panelW, panelH, true);
+            final View anchoredView = anchor;
             popup.setFocusable(true);
             popup.setOutsideTouchable(true);
             popup.setTouchable(true);
@@ -2895,30 +2994,41 @@ public class FangSongModule implements IXposedHookLoadPackage {
             popup.setBackgroundDrawable(new ColorDrawable(0xFFFFFFFF));
             popup.setOnDismissListener(new PopupWindow.OnDismissListener() {
                 @Override public void onDismiss() {
-                    synchronized (lock) {
-                        PopupWindow current = detailPopupRef == null ? null : detailPopupRef.get();
-                        if (current == popup) {
-                            detachDetailPopupAnchorListenerLocked();
-                            detailPopupRef = null;
-                            toolbarEntryModel.closeDetails();
-                            log("settings: panel dismissed");
+                    SafeCall.run("detail panel dismiss", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                        @Override public void run() {
+                            synchronized (lock) {
+                                PopupWindow current = detailPopupRef == null
+                                        ? null : detailPopupRef.get();
+                                if (current == popup) {
+                                    detachDetailPopupAnchorListenerLocked();
+                                    detailPopupRef = null;
+                                    toolbarEntryModel.closeDetails();
+                                    log("settings: panel dismissed");
+                                }
+                            }
                         }
-                    }
+                    });
                 }
             });
             View.OnAttachStateChangeListener attachListener =
                     new View.OnAttachStateChangeListener() {
                 @Override public void onViewAttachedToWindow(View v) {}
-                @Override public void onViewDetachedFromWindow(View v) {
-                    synchronized (lock) {
-                        PopupWindow current = detailPopupRef == null ? null : detailPopupRef.get();
-                        if (current == popup) {
-                            dismissDetailPanelLocked();
-                        } else if (v == anchoredView) {
-                            try { v.removeOnAttachStateChangeListener(this); }
-                            catch (Throwable ignored) {}
+                @Override public void onViewDetachedFromWindow(final View v) {
+                    final View.OnAttachStateChangeListener selfListener = this;
+                    SafeCall.run("detail panel detach", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                        @Override public void run() {
+                            synchronized (lock) {
+                                PopupWindow current = detailPopupRef == null
+                                        ? null : detailPopupRef.get();
+                                if (current == popup) {
+                                    dismissDetailPanelLocked();
+                                } else if (v == anchoredView) {
+                                    try { v.removeOnAttachStateChangeListener(selfListener); }
+                                    catch (Throwable ignored) {}
+                                }
+                            }
                         }
-                    }
+                    });
                 }
             };
             detailPopupRef = new WeakReference<PopupWindow>(popup);
@@ -2926,19 +3036,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
             detailPopupAttachListener = attachListener;
             anchoredView.addOnAttachStateChangeListener(attachListener);
             popup.showAtLocation(anchoredView, Gravity.NO_GRAVITY, pos[0], pos[1]);
+            log("settings: panel shown title=" + ConversionSettings.PANEL_TITLE
+                    + " rows=5 size=" + panelW + "x" + panelH
+                    + " pos=" + pos[0] + "," + pos[1]
+                    + " area=" + area.left + "," + area.top + "," + area.right + "," + area.bottom
+                    + " anchor=" + anchor.getWidth() + "x" + anchor.getHeight()
+                    + " horizontal=" + horizontalToolbar);
         } catch (Throwable t) {
             logT("detail panel", t);
             detachDetailPopupAnchorListenerLocked();
             detailPopupRef = null;
             toolbarEntryModel.closeDetails();
-            return;
         }
-        log("settings: panel shown title=" + ConversionSettings.PANEL_TITLE
-                + " rows=5 size=" + panelW + "x" + panelH
-                + " pos=" + pos[0] + "," + pos[1]
-                + " area=" + area.left + "," + area.top + "," + area.right + "," + area.bottom
-                + " anchor=" + anchor.getWidth() + "x" + anchor.getHeight()
-                + " horizontal=" + horizontalToolbar);
     }
 
     private static void addPanelToggleRow(LinearLayout panel, final String key, String label) {
@@ -2957,12 +3066,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
         row.setBackgroundColor(0xFFFAFAFA);
         row.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                synchronized (lock) {
-                    boolean current = readSettingBoolLocked(key);
-                    conversionSettings.apply(key, current ? "off" : "on");
-                    applyConversionSettingsLocked("panel-" + key);
-                    refreshPanelLocked();
-                }
+                SafeCall.run("panel toggle " + key, SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                    @Override public void run() {
+                        synchronized (lock) {
+                            boolean current = readSettingBoolLocked(key);
+                            conversionSettings.apply(key, current ? "off" : "on");
+                            applyConversionSettingsLocked("panel-" + key);
+                            refreshPanelLocked();
+                        }
+                    }
+                });
             }
         });
         panel.addView(row, new LinearLayout.LayoutParams(
@@ -3004,22 +3117,30 @@ public class FangSongModule implements IXposedHookLoadPackage {
         applyPreferredOptionStyle(rect, lasso);
         rect.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                synchronized (lock) {
-                    conversionSettings.apply(ConversionSettings.KEY_PREFERRED,
-                            ConversionSettings.TOOL_RECT);
-                    applyConversionSettingsLocked("panel-preferred");
-                    refreshPanelLocked();
-                }
+                SafeCall.run("panel tool rect", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                    @Override public void run() {
+                        synchronized (lock) {
+                            conversionSettings.apply(ConversionSettings.KEY_PREFERRED,
+                                    ConversionSettings.TOOL_RECT);
+                            applyConversionSettingsLocked("panel-preferred");
+                            refreshPanelLocked();
+                        }
+                    }
+                });
             }
         });
         lasso.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                synchronized (lock) {
-                    conversionSettings.apply(ConversionSettings.KEY_PREFERRED,
-                            ConversionSettings.TOOL_LASSO);
-                    applyConversionSettingsLocked("panel-preferred");
-                    refreshPanelLocked();
-                }
+                SafeCall.run("panel tool lasso", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                    @Override public void run() {
+                        synchronized (lock) {
+                            conversionSettings.apply(ConversionSettings.KEY_PREFERRED,
+                                    ConversionSettings.TOOL_LASSO);
+                            applyConversionSettingsLocked("panel-preferred");
+                            refreshPanelLocked();
+                        }
+                    }
+                });
             }
         });
         row.addView(label);
@@ -3133,7 +3254,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
                 mainHandler.post(new Runnable() {
                     @Override public void run() {
-                        synchronized (lock) { updateToolbarButtonTextsLocked(); }
+                        SafeCall.run("refresh toolbar", SAFE_ERROR_HANDLER, new SafeCall.Body() {
+                            @Override public void run() {
+                                synchronized (lock) { updateToolbarButtonTextsLocked(); }
+                            }
+                        });
                     }
                 });
             }
@@ -3421,7 +3546,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             liveSelected.add(o);
         }
-        ensureGlyphsLocked();
+        if (!isGlyphsReadyOrWarmupLocked("selection")) return;
         page = pageObj;
         if (id != null) lastPageId = id;
         refreshLastListForceLocked();

@@ -161,13 +161,17 @@ final class SamsungBridge {
             int color = (Integer) strokeClass.getMethod("getColor").invoke(stroke);
             float size = (Float) strokeClass.getMethod("getPenSize").invoke(stroke);
             PointF[] pts = (PointF[]) strokeClass.getMethod("getPoints").invoke(stroke);
-            if (pts == null || pts.length < 2) throw new IllegalStateException("invalid original stroke points");
+            Geom.requireValidPointArray(pts);
             int n = pts.length;
             float[] xs = new float[n];
             float[] ys = new float[n];
             for (int i = 0; i < n; i++) {
-                xs[i] = pts[i].x;
-                ys[i] = pts[i].y;
+                PointF pt = pts[i];
+                if (pt == null) {
+                    throw new IllegalStateException("null point in original stroke at index " + i);
+                }
+                xs[i] = pt.x;
+                ys[i] = pt.y;
             }
             float[] pres = null;
             int[] ts = null;

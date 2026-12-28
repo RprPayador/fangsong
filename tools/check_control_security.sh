@@ -1008,13 +1008,23 @@ assert "autoEnabled = conversionSettings.runtimeAutoEnabled();" in apply_body, \
     "r20 prefs: runtime auto must be gated by master switch"
 assert "formulaEnabled = conversionSettings.runtimeFormulaEnabled();" in apply_body, \
     "r20 prefs: runtime formula must be gated by master switch"
-assert "saveAutoLocked(conversionSettings.auto);" in apply_body, \
-    "r20 prefs: auto persistence must store desired preference"
-assert "saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);" in apply_body, \
-    "r20 prefs: formula persistence must store desired preference"
-assert "saveAutoLocked(autoEnabled);" not in apply_body, \
+assert ".putBoolean(ConversionSettings.KEY_AUTO, conversionSettings.auto)" in apply_body, \
+    "r20 prefs: auto persistence must store desired preference in batch"
+assert ".putBoolean(ConversionSettings.KEY_FORMULA, conversionSettings.formula)" in apply_body, \
+    "r20 prefs: formula persistence must store desired preference in batch"
+assert ".putBoolean(ConversionSettings.KEY_SELECTION, conversionSettings.selection)" in apply_body, \
+    "r20 prefs: selection persistence must be included in batch"
+assert ".putString(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred)" in apply_body, \
+    "r20 prefs: preferred tool persistence must be included in batch"
+assert ".putBoolean(ConversionSettings.KEY_ENABLED, conversionSettings.enabled)" in apply_body, \
+    "r20 prefs: enabled persistence must be included in batch"
+assert ".apply();" in apply_body and ".commit()" not in apply_body, \
+    "r20 prefs: applyConversionSettingsLocked must flush once via async apply()"
+assert ".putBoolean(ConversionSettings.KEY_AUTO, autoEnabled)" not in apply_body \
+    and "saveAutoLocked(autoEnabled);" not in apply_body, \
     "r20 prefs: must not overwrite auto preference with gated runtime value"
-assert "saveBoolLocked(ConversionSettings.KEY_FORMULA, formulaEnabled);" not in apply_body, \
+assert ".putBoolean(ConversionSettings.KEY_FORMULA, formulaEnabled)" not in apply_body \
+    and "saveBoolLocked(ConversionSettings.KEY_FORMULA, formulaEnabled);" not in apply_body, \
     "r20 prefs: must not overwrite formula preference with gated runtime value"
 assert "if (!conversionSettings.enabled)" in load_body and \
        "autoEnabled = false;" in load_body and "formulaEnabled = false;" in load_body, \
@@ -1202,5 +1212,65 @@ assert "isHorizontalToolbarAnchor(" in show_panel_body \
     and "horizontalToolbar)" in show_panel_body, \
     "popup refactor: showDetailPanelLocked must pass toolbar orientation to PanelLayout.position"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning (source/static only)")
+# Host safety guards, async batched persistence, off-lock glyph warmup, and weak note lifecycle.
+assert ".commit()" not in module_n, \
+    "host safety: FangSongModule must not call synchronous SharedPreferences.Editor.commit()"
+master_click_body = norm(method_body(module, r"private static void onToolbarMasterClick\(final View clickedView\)"))
+assert "SafeCall.run(" in master_click_body, \
+    "host safety: onToolbarMasterClick must be guarded by SafeCall"
+assert "saveBoolLocked(ConversionSettings.KEY_ENABLED" not in master_click_body, \
+    "host safety: onToolbarMasterClick must not duplicate KEY_ENABLED write before applyConversionSettingsLocked"
+detail_click_body = norm(method_body(module, r"private static void onToolbarDetailClick\(final View clickedView\)"))
+assert "SafeCall.run(" in detail_click_body, \
+    "host safety: onToolbarDetailClick must be guarded by SafeCall"
+append_hook_body = norm(method_body(module, r"private static void hookUserAppend\(Class<\?> wp\)"))
+assert append_hook_body.count("SafeCall.run(") >= 2, \
+    "host safety: hookUserAppend before/after callbacks must both be guarded by SafeCall"
+assert "SafeCall.run(" in retry_body, \
+    "host safety: scheduleInitRetryLocked runnable must be guarded by SafeCall"
+refresh_tb_body = norm(method_body(module, r"private static void refreshToolbarButtonsLocked\(\)"))
+assert "SafeCall.run(" in refresh_tb_body, \
+    "host safety: refreshToolbarButtonsLocked posted runnable must be guarded by SafeCall"
+assert "SafeCall.run(" in attach_body and "rawParent instanceof View" in attach_body, \
+    "host safety: layout listener must use SafeCall and check instanceof View before casting parent"
+assert "(View) v.getParent()" not in module_n, \
+    "host safety: unchecked (View) v.getParent() cast is forbidden"
+assert "SafeCall.run(" in show_panel_body, \
+    "host safety: showDetailPanelLocked listeners must be guarded by SafeCall"
+toggle_row_body = norm(method_body(module, r"private static void addPanelToggleRow\(LinearLayout panel, final String key, String label\)"))
+assert "SafeCall.run(" in toggle_row_body, \
+    "host safety: addPanelToggleRow click listener must be guarded by SafeCall"
+tool_row_body = norm(method_body(module, r"private static void addPanelToolRow\(LinearLayout panel\)"))
+assert tool_row_body.count("SafeCall.run(") >= 2, \
+    "host safety: addPanelToolRow click listeners must be guarded by SafeCall"
+
+bridge_src = read("src/com/ruisui/fangsong/SamsungBridge.java")
+bridge_n = norm(bridge_src)
+assert "Geom.requireValidPointArray(pts)" in bridge_n and "if (pt == null)" in bridge_n, \
+    "host safety: SamsungBridge.StrokeData.from must validate non-null points"
+
+assert "static volatile GlyphRepository glyphs;" in module_n, \
+    "host safety: glyphs field must be volatile for off-lock async publication"
+assert "ensureGlyphsLocked(" not in module_n, \
+    "host safety: synchronous ensureGlyphsLocked() on main thread is forbidden"
+assert "FangSongGlyphWarmup" in module_n and "GlyphWarmupPolicy" in module_n, \
+    "host safety: background daemon glyph warmup and policy required"
+assert "requestGlyphWarmupAsync(" in env_body and "requestGlyphWarmupAsync(" in attach_body, \
+    "host safety: glyph warmup must be triggered on environment init and toolbar attach"
+assert "isGlyphsReadyOrWarmupLocked(" in module_n, \
+    "host safety: conversion paths must use non-blocking glyph readiness check"
+
+assert "WeakIdentitySet<Object> registeredNotes" in module_n \
+    and "WeakIdentitySet<Object> closedNotes" in module_n, \
+    "host safety: registeredNotes and closedNotes must use WeakIdentitySet"
+assert "ArrayList<Object> registeredNotes" not in module_n \
+    and "ArrayList<Object> closedNotes" not in module_n, \
+    "host safety: strong ArrayList<Object> for registeredNotes/closedNotes is forbidden"
+reg_note_body = norm(method_body(module, r"private static void registerNoteListener\(Object note, Class<\?> pageClass,\s+Class<\?> listenerClass\)"))
+assert "WeakReference<Object> noteRef = new WeakReference<Object>(note);" in reg_note_body \
+    and "noteRef.get()" in reg_note_body \
+    and "SafeCall.run(" in reg_note_body, \
+    "host safety: registerNoteListener Proxy must capture WeakReference<Object> and guard with SafeCall"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, host_safety_async_persist_weak_notes (source/static only)")
 PY

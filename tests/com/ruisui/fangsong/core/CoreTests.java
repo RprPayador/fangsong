@@ -95,6 +95,7 @@ public final class CoreTests {
         testOcrAccessPolicy();
         testMultilineSelectionMathMaskAndFallback();
         testOcrPrefetchPolicy();
+        testHostSafetyGuardsAndLifecycle();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -8791,5 +8792,138 @@ public final class CoreTests {
         checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
         check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
         check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
+    }
+
+    private static void testHostSafetyGuardsAndLifecycle() {
+        // 1. SafeCall tagged overload with ErrorHandler.
+        final String[] caughtTag = new String[]{null};
+        final Throwable[] caughtErr = new Throwable[]{null};
+        final int[] errorCalls = new int[]{0};
+        SafeCall.ErrorHandler recorder = new SafeCall.ErrorHandler() {
+            @Override public void onError(String tag, Throwable t) {
+                errorCalls[0]++;
+                caughtTag[0] = tag;
+                caughtErr[0] = t;
+            }
+        };
+        check(SafeCall.run("ok-tag", recorder, new SafeCall.Body() {
+            @Override public void run() {}
+        }), "SafeCall tagged: normal body returns true");
+        checkEq(errorCalls[0], 0, "SafeCall tagged: normal body does not invoke handler");
+
+        check(!SafeCall.run("rt-tag", recorder, new SafeCall.Body() {
+            @Override public void run() { throw new IllegalArgumentException("bad arg"); }
+        }), "SafeCall tagged: catches RuntimeException");
+        checkEq(errorCalls[0], 1, "SafeCall tagged: invokes handler on RuntimeException");
+        check("rt-tag".equals(caughtTag[0]) && caughtErr[0] instanceof IllegalArgumentException,
+                "SafeCall tagged: passes tag and RuntimeException to handler");
+
+        check(!SafeCall.run("err-tag", recorder, new SafeCall.Body() {
+            @Override public void run() { throw new LinkageError("missing link"); }
+        }), "SafeCall tagged: catches Error");
+        checkEq(errorCalls[0], 2, "SafeCall tagged: invokes handler on Error");
+        check("err-tag".equals(caughtTag[0]) && caughtErr[0] instanceof LinkageError,
+                "SafeCall tagged: passes tag and Error to handler");
+
+        SafeCall.ErrorHandler throwingHandler = new SafeCall.ErrorHandler() {
+            @Override public void onError(String tag, Throwable t) {
+                throw new RuntimeException("handler exploded");
+            }
+        };
+        check(!SafeCall.run("boom-tag", throwingHandler, new SafeCall.Body() {
+            @Override public void run() { throw new IllegalStateException("body exploded"); }
+        }), "SafeCall tagged: throwing ErrorHandler is swallowed safely");
+        check(!SafeCall.run("null-body", recorder, null), "SafeCall tagged: null body returns false");
+        checkEq(errorCalls[0], 2, "SafeCall tagged: null body does not invoke handler");
+
+        // 2. WeakIdentitySet: strict == identity, never calls equals/hashCode, cap, and GC cleanup.
+        WeakIdentitySet<Object> notes = new WeakIdentitySet<Object>();
+        String s1 = new String("same-value");
+        String s2 = new String("same-value");
+        check(notes.add(s1), "weak set: first instance added");
+        check(!notes.add(s1), "weak set: duplicate identity rejected");
+        check(notes.add(s2), "weak set: distinct instance with equal value added by == identity");
+        check(notes.contains(s1) && notes.contains(s2), "weak set: contains both distinct instances");
+        checkEq(notes.size(), 2, "weak set: size reflects both distinct instances");
+        check(!notes.add(null) && !notes.contains(null) && !notes.remove(null),
+                "weak set: null safely ignored");
+
+        // Host objects whose equals()/hashCode() throw must still work safely.
+        Object hostileNote = new Object() {
+            @Override public boolean equals(Object o) {
+                throw new AssertionError("equals must not be called");
+            }
+            @Override public int hashCode() {
+                throw new AssertionError("hashCode must not be called");
+            }
+        };
+        check(notes.add(hostileNote), "weak set: hostile note added without calling equals/hashCode");
+        check(notes.contains(hostileNote), "weak set: hostile note matched by == identity");
+        check(notes.remove(hostileNote), "weak set: hostile note removed by == identity");
+        check(!notes.contains(hostileNote), "weak set: hostile note absent after remove");
+
+        // GC reclamation via ReferenceQueue.
+        WeakIdentitySet<Object> gcSet = new WeakIdentitySet<Object>();
+        Object ephemeral = new Object();
+        WeakReference<Object> ephemeralRef = new WeakReference<Object>(ephemeral);
+        check(gcSet.add(ephemeral), "weak set gc: ephemeral note added");
+        checkEq(gcSet.size(), 1, "weak set gc: size is 1 while strongly referenced");
+        ephemeral = null;
+        check(waitUntilCleared(ephemeralRef), "weak set gc: ephemeral note reclaimed by GC");
+        checkEq(gcSet.size(), 0, "weak set gc: reclaimed note automatically purged from set");
+
+        // Capped WeakIdentitySet (closedNotes semantics).
+        WeakIdentitySet<Object> capped = new WeakIdentitySet<Object>(2);
+        Object c1 = new Object();
+        Object c2 = new Object();
+        Object c3 = new Object();
+        WeakReference<Object> c1Ref = new WeakReference<Object>(c1);
+        check(capped.add(c1), "weak set cap: 1st entry added");
+        check(capped.add(c2), "weak set cap: 2nd entry added");
+        check(!capped.add(c3), "weak set cap: 3rd entry rejected at limit");
+        checkEq(capped.size(), 2, "weak set cap: size capped at 2");
+        c1 = null;
+        check(waitUntilCleared(c1Ref), "weak set cap: first entry reclaimed by GC");
+        check(capped.add(c3), "weak set cap: slot freed after GC allows new entry");
+        checkEq(capped.size(), 2, "weak set cap: size returns to 2 with live entries");
+        capped.clear();
+        checkEq(capped.size(), 0, "weak set cap: clear empties set");
+
+        // 3. GlyphWarmupPolicy: single-flight, failure retry cooldown, backward clock, log throttle.
+        GlyphWarmupPolicy warmup = new GlyphWarmupPolicy(10_000L, 5_000L);
+        check(!warmup.isReady() && !warmup.isLoading(), "glyph warmup: initial idle state");
+        check(warmup.beginLoad(1000L), "glyph warmup: first beginLoad succeeds");
+        check(warmup.isLoading(), "glyph warmup: enters loading state");
+        check(!warmup.beginLoad(1001L), "glyph warmup: concurrent beginLoad rejected while loading");
+        warmup.onFailed(1500L);
+        check(!warmup.isLoading() && !warmup.isReady(), "glyph warmup: failed returns to non-ready");
+        check(!warmup.beginLoad(1500L), "glyph warmup: immediate retry blocked by cooldown");
+        check(!warmup.beginLoad(11_499L), "glyph warmup: retry blocked before cooldown expires");
+        check(warmup.beginLoad(11_500L), "glyph warmup: retry allowed once cooldown expires");
+        warmup.onFailed(12_000L);
+        check(warmup.beginLoad(11_000L), "glyph warmup: backward clock jump allows retry");
+        warmup.onLoaded();
+        check(warmup.isReady() && !warmup.isLoading(), "glyph warmup: onLoaded marks ready");
+        check(!warmup.beginLoad(50_000L), "glyph warmup: beginLoad returns false once ready");
+
+        check(warmup.shouldLogNotReady(100L), "glyph warmup log: first skip logs");
+        check(!warmup.shouldLogNotReady(100L), "glyph warmup log: immediate repeat suppressed");
+        check(!warmup.shouldLogNotReady(5_099L), "glyph warmup log: inside cooldown suppressed");
+        check(warmup.shouldLogNotReady(5_100L), "glyph warmup log: logs again after cooldown");
+        check(warmup.shouldLogNotReady(4_000L), "glyph warmup log: backward clock logs safely");
+
+        // 4. Null-point validation used by SamsungBridge.StrokeData.from.
+        Geom.requireValidPointArray(new Object[]{new Geom.Point(1f, 2f), new Geom.Point(3f, 4f)});
+        boolean threwNullArr = false;
+        try { Geom.requireValidPointArray(null); } catch (IllegalStateException e) { threwNullArr = true; }
+        check(threwNullArr, "point validation: null array throws IllegalStateException");
+        boolean threwShortArr = false;
+        try { Geom.requireValidPointArray(new Object[]{new Geom.Point(1f, 2f)}); }
+        catch (IllegalStateException e) { threwShortArr = true; }
+        check(threwShortArr, "point validation: <2 points throws IllegalStateException");
+        boolean threwNullElem = false;
+        try { Geom.requireValidPointArray(new Object[]{new Geom.Point(1f, 2f), null, new Geom.Point(5f, 6f)}); }
+        catch (IllegalStateException e) { threwNullElem = true; }
+        check(threwNullElem, "point validation: null point element throws IllegalStateException");
     }
 }
