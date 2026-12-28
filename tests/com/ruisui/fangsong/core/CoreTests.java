@@ -6261,21 +6261,80 @@ public final class CoreTests {
     }
 
     private static void testToolbarVisibilityV118() {
-        // r20: explicit two-section toolbar entry, clear detail button, clamped panel.
+        // Density-independent dp toolbar contract + native-size-first resolution.
         check(ToolbarLayoutSpec.valid(), "r20 toolbar: layout spec constraints hold");
-        checkEq(ToolbarLayoutSpec.TOOLBAR_WIDTH_PX, 68, "r20 toolbar: keeps 68px width");
-        check(ToolbarLayoutSpec.ENTRY_HEIGHT_PX >= ToolbarLayoutSpec.TOTAL_MIN_HEIGHT_PX
-                        && ToolbarLayoutSpec.ENTRY_HEIGHT_PX <= ToolbarLayoutSpec.TOTAL_MAX_HEIGHT_PX,
-                "r31+ toolbar: icon-only entry height in 64..68px");
-        checkEq(ToolbarLayoutSpec.DETAIL_HEIGHT_PX, 0,
+        check(ToolbarLayoutSpec.TOOLBAR_WIDTH_DP == 34f, "toolbar: keeps 34dp fallback width");
+        check(ToolbarLayoutSpec.ENTRY_HEIGHT_DP >= ToolbarLayoutSpec.TOTAL_MIN_HEIGHT_DP
+                        && ToolbarLayoutSpec.ENTRY_HEIGHT_DP <= ToolbarLayoutSpec.TOTAL_MAX_HEIGHT_DP,
+                "r31+ toolbar: icon-only entry height in 32..34dp");
+        check(ToolbarLayoutSpec.DETAIL_HEIGHT_DP == 0f,
                 "r31+ toolbar: icon-only entry has no inline detail strip");
-        checkEq(ToolbarLayoutSpec.MAIN_HEIGHT_PX + ToolbarLayoutSpec.DETAIL_HEIGHT_PX,
-                ToolbarLayoutSpec.ENTRY_HEIGHT_PX,
+        check(ToolbarLayoutSpec.MAIN_HEIGHT_DP + ToolbarLayoutSpec.DETAIL_HEIGHT_DP
+                        == ToolbarLayoutSpec.ENTRY_HEIGHT_DP,
                 "r20 toolbar: main + detail fill entry without overlap");
         check(ToolbarLayoutSpec.DETAIL_TEXT_SP >= 11f,
                 "r20 toolbar: detail text at least 11sp");
         check(ToolbarLayoutSpec.PANEL_ROW_MIN_DP >= 48f,
                 "r20 panel: every row at least 48dp touch height");
+
+        // dpToPx scaling across densities and invalid density fallback.
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 2.0f), 68, "dpToPx: 34dp @ 2.0 = 68px");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, 2.0f), 64, "dpToPx: 32dp @ 2.0 = 64px");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 1.0f), 34, "dpToPx: 34dp @ 1.0 = 34px");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, 1.0f), 32, "dpToPx: 32dp @ 1.0 = 32px");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 3.0f), 102, "dpToPx: 34dp @ 3.0 = 102px");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, 3.0f), 96, "dpToPx: 32dp @ 3.0 = 96px");
+        checkEq(ToolbarLayoutSpec.dpToPx(6f, 2.0f), 12, "dpToPx: 6dp @ 2.0 = 12px");
+        checkEq(ToolbarLayoutSpec.dpToPx(60f, 2.0f), 120, "dpToPx: 60dp @ 2.0 = 120px");
+        checkEq(ToolbarLayoutSpec.dpToPx(28f, 2.0f), 56, "dpToPx: 28dp @ 2.0 = 56px");
+        checkEq(ToolbarLayoutSpec.dpToPx(0f, 2.0f), 0, "dpToPx: 0dp = 0px");
+        checkEq(ToolbarLayoutSpec.dpToPx(-4f, 2.0f), 0, "dpToPx: negative dp = 0px");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, 0f), 68, "dpToPx: zero density falls back to 2.0");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, -1f), 64, "dpToPx: negative density falls back to 2.0");
+        checkEq(ToolbarLayoutSpec.dpToPx(34f, Float.NaN), 68, "dpToPx: NaN density falls back to 2.0");
+        checkEq(ToolbarLayoutSpec.dpToPx(32f, Float.POSITIVE_INFINITY), 64,
+                "dpToPx: infinite density falls back to 2.0");
+
+        // resolveEntrySizePx: native > sibling > dp fallback.
+        int[] nativeWin = ToolbarLayoutSpec.resolveEntrySizePx(80, 76, 68, 64, 2.0f);
+        checkEq(nativeWin[0], 80, "resolveEntrySizePx: positive native width wins");
+        checkEq(nativeWin[1], 76, "resolveEntrySizePx: positive native height wins");
+
+        int[] siblingWin = ToolbarLayoutSpec.resolveEntrySizePx(-2, -2, 90, 84, 2.0f);
+        checkEq(siblingWin[0], 90, "resolveEntrySizePx: WRAP_CONTENT inherits sibling width");
+        checkEq(siblingWin[1], 84, "resolveEntrySizePx: WRAP_CONTENT inherits sibling height");
+
+        int[] matchZeroSibling = ToolbarLayoutSpec.resolveEntrySizePx(0, -1, 72, 70, 3.0f);
+        checkEq(matchZeroSibling[0], 72, "resolveEntrySizePx: 0dp inherits sibling width");
+        checkEq(matchZeroSibling[1], 70, "resolveEntrySizePx: MATCH_PARENT inherits sibling height");
+
+        int[] mixedAxis = ToolbarLayoutSpec.resolveEntrySizePx(88, -2, 70, 66, 2.0f);
+        checkEq(mixedAxis[0], 88, "resolveEntrySizePx: mixed axis keeps positive native width");
+        checkEq(mixedAxis[1], 66, "resolveEntrySizePx: mixed axis uses sibling height");
+
+        int[] fallback1x = ToolbarLayoutSpec.resolveEntrySizePx(-2, 0, 0, 0, 1.0f);
+        checkEq(fallback1x[0], 34, "resolveEntrySizePx: 1.0x dp fallback width");
+        checkEq(fallback1x[1], 32, "resolveEntrySizePx: 1.0x dp fallback height");
+
+        int[] fallback2x = ToolbarLayoutSpec.resolveEntrySizePx(-2, -1, 0, -2, 2.0f);
+        checkEq(fallback2x[0], 68, "resolveEntrySizePx: 2.0x dp fallback width");
+        checkEq(fallback2x[1], 64, "resolveEntrySizePx: 2.0x dp fallback height");
+
+        int[] fallback3x = ToolbarLayoutSpec.resolveEntrySizePx(0, 0, 0, 0, 3.0f);
+        checkEq(fallback3x[0], 102, "resolveEntrySizePx: 3.0x dp fallback width");
+        checkEq(fallback3x[1], 96, "resolveEntrySizePx: 3.0x dp fallback height");
+
+        int[] fallbackZeroDensity = ToolbarLayoutSpec.resolveEntrySizePx(0, 0, 0, 0, 0f);
+        checkEq(fallbackZeroDensity[0], 68, "resolveEntrySizePx: 0 density fallback width");
+        checkEq(fallbackZeroDensity[1], 64, "resolveEntrySizePx: 0 density fallback height");
+
+        int[] fallbackNegDensity = ToolbarLayoutSpec.resolveEntrySizePx(-2, -2, 0, 0, -1f);
+        checkEq(fallbackNegDensity[0], 68, "resolveEntrySizePx: negative density fallback width");
+        checkEq(fallbackNegDensity[1], 64, "resolveEntrySizePx: negative density fallback height");
+
+        int[] fallbackNanDensity = ToolbarLayoutSpec.resolveEntrySizePx(-2, -2, 0, 0, Float.NaN);
+        checkEq(fallbackNanDensity[0], 68, "resolveEntrySizePx: NaN density fallback width");
+        checkEq(fallbackNanDensity[1], 64, "resolveEntrySizePx: NaN density fallback height");
 
         ConversionSettings settings = new ConversionSettings();
         ToolbarEntryModel model = new ToolbarEntryModel();

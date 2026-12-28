@@ -847,16 +847,25 @@ assert "mainDescription(" in conversion_src and "detailDescription(" in conversi
 assert "panelRowTexts(" in conversion_src and "panelRowText(" in conversion_src, \
     "v118 r20: panel rows must expose explicit on/off and bullet state"
 assert "ToolbarLayoutSpec." in module_n, "v118 r20: module must use layout spec constants"
-for token in ("TOOLBAR_WIDTH_PX = 68", "ENTRY_HEIGHT_PX = 64", "MAIN_HEIGHT_PX = 64",
-              "DETAIL_HEIGHT_PX = 0", "TOTAL_MIN_HEIGHT_PX = 64",
-              "TOTAL_MAX_HEIGHT_PX = 68", "DETAIL_MIN_TEXT_SP = 11f",
-              "PANEL_ROW_MIN_DP = 48f"):
-    assert token in layout_spec_src, "v132: ToolbarLayoutSpec missing " + token
+for token in ("TOOLBAR_WIDTH_DP = 34f", "ENTRY_HEIGHT_DP = 32f", "MAIN_HEIGHT_DP = 32f",
+              "DETAIL_HEIGHT_DP = 0f", "TOTAL_MIN_HEIGHT_DP = 32f",
+              "TOTAL_MAX_HEIGHT_DP = 34f", "DETAIL_MIN_TEXT_SP = 11f",
+              "PANEL_ROW_MIN_DP = 48f", "dpToPx(", "resolveEntrySizePx("):
+    assert token in layout_spec_src, "toolbar dp spec: ToolbarLayoutSpec missing " + token
 assert "public static int[] position(" in panel_layout_src
 assert "fullyVisible(" in panel_layout_src
-assert "ToolbarLayoutSpec.MAIN_HEIGHT_PX" in module and \
-       "ToolbarLayoutSpec.ENTRY_HEIGHT_PX" in module, \
-    "v132: entry/main heights must come from the size contract"
+assert "ToolbarLayoutSpec.resolveEntrySizePx(" in module, \
+    "toolbar dp spec: attachToolbarEntryToOrder must resolve native/sibling/dp size"
+assert re.search(
+    r"composite\.addView\(mainArea,\s*new LinearLayout\.LayoutParams\(\s*"
+    r"ViewGroup\.LayoutParams\.MATCH_PARENT,\s*ViewGroup\.LayoutParams\.MATCH_PARENT\)\)",
+    module_n,
+) is not None, \
+    "toolbar dp spec: mainArea must use MATCH_PARENT height"
+assert "setMinHeight(120)" not in activity, \
+    "toolbar dp spec: ControlActivity must not hardcode raw 120px minHeight"
+assert "ToolbarLayoutSpec.dpToPx(" in activity, \
+    "toolbar dp spec: ControlActivity must scale layout dimensions with ToolbarLayoutSpec.dpToPx"
 assert "scheduleToolbarReattachLocked" not in module, \
     "v132: master click must never schedule delayed remove+readd on ConstraintLayout"
 assert "ToolbarChain.contains(" in module_n, \
