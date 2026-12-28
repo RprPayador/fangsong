@@ -63,7 +63,10 @@ import com.ruisui.fangsong.core.HandwrittenFormulaRenderer;
 import com.ruisui.fangsong.core.HandWrittenGlyphs;
 import com.ruisui.fangsong.core.HistoryGuard;
 import com.ruisui.fangsong.core.InkStyle;
+import com.ruisui.fangsong.core.LineImage;
 import com.ruisui.fangsong.core.OcrPrefetchPlanner;
+import com.ruisui.fangsong.core.OcrPrefetchPolicy;
+import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrTextRefiner;
 import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.PageTypography;
@@ -81,9 +84,15 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.WeakHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Safe minimal rebuild. Scope is strictly limited to the Samsung Notes
@@ -96,6 +105,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static final String HOST_PACKAGE = "com.samsung.android.app.notes";
     static final String MODULE_PACKAGE = "com.ruisui.fangsong";
     static final long AUTO_DEBOUNCE_MS = 2500L;
+    static final long OCR_PREFETCH_DEBOUNCE_MS = OcrPrefetchPolicy.DEFAULT_DEBOUNCE_MS;
     static final int UNDO_LIMIT = 20;
     static final int INIT_RETRY_LIMIT = 40;
     static final long INIT_RETRY_MS = 250L;
@@ -124,6 +134,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean envFailureLogged = false;
     static Handler mainHandler;
     static Runnable pendingTask;
+    static Runnable pendingOcrPrefetchTask;
+    static final OcrPrefetchPolicy ocrPrefetchPolicy = new OcrPrefetchPolicy();
+    static long ocrPrefetchGeneration = 0L;
+    private static final Object ocrPrefetchExecLock = new Object();
+    private static ThreadPoolExecutor ocrPrefetchExecutor;
+    private static final AtomicReference<OcrPrefetchRequest> latestOcrPrefetchSlot =
+            new AtomicReference<OcrPrefetchRequest>();
     static int initRetryCount = 0;
     static Object appendBeforePage;
     static int appendBeforeCount = -1;
@@ -873,6 +890,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             autoBaseline = decision.baseline;
             lastSeenSize = decision.lastSeen;
+            cancelOcrPrefetchLocked();
             if (remainingPending == 0 || decision.lastSeen <= decision.baseline) {
                 cancelPendingLocked();
                 clearPendingAddedLocked();
@@ -1352,9 +1370,132 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static final class OcrPrefetchRequest {
+        final OcrRemoteClient client;
+        final List<List<Geom.Point>> points;
+        final long generation;
+        final OcrPrefetchPolicy.Signature signature;
+        final String logPrefix;
+
+        OcrPrefetchRequest(OcrRemoteClient client, List<List<Geom.Point>> points,
+                long generation, OcrPrefetchPolicy.Signature signature, String logPrefix) {
+            this.client = client;
+            this.points = points;
+            this.generation = generation;
+            this.signature = signature;
+            this.logPrefix = logPrefix;
+        }
+    }
+
+    private static final Runnable OCR_PREFETCH_DRAIN = new Runnable() {
+        @Override public void run() {
+            while (true) {
+                OcrPrefetchRequest req = latestOcrPrefetchSlot.getAndSet(null);
+                if (req == null) return;
+                runOcrPrefetchRequest(req);
+            }
+        }
+    };
+
+    private static ThreadPoolExecutor getOcrPrefetchExecutor() {
+        synchronized (ocrPrefetchExecLock) {
+            if (ocrPrefetchExecutor == null) {
+                ThreadFactory factory = new ThreadFactory() {
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "FangSongOcrRender");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                };
+                ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                        1, 1, 60L, TimeUnit.SECONDS,
+                        new ArrayBlockingQueue<Runnable>(1),
+                        factory,
+                        new ThreadPoolExecutor.DiscardPolicy());
+                exec.allowCoreThreadTimeOut(true);
+                ocrPrefetchExecutor = exec;
+            }
+            return ocrPrefetchExecutor;
+        }
+    }
+
+    private static void dispatchOcrPrefetchAsync(OcrPrefetchRequest request) {
+        if (request == null) return;
+        latestOcrPrefetchSlot.set(request);
+        try {
+            getOcrPrefetchExecutor().execute(OCR_PREFETCH_DRAIN);
+        } catch (Throwable t) {
+            ocrPrefetchPolicy.onRenderAborted(request.generation);
+            logT("ocr prefetch dispatch", t);
+        }
+    }
+
+    /**
+     * Runs spatial grouping and software rasterization on the dedicated
+     * single daemon render thread without holding {@code lock}. Discards
+     * stale results before dispatching IPC prefetch calls.
+     */
+    private static void runOcrPrefetchRequest(OcrPrefetchRequest req) {
+        boolean committed = false;
+        try {
+            if (!ocrPrefetchPolicy.isGenerationCurrent(req.generation)) return;
+            if (!req.client.isBound()) {
+                req.client.ensureBound();
+                return;
+            }
+            List<LineImage> images = OcrPrefetchPlanner.plan(req.points);
+            if (images.isEmpty()) return;
+            int queued = 0;
+            for (int i = 0; i < images.size(); i++) {
+                if (!ocrPrefetchPolicy.isGenerationCurrent(req.generation)) return;
+                if (req.client.prefetch(images.get(i))) {
+                    queued++;
+                }
+            }
+            if (queued <= 0) return;
+            if (!ocrPrefetchPolicy.markCommittedIfCurrent(req.generation, req.signature)) return;
+            committed = true;
+            log(req.logPrefix + ": ocr prefetch queued lines=" + queued + "/" + images.size());
+        } catch (Throwable t) {
+            logT("ocr prefetch", t);
+        } finally {
+            if (!committed) ocrPrefetchPolicy.onRenderAborted(req.generation);
+        }
+    }
+
+    private static List<List<Geom.Point>> snapshotStrokePointsLocked(List<?> source, int startIndex) {
+        if (source == null || source.isEmpty()) return Collections.emptyList();
+        int from = Math.max(0, startIndex);
+        if (from >= source.size()) return Collections.emptyList();
+        ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
+        for (int i = from; i < source.size(); i++) {
+            Object o = source.get(i);
+            if (!SamsungBridge.isStroke(o)) continue;
+            List<Geom.Point> pts = SamsungBridge.points(o);
+            if (pts != null && pts.size() >= 2) {
+                points.add(Collections.unmodifiableList(pts));
+                if (points.size() > OcrProtocol.MAX_RENDER_STROKES) {
+                    return Collections.emptyList();
+                }
+            }
+        }
+        if (points.isEmpty()) return Collections.emptyList();
+        return Collections.unmodifiableList(points);
+    }
+
+    private static void cancelOcrPrefetchLocked() {
+        if (pendingOcrPrefetchTask != null && mainHandler != null) {
+            mainHandler.removeCallbacks(pendingOcrPrefetchTask);
+        }
+        pendingOcrPrefetchTask = null;
+        latestOcrPrefetchSlot.set(null);
+        ocrPrefetchGeneration = ocrPrefetchPolicy.invalidate();
+    }
+
     private static void cancelPendingLocked() {
         if (pendingTask != null && mainHandler != null) mainHandler.removeCallbacks(pendingTask);
         pendingTask = null;
+        cancelOcrPrefetchLocked();
     }
 
     private static void scheduleAutoLocked(long delayMs) {
@@ -1380,7 +1521,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return;
         }
         if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
-        cancelPendingLocked();
+        if (pendingTask != null) mainHandler.removeCallbacks(pendingTask);
         pendingTask = new Runnable() {
             @Override public void run() {
                 pendingTask = null;
@@ -1392,37 +1533,64 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
         };
         mainHandler.postDelayed(pendingTask, delayMs);
-        // Demand-driven OCR: bind and prefetch while the 2500ms debounce is
-        // pending. Prefetch only enqueues a background IPC call, so the
-        // Notes main thread (which also delivers onServiceConnected) never
-        // waits for the model.
+        // Demand-driven OCR: bind and schedule a debounced background render
+        // while the 2500ms conversion debounce is pending. The main thread
+        // never runs OcrPrefetchPlanner.plan synchronously or waits for IPC.
         if (ocrClient != null) {
             ocrClient.ensureBound();
             scheduleOcrPrefetchLocked();
+        } else {
+            cancelOcrPrefetchLocked();
         }
     }
 
     /**
-     * Renders the pending line images and hands them to the :ocr client for a
-     * background prefetch. Runs on the main thread but does no IPC wait; any
-     * failure is silent because the conversion still has the HWR fallback.
+     * Schedules a debounced OCR prefetch on {@code mainHandler}. When the
+     * debounce expires, the main thread briefly copies an immutable snapshot of
+     * pending stroke points under {@code lock}, releases {@code lock}, and
+     * dispatches rasterization to the single-thread background renderer.
      */
     private static void scheduleOcrPrefetchLocked() {
         if (ocrClient == null || lastList == null) return;
-        try {
-            ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
-            for (int i = Math.max(0, autoBaseline); i < lastList.size(); i++) {
-                Object o = lastList.get(i);
-                if (!SamsungBridge.isStroke(o)) continue;
-                List<Geom.Point> pts = SamsungBridge.points(o);
-                if (pts != null && pts.size() >= 2) points.add(pts);
+        if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+        if (pendingOcrPrefetchTask != null) {
+            mainHandler.removeCallbacks(pendingOcrPrefetchTask);
+            pendingOcrPrefetchTask = null;
+        }
+        latestOcrPrefetchSlot.set(null);
+        final long gen = ocrPrefetchPolicy.scheduleDebounce();
+        ocrPrefetchGeneration = gen;
+        final Runnable[] selfRef = new Runnable[1];
+        Runnable task = new Runnable() {
+            @Override public void run() {
+                OcrPrefetchRequest request;
+                synchronized (lock) {
+                    if (pendingOcrPrefetchTask != selfRef[0]) return;
+                    pendingOcrPrefetchTask = null;
+                    request = captureAutoOcrPrefetchLocked(gen);
+                }
+                if (request != null) dispatchOcrPrefetchAsync(request);
             }
-            if (points.isEmpty()) return;
-            List<com.ruisui.fangsong.core.LineImage> images = OcrPrefetchPlanner.plan(points);
-            for (com.ruisui.fangsong.core.LineImage image : images) ocrClient.prefetch(image);
-            if (!images.isEmpty()) log("ocr: prefetch queued lines=" + images.size());
+        };
+        selfRef[0] = task;
+        pendingOcrPrefetchTask = task;
+        mainHandler.postDelayed(task, OCR_PREFETCH_DEBOUNCE_MS);
+    }
+
+    private static OcrPrefetchRequest captureAutoOcrPrefetchLocked(long expectedGeneration) {
+        try {
+            if (ocrClient == null || lastList == null || modifying) return null;
+            if (!autoEnabled || !conversionSettings.conversionAllowed()) return null;
+            if (SelectionMode.isAreaMode(selectionMode)) return null;
+            int start = Math.max(0, autoBaseline);
+            List<List<Geom.Point>> snapshot = snapshotStrokePointsLocked(lastList, start);
+            if (snapshot.isEmpty()) return null;
+            OcrPrefetchPolicy.Signature sig = OcrPrefetchPolicy.Signature.of(start, snapshot);
+            if (!ocrPrefetchPolicy.shouldDispatchDebounced(expectedGeneration, sig)) return null;
+            return new OcrPrefetchRequest(ocrClient, snapshot, expectedGeneration, sig, "ocr");
         } catch (Throwable t) {
-            logT("ocr prefetch", t);
+            logT("ocr prefetch snapshot", t);
+            return null;
         }
     }
 
@@ -1445,6 +1613,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void processNewGroupLocked() throws Exception {
         if (!autoEnabled || !bridgeReady || page == null || modifying) return;
         if (SelectionMode.isAreaMode(selectionMode)) return;
+        cancelOcrPrefetchLocked();
         long currentGroup = pageTracker.currentGroupId();
         if (historyGuard.isSuppressedFor(currentGroup)) {
             refreshLastListForceLocked();
@@ -3059,6 +3228,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         pendingSelectionTask = null;
         clearPendingSelectionDataLocked();
+        cancelOcrPrefetchLocked();
     }
 
     private static void clearPendingSelectionDataLocked() {
@@ -3079,6 +3249,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (args[1] instanceof List) {
             for (Object o : (List<?>) args[1]) objects.add(o);
         }
+        OcrPrefetchRequest selectionPrefetch = null;
         synchronized (lock) {
             String mode = selectionMode;
             if (!SelectionMode.isAreaMode(mode)) return;
@@ -3125,7 +3296,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 }
             };
-            prefetchSelectionOcrLocked(objects);
+            selectionPrefetch = prefetchSelectionOcrLocked(objects);
             mainHandler.postDelayed(pendingSelectionTask, SELECTION_SETTLE_MS);
             SelectionPages.Result pageSummary = SelectionPages.normalize(
                     pages, objects.size(), PAGE_KEY_OF);
@@ -3135,29 +3306,35 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     + " objects=" + objects.size()
                     + " settleMs=" + SELECTION_SETTLE_MS);
         }
+        if (selectionPrefetch != null) {
+            dispatchOcrPrefetchAsync(selectionPrefetch);
+        }
     }
 
     /**
-     * Queues the selection's line images for background OCR during the settle
-     * window so the refiner can use a ready result instead of cold-binding on
-     * the main thread. Only enqueues; never waits.
+     * Extracts an immutable point snapshot of the selected strokes under
+     * {@code lock} so the caller can dispatch rasterization and OCR prefetch to
+     * the single-thread background renderer after releasing {@code lock}.
      */
-    private static void prefetchSelectionOcrLocked(List<Object> objects) {
+    private static OcrPrefetchRequest prefetchSelectionOcrLocked(List<Object> objects) {
         try {
-            if (ocrClient == null || objects == null || objects.isEmpty()) return;
-            ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
-            for (Object o : objects) {
-                if (!SamsungBridge.isStroke(o)) continue;
-                List<Geom.Point> pts = SamsungBridge.points(o);
-                if (pts != null && pts.size() >= 2) points.add(pts);
+            if (ocrClient == null || objects == null || objects.isEmpty()) return null;
+            List<List<Geom.Point>> snapshot = snapshotStrokePointsLocked(objects, 0);
+            if (snapshot.isEmpty()) return null;
+            OcrPrefetchPolicy.Signature sig = OcrPrefetchPolicy.Signature.of(
+                    OcrPrefetchPolicy.SELECTION_BASELINE, snapshot);
+            long gen = ocrPrefetchPolicy.tryBeginImmediate(sig);
+            if (gen <= 0L) return null;
+            if (pendingOcrPrefetchTask != null && mainHandler != null) {
+                mainHandler.removeCallbacks(pendingOcrPrefetchTask);
+                pendingOcrPrefetchTask = null;
             }
-            if (points.isEmpty()) return;
+            ocrPrefetchGeneration = gen;
             ocrClient.ensureBound();
-            List<com.ruisui.fangsong.core.LineImage> images = OcrPrefetchPlanner.plan(points);
-            for (com.ruisui.fangsong.core.LineImage image : images) ocrClient.prefetch(image);
-            if (!images.isEmpty()) log("selection: ocr prefetch queued lines=" + images.size());
+            return new OcrPrefetchRequest(ocrClient, snapshot, gen, sig, "selection");
         } catch (Throwable t) {
             logT("selection ocr prefetch", t);
+            return null;
         }
     }
 
@@ -3167,6 +3344,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             log("selection: action ignored (modifying)");
             return;
         }
+        cancelOcrPrefetchLocked();
         if (!conversionSettings.conversionAllowed()) {
             log("selection: action rejected reason=master-off");
             return;

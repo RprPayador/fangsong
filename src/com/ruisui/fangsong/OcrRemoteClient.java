@@ -106,19 +106,29 @@ final class OcrRemoteClient implements OcrClient {
         }
     }
 
+    /** Returns true when the :ocr service connection is currently live. */
+    boolean isBound() {
+        synchronized (lock) {
+            return binder != null;
+        }
+    }
+
     /**
-     * Queues one background recognize for this line image. Called on the main
-     * thread right after the conversion debounce is scheduled, so the binder
-     * round trip overlaps the 2500ms quiet period and the main thread never
-     * waits for the model. Safe to call repeatedly; the queue is one slot.
+     * Queues one background recognize for this line image. Called after the
+     * conversion debounce or selection settle starts, so the binder round trip
+     * overlaps the quiet period and the main thread never waits for the model.
+     * Safe to call repeatedly; the queue is one slot.
+     *
+     * @return {@code true} if the recognize job was actually enqueued onto the
+     *         worker, {@code false} if skipped (unbound/cold-binding or busy).
      */
-    void prefetch(final LineImage image) {
-        if (image == null) return;
+    boolean prefetch(final LineImage image) {
+        if (image == null) return false;
         ensureBound();
         final IBinder b;
         synchronized (lock) { b = binder; }
-        if (b == null) return;
-        if (!inFlight.compareAndSet(false, true)) return;
+        if (b == null) return false;
+        if (!inFlight.compareAndSet(false, true)) return false;
         try {
             worker.execute(new Runnable() {
                 @Override public void run() {
@@ -134,8 +144,10 @@ final class OcrRemoteClient implements OcrClient {
                     }
                 }
             });
+            return true;
         } catch (RejectedExecutionException busy) {
             inFlight.set(false);
+            return false;
         }
     }
 
