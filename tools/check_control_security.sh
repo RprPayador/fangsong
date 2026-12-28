@@ -1189,8 +1189,8 @@ assert "PANEL_CONTENT_TAG" in refresh_panel_body and "ScrollView" in refresh_pan
 attach_body = norm(method_body(module, r"private static void attachToolbarEntryToOrder\(Object manager\)"))
 assert "dismissDetailPanelLocked()" in attach_body and "popupAnchor == child || !isValidPopupAnchor(popupAnchor)" in attach_body, \
     "popup refactor: removing stale TOOLBAR_ENTRY_TAG view must dismiss anchored/invalid detail popup"
-assert attach_body.count("recordToolbarPresenterLocked(") >= 2, \
-    "popup refactor: presenter mapping must be refreshed on both fast-path reuse and slow-path creation"
+assert attach_body.count("recordToolbarPresenterLocked(") >= 3, \
+    "popup refactor: presenter mapping must be refreshed on fast-path reuse, in-place re-chaining, and slow-path creation"
 assert "WeakHashMap<View, WeakReference<Object>>" in module_n \
     and "resolveActiveToolbarPresenterLocked()" in module_n, \
     "popup refactor: host toolbar presenter must be mapped per entry via WeakHashMap"
