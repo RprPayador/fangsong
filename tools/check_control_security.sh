@@ -1157,5 +1157,50 @@ assert r24_log_path.is_file(), \
 r24_log = read("evidence/v118/r24-preview.log")
 assert "pressure=" in r24_log and "width=" in r24_log and "sample=" in r24_log, \
     "r24: preview metrics log missing"
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24 (source/static only)")
+
+# Anchor-driven popup lifecycle, multi-window presenter isolation, ScrollView,
+# and orientation-aware panel positioning static regression checks.
+assert "onToolbarMasterClick(v)" in module_n and "onToolbarDetailClick(v)" in module_n, \
+    "popup refactor: click listeners must pass clicked View to handlers"
+assert "resolveToolbarEntryView(" in module_n, \
+    "popup refactor: clicked View must resolve upward to TOOLBAR_ENTRY_TAG"
+assert "isValidPopupAnchor(" in module_n \
+    and "isAttachedToWindow()" in module_n \
+    and "getWindowToken() != null" in module_n \
+    and "isShown()" in module_n, \
+    "popup refactor: anchor validation must check isAttachedToWindow, getWindowToken, and isShown"
+show_panel_body = norm(method_body(module, r"private static void showDetailPanelLocked\(View preferredAnchor\)"))
+assert "dismissDetailPanelLocked(" in show_panel_body \
+    and show_panel_body.index("dismissDetailPanelLocked(") < show_panel_body.index("new PopupWindow("), \
+    "popup refactor: showDetailPanelLocked must dismiss previous popup before constructing a new one"
+assert "if (current == popup)" in show_panel_body, \
+    "popup refactor: OnDismissListener must verify dismissed popup is still the active detailPopupRef instance"
+assert "OnAttachStateChangeListener" in show_panel_body \
+    and "onViewDetachedFromWindow(" in show_panel_body \
+    and "addOnAttachStateChangeListener(" in show_panel_body, \
+    "popup refactor: anchor must register OnAttachStateChangeListener to auto-dismiss on detach"
+assert "removeOnAttachStateChangeListener(" in module_n, \
+    "popup refactor: detach listener must be unregistered on dismiss"
+assert "new ScrollView(" in show_panel_body and "new PopupWindow(scrollView," in show_panel_body, \
+    "popup refactor: detail panel must be wrapped in a ScrollView for short viewports"
+refresh_panel_body = norm(method_body(module, r"private static void refreshPanelLocked\(\)"))
+assert "PANEL_CONTENT_TAG" in refresh_panel_body and "ScrollView" in refresh_panel_body, \
+    "popup refactor: refreshPanelLocked must locate the inner settings container inside ScrollView"
+attach_body = norm(method_body(module, r"private static void attachToolbarEntryToOrder\(Object manager\)"))
+assert "dismissDetailPanelLocked()" in attach_body and "popupAnchor == child || !isValidPopupAnchor(popupAnchor)" in attach_body, \
+    "popup refactor: removing stale TOOLBAR_ENTRY_TAG view must dismiss anchored/invalid detail popup"
+assert attach_body.count("recordToolbarPresenterLocked(") >= 3, \
+    "popup refactor: presenter mapping must be refreshed on fast-path reuse, in-place re-chaining, and slow-path creation"
+assert "WeakHashMap<View, WeakReference<Object>>" in module_n \
+    and "resolveActiveToolbarPresenterLocked()" in module_n, \
+    "popup refactor: host toolbar presenter must be mapped per entry via WeakHashMap"
+assert "hostToolbarManagerRef" not in module, \
+    "popup refactor: write-only hostToolbarManagerRef must be removed"
+assert "boolean horizontalToolbar)" in panel_layout_src, \
+    "popup refactor: PanelLayout must expose orientation-aware position(..., boolean horizontalToolbar)"
+assert "isHorizontalToolbarAnchor(" in show_panel_body \
+    and "horizontalToolbar)" in show_panel_body, \
+    "popup refactor: showDetailPanelLocked must pass toolbar orientation to PanelLayout.position"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning (source/static only)")
 PY

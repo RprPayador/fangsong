@@ -6371,6 +6371,68 @@ public final class CoreTests {
         int[] p5 = PanelLayout.position(0, 200, 68, 312, 2000, 100,
                 0, 0, 1688, 1688, 16, 16);
         checkEq(p5[0], 16, "r20 panel: oversized width clamps to left margin");
+
+        // Explicit vertical orientation matches the 12-arg overload.
+        int[] pv = PanelLayout.position(0, 200, 68, 312, 520, 400,
+                0, 0, 1688, 1688, 16, 16, false);
+        checkEq(pv[0], p1[0], "horizontal-aware panel: vertical x matches 12-arg position");
+        checkEq(pv[1], p1[1], "horizontal-aware panel: vertical y matches 12-arg position");
+
+        // Horizontal toolbar docked at top: opens below anchor (anchorBottom + gap),
+        // horizontally centered around anchor, never overlapping adjacent buttons.
+        int[] hTop = PanelLayout.position(800, 0, 868, 64, 520, 400,
+                0, 0, 1688, 1200, 16, 16, true);
+        checkEq(hTop[0], 574, "horizontal panel: top toolbar centers x on anchor");
+        checkEq(hTop[1], 80, "horizontal panel: top toolbar opens below anchor + gap");
+        check(PanelLayout.fullyVisible(hTop[0], hTop[1], 520, 400,
+                        0, 0, 1688, 1200, 16),
+                "horizontal panel: top toolbar placement fully visible");
+        check(hTop[1] >= 64 + 16,
+                "horizontal panel: top toolbar placement does not overlap toolbar row");
+
+        // Horizontal toolbar docked at bottom: flips above anchor (anchorTop - gap - h).
+        int[] hBottom = PanelLayout.position(800, 1136, 868, 1200, 520, 400,
+                0, 0, 1688, 1200, 16, 16, true);
+        checkEq(hBottom[0], 574, "horizontal panel: bottom toolbar centers x on anchor");
+        checkEq(hBottom[1], 720, "horizontal panel: bottom toolbar flips above anchor - gap - h");
+        check(PanelLayout.fullyVisible(hBottom[0], hBottom[1], 520, 400,
+                        0, 0, 1688, 1200, 16),
+                "horizontal panel: bottom toolbar placement fully visible");
+        check(hBottom[1] + 400 <= 1136 - 16,
+                "horizontal panel: bottom toolbar placement does not overlap toolbar row");
+
+        // Horizontal toolbar near left edge: clamps x to left margin.
+        int[] hLeft = PanelLayout.position(20, 0, 88, 64, 520, 400,
+                0, 0, 1688, 1200, 16, 16, true);
+        checkEq(hLeft[0], 16, "horizontal panel: near left edge clamps to minX");
+        checkEq(hLeft[1], 80, "horizontal panel: near left edge stays below anchor");
+        check(PanelLayout.fullyVisible(hLeft[0], hLeft[1], 520, 400,
+                        0, 0, 1688, 1200, 16),
+                "horizontal panel: left-clamped placement fully visible");
+
+        // Horizontal toolbar near right edge: clamps x to right margin.
+        int[] hRight = PanelLayout.position(1600, 0, 1668, 64, 520, 400,
+                0, 0, 1688, 1200, 16, 16, true);
+        checkEq(hRight[0], 1152, "horizontal panel: near right edge clamps to maxX");
+        checkEq(hRight[1], 80, "horizontal panel: near right edge stays below anchor");
+        check(PanelLayout.fullyVisible(hRight[0], hRight[1], 520, 400,
+                        0, 0, 1688, 1200, 16),
+                "horizontal panel: right-clamped placement fully visible");
+
+        // Multi-window / split-screen custom visible frame with bottom horizontal toolbar.
+        int[] hSplit = PanelLayout.position(780, 620, 848, 684, 520, 400,
+                100, 50, 900, 700, 16, 16, true);
+        checkEq(hSplit[0], 364, "horizontal panel: split frame clamps x inside right margin");
+        checkEq(hSplit[1], 204, "horizontal panel: split frame flips above bottom toolbar");
+        check(PanelLayout.fullyVisible(hSplit[0], hSplit[1], 520, 400,
+                        100, 50, 900, 700, 16),
+                "horizontal panel: split frame placement fully visible");
+
+        // Oversized panel on horizontal toolbar clamps to top-left margins safely.
+        int[] hOver = PanelLayout.position(400, 0, 468, 64, 2000, 2000,
+                100, 50, 900, 700, 16, 16, true);
+        checkEq(hOver[0], 116, "horizontal panel: oversized width clamps to areaLeft + margin");
+        checkEq(hOver[1], 66, "horizontal panel: oversized height clamps to areaTop + margin");
     }
 
     private static void testConversionPreferencePersistenceR20() {
