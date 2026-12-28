@@ -1,6 +1,7 @@
 package com.ruisui.fangsong;
 
 import android.app.Service;
+import android.content.ComponentCallbacks2;
 import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
@@ -28,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class OcrService extends Service {
     private static final String TAG = "FangSong";
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
+    private final AtomicBoolean pendingReclaim = new AtomicBoolean(false);
     private final OcrBinder binder = new OcrBinder();
     private OcrEngine engine;
 
@@ -46,10 +48,61 @@ public class OcrService extends Service {
         return binder;
     }
 
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            reclaimEngine("trim:" + level);
+        }
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        reclaimEngine("low-memory");
+    }
+
     @Override public void onDestroy() {
+        pendingReclaim.set(false);
         if (engine != null) engine.close();
         Log.i(TAG, "ocr-service destroyed");
         super.onDestroy();
+    }
+
+    private void reclaimEngine(String reason) {
+        if (engine == null) return;
+        pendingReclaim.set(true);
+        if (inFlight.compareAndSet(false, true)) {
+            try {
+                if (pendingReclaim.getAndSet(false)) {
+                    engine.close();
+                    Log.i(TAG, "ocr-service reclaimed engine (" + reason + ")");
+                }
+            } finally {
+                inFlight.set(false);
+            }
+        } else {
+            Log.i(TAG, "ocr-service deferred engine reclaim (" + reason + ")");
+        }
+    }
+
+    private void finishInFlight() {
+        try {
+            if (pendingReclaim.getAndSet(false) && engine != null) {
+                engine.close();
+                Log.i(TAG, "ocr-service reclaimed engine (deferred)");
+            }
+        } finally {
+            inFlight.set(false);
+        }
+        if (pendingReclaim.get() && inFlight.compareAndSet(false, true)) {
+            try {
+                if (pendingReclaim.getAndSet(false) && engine != null) {
+                    engine.close();
+                    Log.i(TAG, "ocr-service reclaimed engine (deferred)");
+                }
+            } finally {
+                inFlight.set(false);
+            }
+        }
     }
 
     private final class OcrBinder extends Binder {
@@ -99,7 +152,7 @@ public class OcrService extends Service {
             Log.w(TAG, "ocr-ipc warmup failed: " + cat + " ms="
                     + (SystemClock.elapsedRealtime() - t0));
         } finally {
-            inFlight.set(false);
+            finishInFlight();
         }
         return true;
     }
@@ -162,7 +215,7 @@ public class OcrService extends Service {
             Log.w(TAG, "ocr-ipc recognize failed: " + cat
                     + " ms=" + (SystemClock.elapsedRealtime() - t0));
         } finally {
-            inFlight.set(false);
+            finishInFlight();
         }
         return true;
     }
