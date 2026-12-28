@@ -95,6 +95,7 @@ public final class CoreTests {
         testOcrAccessPolicy();
         testMultilineSelectionMathMaskAndFallback();
         testOcrPrefetchPolicy();
+        testFormulaPrecheckAndMixedFallback();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -3026,13 +3027,27 @@ public final class CoreTests {
                 5, noGlyph, boxLookup) == null,
                 "v115 mixed planner: missing CJK glyph rejected");
         // other visible text (e.g. fullwidth punctuation) is a barrier, not converted
+        final List<Geom.Box> barrierBoxes = new ArrayList<Geom.Box>(boxes);
+        barrierBoxes.add(new Geom.Box(470, 150, 520, 150));
+        barrierBoxes.add(new Geom.Box(540, 100, 540, 200));
+        MixedFormulaPlanner.BoxLookup barrierLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) {
+                return i >= 0 && i < barrierBoxes.size() ? barrierBoxes.get(i) : null;
+            }
+        };
         List<MixedFormulaPlanner.Segment> barrier = MixedFormulaPlanner.plan(
-                "中，x", new int[]{0, 2, 4}, new int[]{1, 3, 4}, 5, glyphs, boxLookup);
+                "中，x=1", new int[]{0, 2, 4, 5, 6}, new int[]{1, 3, 4, 5, 6}, 7,
+                glyphs, barrierLookup);
         check(barrier != null && barrier.size() == 2
                 && barrier.get(0).kind == MixedFormulaPlanner.Kind.CJK
                 && barrier.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
-                && barrier.get(1).strokeStart == 4 && barrier.get(1).strokeEnd == 4,
+                && barrier.get(1).strokeStart == 4 && barrier.get(1).strokeEnd == 6,
                 "v115 mixed planner: punctuation barrier keeps its strokes out of segments");
+        List<MixedFormulaPlanner.Segment> plainAfterPunct = MixedFormulaPlanner.plan(
+                "中，x", new int[]{0, 2, 4}, new int[]{1, 3, 4}, 5, glyphs, boxLookup);
+        check(plainAfterPunct != null && plainAfterPunct.size() == 1
+                && plainAfterPunct.get(0).kind == MixedFormulaPlanner.Kind.CJK,
+                "v115 mixed planner: single letter after punctuation is downgraded to plain text");
         // stroke cap rejects a segment above the limit
         int over = MixedFormulaPlanner.MAX_FORMULA_STROKES + 1;
         int[] s = new int[2 + over];
@@ -3095,14 +3110,13 @@ public final class CoreTests {
         for (String c : ws.calls) if (c.startsWith("latex:")) latexCalls++;
         checkEq(latexCalls, 1, "v115 mixed formula: merged formula calls HME once");
 
-        // Ambiguous segmentation keeps all ink and never calls HME.
+        // Overlapping segmentation is rejected by both planners, keeping all ink and never calling HME.
         List<Stroke> ambigStrokes = Arrays.asList(
                 line("a1", 100, 100, 200, 100, 0xFF112233),
                 line("a2", 150, 100, 150, 200, 0xFF112233),
                 line("a3", 260, 100, 340, 200, 0xFF112233),
-                line("a4", 360, 100, 420, 200, 0xFF112233),
-                line("a5", 440, 100, 520, 200, 0xFF112233));
-        Fixture ambig = new Fixture(ambigStrokes, 0, 1, 2, 2, 4, 4);
+                line("a4", 360, 100, 420, 200, 0xFF112233));
+        Fixture ambig = new Fixture(ambigStrokes, 0, 1, 1, 2, 3, 3);
         ambig.recText = "中ab";
         ambig.mixedEnabled = true;
         ambig.formulaEnabled = true;
@@ -3147,32 +3161,40 @@ public final class CoreTests {
         for (String c : overFixture.calls) if (c.startsWith("latex:")) overHme = true;
         check(!overHme, "v115 mixed formula: over-limit segment never calls HME");
 
-        // HME exception keeps all ink (no partial CJK commit).
+        // HME exception downgrades formula segment (keeps formula ink) while converting CJK.
         Fixture hmeThrow = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
         hmeThrow.recText = "中x=1";
         hmeThrow.mixedEnabled = true;
         hmeThrow.formulaEnabled = true;
         hmeThrow.formulaThrow = true;
         Converter.Outcome throwOut = hmeThrow.run();
-        check(!throwOut.converted && !throwOut.failed,
-                "v115 mixed formula: HME exception skipped safely");
-        check(hmeThrow.page.sameElements(orig) && hmeThrow.page.ops.isEmpty(),
-                "v115 mixed formula: HME exception keeps all ink");
+        check(throwOut.converted && !throwOut.failed,
+                "v115 mixed formula: HME exception falls back to CJK conversion");
+        checkEq(throwOut.text, "中", "v115 mixed formula: HME exception converts CJK only");
+        checkEq(throwOut.removed, 2, "v115 mixed formula: HME exception removes only CJK strokes");
+        check(!hmeThrow.page.ops.contains("remove:f1")
+                && !hmeThrow.page.ops.contains("remove:f2")
+                && !hmeThrow.page.ops.contains("remove:f3"),
+                "v115 mixed formula: HME exception preserves formula ink");
         check(hmeThrow.formulaFailures.contains("recognize:IllegalStateException"),
                 "v115 mixed formula: HME exception reported with stage");
 
-        // FormulaGate rejection keeps all ink.
+        // FormulaGate rejection downgrades formula segment while converting CJK.
         Fixture gateReject = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
         gateReject.recText = "中x=1";
         gateReject.mixedEnabled = true;
         gateReject.formulaEnabled = true;
         gateReject.latex = "ab";
         Converter.Outcome gateOut = gateReject.run();
-        check(!gateOut.converted && !gateOut.failed, "v115 mixed formula: gate rejection skipped");
-        check(gateReject.page.sameElements(orig) && gateReject.page.ops.isEmpty(),
-                "v115 mixed formula: gate rejection keeps all ink");
+        check(gateOut.converted && !gateOut.failed,
+                "v115 mixed formula: gate rejection falls back to CJK conversion");
+        checkEq(gateOut.text, "中", "v115 mixed formula: gate rejection converts CJK only");
+        check(!gateReject.page.ops.contains("remove:f1")
+                && !gateReject.page.ops.contains("remove:f2")
+                && !gateReject.page.ops.contains("remove:f3"),
+                "v115 mixed formula: gate rejection preserves formula ink");
 
-        // Formula build exception keeps all ink.
+        // Formula build exception downgrades formula segment while converting CJK.
         Fixture buildThrow = new Fixture(orig, 0, 1, 2, 2, 3, 3, 4, 4);
         buildThrow.recText = "中x=1";
         buildThrow.mixedEnabled = true;
@@ -3180,9 +3202,13 @@ public final class CoreTests {
         buildThrow.latex = "x=1";
         buildThrow.formulaBuildThrows = true;
         Converter.Outcome buildOut = buildThrow.run();
-        check(!buildOut.converted && !buildOut.failed, "v115 mixed formula: build exception skipped");
-        check(buildThrow.page.sameElements(orig) && buildThrow.page.ops.isEmpty(),
-                "v115 mixed formula: build exception keeps all ink");
+        check(buildOut.converted && !buildOut.failed,
+                "v115 mixed formula: build exception falls back to CJK conversion");
+        checkEq(buildOut.text, "中", "v115 mixed formula: build exception converts CJK only");
+        check(!buildThrow.page.ops.contains("remove:f1")
+                && !buildThrow.page.ops.contains("remove:f2")
+                && !buildThrow.page.ops.contains("remove:f3"),
+                "v115 mixed formula: build exception preserves formula ink");
         check(buildThrow.formulaFailures.contains("build:IllegalStateException"),
                 "v115 mixed formula: build exception reported with stage");
 
@@ -3808,26 +3834,31 @@ public final class CoreTests {
         List<List<Geom.Point>> fp = new ArrayList<List<Geom.Point>>();
         fp.add(Arrays.asList(new Geom.Point(80f, 30f), new Geom.Point(140f, 30f), new Geom.Point(110f, 100f)));
         fp.add(Arrays.asList(new Geom.Point(150f, 35f), new Geom.Point(160f, 100f)));
-        fp.add(Arrays.asList(new Geom.Point(300f, 30f), new Geom.Point(330f, 60f)));
-        fp.add(Arrays.asList(new Geom.Point(350f, 30f), new Geom.Point(360f, 90f)));
-        List<Stroke> formulaStrokes = namedStrokes(new String[]{"f0", "f1", "fx0", "fx1"}, fp, 0xFF112233);
-        Fixture formulaMix = new Fixture(formulaStrokes, 0, 1, 2, 3);
-        formulaMix.recText = "中f";
+        fp.add(Arrays.asList(new Geom.Point(240f, 30f), new Geom.Point(270f, 90f)));
+        fp.add(Arrays.asList(new Geom.Point(300f, 60f), new Geom.Point(340f, 60f)));
+        fp.add(Arrays.asList(new Geom.Point(370f, 30f), new Geom.Point(375f, 90f)));
+        List<Stroke> formulaStrokes = namedStrokes(
+                new String[]{"f0", "f1", "fx0", "fx1", "fx2"}, fp, 0xFF112233);
+        Fixture formulaMix = new Fixture(formulaStrokes, 0, 1, 2, 2, 3, 3, 4, 4);
+        formulaMix.recText = "中x+1";
         formulaMix.mixedEnabled = true;
         formulaMix.formulaEnabled = true;
         formulaMix.latex = "x+1";
         LineImage fimg = OcrLineRenderer.render(fp);
         Geom.Box fb0 = Geom.bbox(fp.get(0)); fb0.include(Geom.bbox(fp.get(1)));
-        Geom.Box fb1 = Geom.bbox(fp.get(2)); fb1.include(Geom.bbox(fp.get(3)));
-        OcrResult formulaO = ocrFromCenters("国f", 0.95f, new float[]{
-                fimg.projectX(fb0.centerX()), fimg.projectX(fb1.centerX())}, 0.95f);
+        Geom.Box fb1 = Geom.bbox(fp.get(2));
+        Geom.Box fb2 = Geom.bbox(fp.get(3));
+        Geom.Box fb3 = Geom.bbox(fp.get(4));
+        OcrResult formulaO = ocrFromCenters("国x+1", 0.95f, new float[]{
+                fimg.projectX(fb0.centerX()), fimg.projectX(fb1.centerX()),
+                fimg.projectX(fb2.centerX()), fimg.projectX(fb3.centerX())}, 0.95f);
         FakeOcrClient formulaC = new FakeOcrClient();
         formulaC.response = OcrResponse.ok(formulaO);
         formulaMix.textRefiner = new OcrTextRefiner<Stroke>(formulaC, null);
         Converter.Outcome outFormula = formulaMix.run();
         check(outFormula.converted, "v116 converter: mixed CJK+formula still converts");
         checkEq(outFormula.text, "国/x+1", "v116 converter: CJK OCR text + HME latex");
-        check(formulaMix.calls.contains("latex:2"), "v116 converter: HME formula path untouched");
+        check(formulaMix.calls.contains("latex:3"), "v116 converter: HME formula path untouched");
 
         // 11. Observation/undo snapshot order preserved for OCR-driven transactions.
         final List<String> events = new ArrayList<String>();
@@ -8791,5 +8822,255 @@ public final class CoreTests {
         checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
         check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
         check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
+    }
+
+    private static int countLatexCalls(List<String> calls) {
+        int count = 0;
+        for (String c : calls) {
+            if (c != null && c.startsWith("latex:")) count++;
+        }
+        return count;
+    }
+
+    private static void testFormulaPrecheckAndMixedFallback() {
+        // 1. Mixed + formula enabled on ordinary mixed lines: CJK converts,
+        //    non-CJK ink stays untouched, and HME call count is 0.
+        String[] plainMixedCases = new String[]{"第1章", "这是App", "3个苹果", "你好,世界"};
+        String[] expectedCjkTexts = new String[]{"第/章", "这是", "个苹果", "你好/世界"};
+        int[] expectedRemoved = new int[]{2, 2, 3, 4};
+        for (int ci = 0; ci < plainMixedCases.length; ci++) {
+            String text = plainMixedCases[ci];
+            List<Stroke> strokes = new ArrayList<Stroke>();
+            int[] st = new int[text.length()];
+            int[] en = new int[text.length()];
+            List<String> nonCjkIds = new ArrayList<String>();
+            for (int k = 0; k < text.length(); k++) {
+                String id = "p" + ci + "_" + k;
+                strokes.add(line(id, 100 + k * 80, 100, 150 + k * 80, 200, 0xFF112233));
+                st[k] = k;
+                en[k] = k;
+                if (!Converter.isCjkChar(text.charAt(k))) nonCjkIds.add(id);
+            }
+            Fixture fx = new Fixture(strokes, 0, 0);
+            fx.recText = text;
+            fx.recStart = st;
+            fx.recEnd = en;
+            fx.mixedEnabled = true;
+            fx.formulaEnabled = true;
+            fx.latex = "x=1";
+            Converter.Outcome out = fx.run();
+            check(out.converted && !out.failed,
+                    "precheck plain mixed (" + text + "): CJK converted");
+            checkEq(out.text, expectedCjkTexts[ci],
+                    "precheck plain mixed (" + text + "): only CJK runs converted");
+            checkEq(out.removed, expectedRemoved[ci],
+                    "precheck plain mixed (" + text + "): only CJK strokes removed");
+            checkEq(countLatexCalls(fx.calls), 0,
+                    "precheck plain mixed (" + text + "): HME never called");
+            for (String keepId : nonCjkIds) {
+                boolean kept = false;
+                for (Stroke obj : fx.page.objects) {
+                    if (keepId.equals(obj.id)) kept = true;
+                }
+                check(kept && !fx.page.ops.contains("remove:" + keepId),
+                        "precheck plain mixed (" + text + "): non-CJK ink preserved (" + keepId + ")");
+            }
+        }
+
+        // 2. Real inline formula "解得 x+1=2 成立":
+        //    (a) plausible LaTeX converts both CJK and formula;
+        //    (b) implausible LaTeX triggers gate and falls back to CJK-only.
+        String mathLine = "解得 x+1=2 成立";
+        List<Stroke> mathStrokes = new ArrayList<Stroke>();
+        int[] mathStart = new int[mathLine.length()];
+        int[] mathEnd = new int[mathLine.length()];
+        List<String> formulaIds = new ArrayList<String>();
+        int sIdx = 0;
+        for (int k = 0; k < mathLine.length(); k++) {
+            char ch = mathLine.charAt(k);
+            if (Character.isWhitespace(ch)) {
+                mathStart[k] = -1;
+                mathEnd[k] = -1;
+                continue;
+            }
+            String id = "m_" + k;
+            mathStrokes.add(line(id, 100 + sIdx * 60, 100, 140 + sIdx * 60, 200, 0xFF112233));
+            mathStart[k] = sIdx;
+            mathEnd[k] = sIdx;
+            if (!Converter.isCjkChar(ch)) formulaIds.add(id);
+            sIdx++;
+        }
+        // (a) valid LaTeX
+        Fixture mathOk = new Fixture(mathStrokes, 0, 0);
+        mathOk.recText = mathLine;
+        mathOk.recStart = mathStart;
+        mathOk.recEnd = mathEnd;
+        mathOk.mixedEnabled = true;
+        mathOk.formulaEnabled = true;
+        mathOk.latex = "x+1=2";
+        Converter.Outcome mathOkOut = mathOk.run();
+        check(mathOkOut.converted && !mathOkOut.failed,
+                "precheck inline formula: valid LaTeX converts");
+        checkEq(mathOkOut.text, "解得/x+1=2/成立",
+                "precheck inline formula: both CJK runs and formula converted");
+        checkEq(countLatexCalls(mathOk.calls), 1,
+                "precheck inline formula: HME called once");
+        checkEq(mathOkOut.removed, mathStrokes.size(),
+                "precheck inline formula: all CJK and formula strokes replaced");
+
+        // (b) invalid LaTeX rejected by FormulaGate -> fallback keeps formula ink and converts CJK
+        Fixture mathReject = new Fixture(mathStrokes, 0, 0);
+        mathReject.recText = mathLine;
+        mathReject.recStart = mathStart;
+        mathReject.recEnd = mathEnd;
+        mathReject.mixedEnabled = true;
+        mathReject.formulaEnabled = true;
+        mathReject.latex = "notmath";
+        Converter.Outcome mathRejectOut = mathReject.run();
+        check(mathRejectOut.converted && !mathRejectOut.failed,
+                "precheck inline formula reject: falls back to CJK conversion");
+        checkEq(mathRejectOut.text, "解得/成立",
+                "precheck inline formula reject: only CJK runs converted");
+        checkEq(countLatexCalls(mathReject.calls), 1,
+                "precheck inline formula reject: HME was attempted once");
+        checkEq(mathRejectOut.removed, 4,
+                "precheck inline formula reject: only 4 CJK strokes removed");
+        for (String fid : formulaIds) {
+            boolean kept = false;
+            for (Stroke obj : mathReject.page.objects) {
+                if (fid.equals(obj.id)) kept = true;
+            }
+            check(kept && !mathReject.page.ops.contains("remove:" + fid),
+                    "precheck inline formula reject: formula ink preserved (" + fid + ")");
+        }
+
+        // 3. Spaced pure-CJK line with -1 space mapping:
+        //    MappingCoverage.fullCoverage(text, ...) returns true and whole-line
+        //    convertCjk succeeds even with mixedEnabled=false.
+        check(MappingCoverage.fullCoverage("中 文", new int[]{0, -1, 2}, new int[]{1, -1, 3}, 4),
+                "coverage whitespace: spaced pure CJK with -1 space has full coverage");
+        check(!MappingCoverage.fullCoverage("   ", new int[]{-1, -1, -1}, new int[]{-1, -1, -1}, 2),
+                "coverage whitespace: whitespace-only text rejected");
+        check(!MappingCoverage.fullCoverage("中 文", new int[]{0, 2, 3}, new int[]{1, 2, 4}, 5),
+                "coverage whitespace: mapped whitespace rejected");
+        check(!MappingCoverage.fullCoverage("中 文", new int[]{0, -1, 2}, new int[]{1, -1, 3}, 5),
+                "coverage whitespace: trailing unmapped stroke still rejected");
+        List<Stroke> spacedCjkStrokes = Arrays.asList(
+                line("s0", 100, 100, 180, 100, 0xFF112233),
+                line("s1", 140, 100, 140, 200, 0xFF112233),
+                line("s2", 300, 100, 380, 100, 0xFF112233),
+                line("s3", 340, 100, 340, 200, 0xFF112233));
+        Fixture spacedCjk = new Fixture(spacedCjkStrokes, 0, 1);
+        spacedCjk.recText = "中 文";
+        spacedCjk.recStart = new int[]{0, -1, 2};
+        spacedCjk.recEnd = new int[]{1, -1, 3};
+        spacedCjk.mixedEnabled = false;
+        spacedCjk.formulaEnabled = false;
+        Converter.Outcome spacedOut = spacedCjk.run();
+        check(spacedOut.converted && !spacedOut.failed,
+                "coverage whitespace: spaced pure CJK converts with mixedEnabled=false");
+        checkEq(spacedOut.text, "中 文",
+                "coverage whitespace: whole-line convertCjk path used");
+        checkEq(spacedOut.removed, 4,
+                "coverage whitespace: all 4 CJK strokes replaced");
+
+        // 4. MixedPlanner rejects overlapping/interleaved non-CJK and CJK stroke ranges.
+        MixedPlanner.GlyphLookup allGlyphs = new MixedPlanner.GlyphLookup() {
+            public boolean hasGlyph(char ch) { return true; }
+        };
+        check(MixedPlanner.plan("中a", new int[]{0, 1}, new int[]{1, 2}, 3, allGlyphs) == null,
+                "mixed planner overlap: CJK and trailing non-CJK sharing stroke rejected");
+        check(MixedPlanner.plan("a中", new int[]{0, 1}, new int[]{1, 2}, 3, allGlyphs) == null,
+                "mixed planner overlap: leading non-CJK and CJK sharing stroke rejected");
+        check(MixedPlanner.plan("中a文", new int[]{2, 0, 3}, new int[]{2, 1, 3}, 4, allGlyphs) == null,
+                "mixed planner overlap: interleaved non-CJK and CJK rejected");
+        List<Stroke> overlapStrokes = Arrays.asList(
+                line("o0", 100, 100, 180, 100, 0xFF112233),
+                line("o1", 140, 100, 140, 200, 0xFF112233),
+                line("o2", 220, 100, 260, 200, 0xFF112233));
+        Fixture overlapFx = new Fixture(overlapStrokes, 0, 1, 1, 2);
+        overlapFx.recText = "中a";
+        overlapFx.mixedEnabled = true;
+        overlapFx.formulaEnabled = true;
+        Converter.Outcome overlapOut = overlapFx.run();
+        check(!overlapOut.converted && !overlapOut.failed,
+                "mixed planner overlap: converter skips overlapping non-CJK/CJK line");
+        check(overlapFx.page.sameElements(overlapStrokes) && overlapFx.page.ops.isEmpty(),
+                "mixed planner overlap: converter keeps all ink untouched");
+
+        // 5. Additional precheck edge cases: function parens vs numbering,
+        //    lone separator, 2D fraction bar geometry, and over-limit formula fallback.
+        MixedFormulaPlanner.GlyphLookup allFormulaGlyphs = new MixedFormulaPlanner.GlyphLookup() {
+            public boolean hasGlyph(char ch) { return true; }
+        };
+        List<MixedFormulaPlanner.Segment> fnSegs = MixedFormulaPlanner.plan(
+                "求f(x)", new int[]{0, 1, 2, 3, 4}, new int[]{0, 1, 2, 3, 4},
+                5, allFormulaGlyphs, null);
+        check(fnSegs != null && fnSegs.size() == 2
+                && fnSegs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA,
+                "precheck edge: f(x) retained as FORMULA");
+        List<MixedFormulaPlanner.Segment> numParenSegs = MixedFormulaPlanner.plan(
+                "第(1)条", new int[]{0, 1, 2, 3, 4}, new int[]{0, 1, 2, 3, 4},
+                5, allFormulaGlyphs, null);
+        check(numParenSegs != null && numParenSegs.size() == 2
+                && numParenSegs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                && numParenSegs.get(1).kind == MixedFormulaPlanner.Kind.CJK,
+                "precheck edge: (1) numbering downgraded to plain text");
+        List<MixedFormulaPlanner.Segment> slashSep = MixedFormulaPlanner.plan(
+                "男/女", new int[]{0, 1, 2}, new int[]{0, 1, 2},
+                3, allFormulaGlyphs, null);
+        check(slashSep != null && slashSep.size() == 2
+                && slashSep.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                && slashSep.get(1).kind == MixedFormulaPlanner.Kind.CJK,
+                "precheck edge: lone slash separator downgraded to plain text");
+        // 2D geometric fraction bar without textual operator ("中12" where strokes 1,2,3 form 1 / 2)
+        final List<Geom.Box> fracBoxes = Arrays.asList(
+                new Geom.Box(100, 100, 180, 200), // 中
+                new Geom.Box(260, 90, 290, 130),  // numerator above bar
+                new Geom.Box(240, 148, 320, 152), // wide horizontal fraction bar
+                new Geom.Box(260, 170, 290, 210)  // denominator below bar
+        );
+        MixedFormulaPlanner.BoxLookup fracLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) { return i >= 0 && i < fracBoxes.size() ? fracBoxes.get(i) : null; }
+        };
+        List<MixedFormulaPlanner.Segment> fracSegs = MixedFormulaPlanner.plan(
+                "中12", new int[]{0, 1, 3}, new int[]{0, 2, 3},
+                4, allFormulaGlyphs, fracLookup);
+        check(fracSegs != null && fracSegs.size() == 2
+                && fracSegs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA,
+                "precheck edge: 2D fraction bar geometry retained as FORMULA");
+        // Over-limit real formula (65 strokes with '+' operator): MixedFormulaPlanner
+        // returns null, and Converter falls back to MixedPlanner to convert CJK only.
+        int over = MixedFormulaPlanner.MAX_FORMULA_STROKES + 1;
+        List<Stroke> overMathStrokes = new ArrayList<Stroke>();
+        overMathStrokes.add(line("oh0", 100, 100, 180, 100, 0xFF112233));
+        overMathStrokes.add(line("oh1", 140, 100, 140, 200, 0xFF112233));
+        int[] overSt = new int[1 + over];
+        int[] overEn = new int[1 + over];
+        overSt[0] = 0; overEn[0] = 1;
+        StringBuilder overSb = new StringBuilder("中");
+        for (int k = 0; k < over; k++) {
+            overMathStrokes.add(line("of" + k, 240 + k * 8, 100, 240 + k * 8, 200, 0xFF112233));
+            overSt[1 + k] = 2 + k;
+            overEn[1 + k] = 2 + k;
+            overSb.append(k % 2 == 0 ? 'x' : '+');
+        }
+        check(MixedFormulaPlanner.plan(overSb.toString(), overSt, overEn,
+                overMathStrokes.size(), allFormulaGlyphs, null) == null,
+                "precheck edge: over-limit real formula returns null from MixedFormulaPlanner");
+        Fixture overFallback = new Fixture(overMathStrokes, 0, 1);
+        overFallback.recText = overSb.toString();
+        overFallback.recStart = overSt;
+        overFallback.recEnd = overEn;
+        overFallback.mixedEnabled = true;
+        overFallback.formulaEnabled = true;
+        overFallback.latex = "x+x";
+        Converter.Outcome overFallbackOut = overFallback.run();
+        check(overFallbackOut.converted && !overFallbackOut.failed,
+                "precheck edge: over-limit formula falls back to MixedPlanner for CJK");
+        checkEq(overFallbackOut.text, "中",
+                "precheck edge: over-limit fallback converts only CJK");
+        checkEq(countLatexCalls(overFallback.calls), 0,
+                "precheck edge: over-limit fallback never calls HME");
     }
 }
