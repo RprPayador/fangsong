@@ -21,6 +21,7 @@ import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.HandStyle;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.SelectionMode;
+import com.ruisui.fangsong.core.ToolbarLayoutSpec;
 
 /** A real launcher entry for users who should never need adb to stay safe. */
 public class ControlActivity extends Activity {
@@ -35,13 +36,18 @@ public class ControlActivity extends Activity {
     private boolean currentFormula = false;
     private final Handler handler = new Handler();
 
+    private int dp(float value) {
+        return ToolbarLayoutSpec.dpToPx(value, getResources().getDisplayMetrics().density);
+    }
+
     private TextView text(String value, float size, int color) {
         TextView v = new TextView(this);
         v.setText(value);
         v.setTextSize(size);
         v.setTextColor(color);
         v.setGravity(Gravity.START);
-        v.setPadding(0, 12, 0, 12);
+        int vPad = dp(6f);
+        v.setPadding(0, vPad, 0, vPad);
         return v;
     }
 
@@ -49,11 +55,12 @@ public class ControlActivity extends Activity {
         Button b = new Button(this);
         b.setText(value);
         b.setTextSize(20);
-        b.setMinHeight(120);
+        b.setMinHeight(dp(60f));
         b.setOnClickListener(listener);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        p.setMargins(0, 12, 0, 12);
+        int vMargin = dp(6f);
+        p.setMargins(0, vMargin, 0, vMargin);
         b.setLayoutParams(p);
         return b;
     }
@@ -62,7 +69,7 @@ public class ControlActivity extends Activity {
         super.onCreate(savedInstanceState);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(28 * getResources().getDisplayMetrics().density);
+        int pad = dp(28f);
         content.setPadding(pad, pad, pad, pad);
         content.addView(text("仿宋手写开关", 30, Color.rgb(25, 25, 25)));
         content.addView(text("安全重建最小版：仅作用于三星笔记，自动转换默认关闭。开启后只处理新增中文笔画，连续 2.5 秒无新笔画才转换；不确定时保留原笔迹。", 18,
