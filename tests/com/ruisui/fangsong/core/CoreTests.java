@@ -62,6 +62,7 @@ public final class CoreTests {
         testPartialErasureThenContinueV116();
         testOcrGeometryAndPerCharGateV116();
         testOcrShapeContractV117();
+        testOcrBoundsAndOverflowHardening();
         testFormulaTracerV118();
         testSelectionModeAndPolicyV118();
         testSelectionBatchV118();
@@ -4361,6 +4362,179 @@ public final class CoreTests {
         checkEq(r.charMargin.length, r.text.length(), "v117 ctc: margin length matches text chars");
         checkEq(r.charStartX.length, r.text.length(), "v117 ctc: start length matches text chars");
         checkEq(r.charEndX.length, r.text.length(), "v117 ctc: end length matches text chars");
+    }
+
+    private static void testOcrBoundsAndOverflowHardening() {
+        checkEq(OcrProtocol.MAX_TIME_STEPS, 4096, "ocr bounds: shared MAX_TIME_STEPS constant");
+
+        // 32-bit overflow bypass regression: 65536 * 65536 overflows int to 0.
+        boolean overflow3Rejected = false;
+        try {
+            OcrPreprocessor.preprocess(new byte[0], 65536, 65536);
+        } catch (IllegalArgumentException expected) {
+            overflow3Rejected = true;
+        }
+        check(overflow3Rejected, "ocr bounds: 65536x65536 empty array rejected (3-arg preprocess)");
+
+        boolean overflow4Rejected = false;
+        try {
+            OcrPreprocessor.preprocess(new byte[0], 65536, 65536, 32);
+        } catch (IllegalArgumentException expected) {
+            overflow4Rejected = true;
+        }
+        check(overflow4Rejected, "ocr bounds: 65536x65536 empty array rejected (4-arg preprocess)");
+
+        boolean overflowResizeRejected = false;
+        try {
+            OcrPreprocessor.resizedWidth(65536, 65536);
+        } catch (IllegalArgumentException expected) {
+            overflowResizeRejected = true;
+        }
+        check(overflowResizeRejected, "ocr bounds: 65536x65536 rejected in resizedWidth");
+
+        // Over MAX_IMAGE_WIDTH and MAX_IMAGE_HEIGHT rejected in both resizedWidth and preprocess.
+        int overW = OcrProtocol.MAX_IMAGE_WIDTH + 1;
+        int overH = OcrProtocol.MAX_IMAGE_HEIGHT + 1;
+        boolean overWResize = false;
+        try {
+            OcrPreprocessor.resizedWidth(overW, 16);
+        } catch (IllegalArgumentException expected) {
+            overWResize = true;
+        }
+        check(overWResize, "ocr bounds: width > MAX_IMAGE_WIDTH rejected in resizedWidth");
+
+        boolean overHResize = false;
+        try {
+            OcrPreprocessor.resizedWidth(16, overH);
+        } catch (IllegalArgumentException expected) {
+            overHResize = true;
+        }
+        check(overHResize, "ocr bounds: height > MAX_IMAGE_HEIGHT rejected in resizedWidth");
+
+        boolean overWPre = false;
+        try {
+            OcrPreprocessor.preprocess(new byte[overW], overW, 1, 32);
+        } catch (IllegalArgumentException expected) {
+            overWPre = true;
+        }
+        check(overWPre, "ocr bounds: width > MAX_IMAGE_WIDTH rejected in preprocess");
+
+        boolean overHPre = false;
+        try {
+            OcrPreprocessor.preprocess(new byte[overH], 1, overH, 32);
+        } catch (IllegalArgumentException expected) {
+            overHPre = true;
+        }
+        check(overHPre, "ocr bounds: height > MAX_IMAGE_HEIGHT rejected in preprocess");
+
+        // Valid boundary dimensions: MAX_IMAGE_WIDTH x 1 (2048x1) and 1 x MAX_IMAGE_HEIGHT (1x160).
+        byte[] maxWide = new byte[OcrProtocol.MAX_IMAGE_WIDTH];
+        Arrays.fill(maxWide, (byte) 128);
+        int maxWideRw = OcrPreprocessor.resizedWidth(OcrProtocol.MAX_IMAGE_WIDTH, 1);
+        checkEq(maxWideRw, OcrProtocol.MAX_MODEL_WIDTH, "ocr bounds: 2048x1 resizedWidth capped at MAX_MODEL_WIDTH");
+        float[] maxWideOut = OcrPreprocessor.preprocess(maxWide, OcrProtocol.MAX_IMAGE_WIDTH, 1);
+        checkEq(maxWideOut.length, OcrPreprocessor.inputElementCount(maxWideRw),
+                "ocr bounds: 2048x1 preprocess length matches inputElementCount");
+        check(maxWideOut[0] >= -1.0001f && maxWideOut[0] <= 1.0001f,
+                "ocr bounds: 2048x1 normalized value in [-1, 1]");
+
+        byte[] maxTall = new byte[OcrProtocol.MAX_IMAGE_HEIGHT];
+        Arrays.fill(maxTall, (byte) 64);
+        int maxTallRw = OcrPreprocessor.resizedWidth(1, OcrProtocol.MAX_IMAGE_HEIGHT);
+        checkEq(maxTallRw, 1, "ocr bounds: 1x160 resizedWidth is 1");
+        float[] maxTallOut = OcrPreprocessor.preprocess(maxTall, 1, OcrProtocol.MAX_IMAGE_HEIGHT);
+        checkEq(maxTallOut.length, OcrPreprocessor.inputElementCount(maxTallRw),
+                "ocr bounds: 1x160 preprocess length matches inputElementCount");
+        check(maxTallOut[0] >= -1.0001f && maxTallOut[0] <= 1.0001f,
+                "ocr bounds: 1x160 normalized value in [-1, 1]");
+
+        // Length mismatch and null gray input rejected.
+        boolean shortGray = false;
+        try {
+            OcrPreprocessor.preprocess(new byte[40 * 20 - 1], 40, 20, 32);
+        } catch (IllegalArgumentException expected) {
+            shortGray = true;
+        }
+        check(shortGray, "ocr bounds: short gray buffer rejected");
+
+        boolean longGray = false;
+        try {
+            OcrPreprocessor.preprocess(new byte[40 * 20 + 1], 40, 20, 32);
+        } catch (IllegalArgumentException expected) {
+            longGray = true;
+        }
+        check(longGray, "ocr bounds: oversized gray buffer rejected");
+
+        boolean nullGray = false;
+        try {
+            OcrPreprocessor.preprocess(null, 40, 20, 32);
+        } catch (IllegalArgumentException expected) {
+            nullGray = true;
+        }
+        check(nullGray, "ocr bounds: null gray buffer rejected");
+
+        // OcrCtcDecoder timeSteps lower/upper bounds.
+        List<String> small = Arrays.asList("一", "二", "三");
+        int classes = small.size() + 2;
+
+        boolean zeroSteps = false;
+        try {
+            OcrCtcDecoder.decode(new float[0], 0, classes, small);
+        } catch (IllegalArgumentException expected) {
+            zeroSteps = true;
+        }
+        check(zeroSteps, "ocr bounds: ctc timeSteps=0 rejected");
+
+        boolean negSteps = false;
+        try {
+            OcrCtcDecoder.decode(new float[classes], -1, classes, small);
+        } catch (IllegalArgumentException expected) {
+            negSteps = true;
+        }
+        check(negSteps, "ocr bounds: ctc timeSteps=-1 rejected");
+
+        int overSteps = OcrProtocol.MAX_TIME_STEPS + 1;
+        boolean overStepsRejected = false;
+        try {
+            OcrCtcDecoder.decode(new float[overSteps * classes], overSteps, classes, small);
+        } catch (IllegalArgumentException expected) {
+            overStepsRejected = true;
+        }
+        check(overStepsRejected, "ocr bounds: ctc timeSteps=4097 rejected");
+
+        // Exact boundary timeSteps = MAX_TIME_STEPS (4096) is accepted for both float[] and FloatBuffer.
+        float[] maxStepsLogits = new float[OcrProtocol.MAX_TIME_STEPS * classes];
+        for (int t = 0; t < OcrProtocol.MAX_TIME_STEPS; t++) {
+            maxStepsLogits[t * classes] = 0.99f;
+        }
+        OcrResult maxStepsRes = OcrCtcDecoder.decode(
+                maxStepsLogits, OcrProtocol.MAX_TIME_STEPS, classes, small);
+        checkEq(maxStepsRes.text, "", "ocr bounds: ctc timeSteps=4096 all-blank accepted");
+        OcrResult maxStepsFbRes = OcrCtcDecoder.decode(
+                FloatBuffer.wrap(maxStepsLogits), OcrProtocol.MAX_TIME_STEPS, classes, small);
+        checkEq(maxStepsFbRes.text, "", "ocr bounds: ctc fb timeSteps=4096 all-blank accepted");
+
+        // Overflow guard: expected = (long) timeSteps * classes > Integer.MAX_VALUE rejected on both overloads.
+        List<String> hugeDict = new java.util.AbstractList<String>() {
+            @Override public String get(int index) { return "一"; }
+            @Override public int size() { return 1_000_000; }
+        };
+        int hugeClasses = hugeDict.size() + 2;
+        boolean hugeArrRejected = false;
+        try {
+            OcrCtcDecoder.decode(new float[0], OcrProtocol.MAX_TIME_STEPS, hugeClasses, hugeDict);
+        } catch (IllegalArgumentException expected) {
+            hugeArrRejected = true;
+        }
+        check(hugeArrRejected, "ocr bounds: ctc float[] expected > Integer.MAX_VALUE rejected");
+
+        boolean hugeFbRejected = false;
+        try {
+            OcrCtcDecoder.decode(FloatBuffer.wrap(new float[0]), OcrProtocol.MAX_TIME_STEPS, hugeClasses, hugeDict);
+        } catch (IllegalArgumentException expected) {
+            hugeFbRejected = true;
+        }
+        check(hugeFbRejected, "ocr bounds: ctc FloatBuffer expected > Integer.MAX_VALUE rejected");
     }
 
     // ---------- v118: formula vector tracing, selection modes/batch ----------
