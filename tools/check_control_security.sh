@@ -43,6 +43,7 @@ svcs = [e for e in manifest.findall(".//service")
 assert len(svcs) == 1, "exactly one OCR service declaration expected"
 assert svcs[0].attrib.get(ANDROID + "process") == ":ocr", "OCR service must run in :ocr process"
 assert svcs[0].attrib.get(ANDROID + "exported") == "true", "OCR service must be bindable by Notes process"
+assert svcs[0].attrib.get(ANDROID + "permission") is None, "OCR service must not require signature permission so Notes can bind"
 app = manifest.find("application")
 assert app is not None and app.attrib.get(ANDROID + "extractNativeLibs") == "true", \
     "native OCR runtime must be extractable on install"
@@ -574,10 +575,30 @@ for bad in ("java.net", "HttpURLConnection", "Socket", "URLConnection", "INTERNE
         "v116 OCR must remain offline: " + bad
 service_src = read("src/com/ruisui/fangsong/OcrService.java")
 guard_src = read("src/com/ruisui/fangsong/OcrAccessGuard.java")
+policy_src = read("src/com/ruisui/fangsong/core/OcrAccessPolicy.java")
 client_src = read("src/com/ruisui/fangsong/OcrRemoteClient.java")
 engine_src = read("src/com/ruisui/fangsong/OcrEngine.java")
+on_start_body = method_body(service_src, r"public int onStartCommand\(Intent intent, int flags, int startId\)")
+assert "stopSelf(startId)" in on_start_body and "START_NOT_STICKY" in on_start_body, \
+    "OcrService.onStartCommand must stopSelf(startId) and return START_NOT_STICKY to prevent keep-alive"
+assert "private final OcrBinder binder = new OcrBinder();" in service_src, \
+    "OcrService must hold a singleton OcrBinder instance"
+on_bind_body = method_body(service_src, r"public IBinder onBind\(Intent intent\)")
+assert "return binder;" in on_bind_body and "new OcrBinder()" not in on_bind_body, \
+    "OcrService.onBind must return the singleton binder without allocating per bind"
+assert "getCallingUid" not in on_bind_body and "isAllowedCaller" not in on_bind_body, \
+    "OcrService.onBind must not rely on ineffective main-thread Binder.getCallingUid() checks"
 assert "OcrAccessGuard.isAllowedCaller(OcrService.this, uid)" in service_src, "service must check caller on every transact"
-assert "OcrAccessGuard.isAllowedCaller(this, uid)" in service_src, "service must check caller on bind"
+assert "OcrAccessGuard.shouldLogRejection(uid)" in service_src, "service must throttle unauthorized transaction logs"
+assert service_src.index("OcrAccessGuard.isAllowedCaller(OcrService.this, uid)") < service_src.index("enforceInterface(OcrProtocol.DESCRIPTOR)"), \
+    "onTransact must verify caller UID before parsing Parcel payloads"
+assert "OcrAccessPolicy" in guard_src and "SystemClock.elapsedRealtime()" in guard_src, \
+    "OcrAccessGuard must use OcrAccessPolicy with monotonic clock"
+assert "shouldLogRejection" in guard_src, "OcrAccessGuard must expose rejection log throttling"
+assert "DEFAULT_CACHE_TTL_MS" in policy_src and "DEFAULT_MAX_ENTRIES" in policy_src and "DEFAULT_DENY_LOG_COOLDOWN_MS" in policy_src, \
+    "OcrAccessPolicy must define bounded TTL cache and deny-log cooldown constants"
+assert "LinkedHashMap" in policy_src and "evictOldestLocked" in policy_src, \
+    "OcrAccessPolicy must bound memory with capacity eviction"
 assert "getPackagesForUid(callingUid)" in guard_src
 assert 'OcrProtocol.HOST_PACKAGE.equals(pkg)' in guard_src and 'OcrProtocol.MODULE_PACKAGE.equals(pkg)' in guard_src
 assert "getCallingUid()" in service_src
