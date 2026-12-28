@@ -95,6 +95,7 @@ public final class CoreTests {
         testOcrAccessPolicy();
         testMultilineSelectionMathMaskAndFallback();
         testOcrPrefetchPolicy();
+        testBrushProfileDominantPenName();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -8791,5 +8792,27 @@ public final class CoreTests {
         checkEq(clamped.cacheSize(), 1, "ocr access: clamped maxEntries is 1");
         check(clamped.shouldLogRejection(50001, 10L), "ocr access: clamped cooldown first logs");
         check(clamped.shouldLogRejection(50001, 11L), "ocr access: clamped cooldown 1ms allows next ms");
+    }
+
+    private static void testBrushProfileDominantPenName() {
+        checkEq(BrushProfile.dominantPenName(null), null, "dominantPenName: null list");
+        checkEq(BrushProfile.dominantPenName(new ArrayList<String>()), null,
+                "dominantPenName: empty list");
+        checkEq(BrushProfile.dominantPenName(Arrays.asList(null, "", null, "")), null,
+                "dominantPenName: all null or empty names");
+        checkEq(BrushProfile.dominantPenName(Arrays.asList("FountainPen")), "FountainPen",
+                "dominantPenName: single name");
+        checkEq(BrushProfile.dominantPenName(Arrays.asList(
+                null, "Pencil", "", "FountainPen", "Pencil", "Calligraphy", "Pencil")),
+                "Pencil", "dominantPenName: clear majority ignoring null and empty");
+        checkEq(BrushProfile.dominantPenName(Arrays.asList(
+                "FountainPen", "BrushPen", "FountainPen", "BrushPen")),
+                "BrushPen", "dominantPenName: tie keeps latest occurring candidate (interleaved)");
+        checkEq(BrushProfile.dominantPenName(Arrays.asList(
+                "FountainPen", "BrushPen", "BrushPen", "FountainPen")),
+                "FountainPen", "dominantPenName: tie keeps latest occurring candidate (wrapped)");
+        checkEq(BrushProfile.dominantPenName(Arrays.asList(
+                "Pencil", "BrushPen", "Calligraphy")),
+                "Calligraphy", "dominantPenName: all counts equal keeps last candidate");
     }
 }
