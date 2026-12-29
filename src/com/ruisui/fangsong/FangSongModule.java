@@ -1597,10 +1597,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean committed = false;
         try {
             if (!ocrPrefetchPolicy.isGenerationCurrent(req.generation)) return;
-            if (!req.client.isBound()) {
-                req.client.ensureBound();
-                return;
-            }
+            req.client.ensureBound();
             List<LineImage> images = OcrPrefetchPlanner.plan(req.points);
             if (images.isEmpty()) return;
             int queued = 0;
@@ -1862,12 +1859,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 }
             });
-            for (List<Object> line : lines) {
-                Converter.Outcome out = convertLineLocked(line);
-                if (out.converted) delta += out.added - out.removed;
-                if (out.rollbackIncomplete) rebaseline = true;
-                log("auto: " + out.toString()
-                        + (out.rollbackIncomplete ? " (ROLLBACK INCOMPLETE; rebaseline)" : ""));
+            if (ocrClient != null) ocrClient.beginMainThreadBatch();
+            try {
+                for (List<Object> line : lines) {
+                    Converter.Outcome out = convertLineLocked(line);
+                    if (out.converted) delta += out.added - out.removed;
+                    if (out.rollbackIncomplete) rebaseline = true;
+                    log("auto: " + out.toString()
+                            + (out.rollbackIncomplete ? " (ROLLBACK INCOMPLETE; rebaseline)" : ""));
+                }
+            } finally {
+                if (ocrClient != null) ocrClient.endMainThreadBatch();
             }
         } finally {
             if (rebaseline) {
@@ -3714,6 +3716,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             lastPageId = id;
         }
         modifying = true;
+        if (ocrClient != null) ocrClient.beginMainThreadBatch();
         try {
             SelectionBatch.Result<Object> result = convertSelectionLocked(liveSelected, mode);
             if (result.ok && result.removed == 0 && result.added == 0 && result.kept > 0) {
@@ -3756,6 +3759,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     + " keptMathStrokes=" + result.kept
                     + " undoDepth=" + undoStack.size() + " baseline=" + autoBaseline);
         } finally {
+            if (ocrClient != null) ocrClient.endMainThreadBatch();
             modifying = false;
         }
     }
