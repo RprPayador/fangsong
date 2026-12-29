@@ -107,6 +107,7 @@ public final class CoreTests {
         testGlyphStreamReader();
         testGlyphLruCache();
         testGlyphPrewarmCoordinator();
+        testInlineRewriteAndBidirectionalOverlap();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -10013,5 +10014,145 @@ public final class CoreTests {
         checkEq(BrushProfile.dominantPenName(Arrays.asList(
                 "Pencil", "BrushPen", "Calligraphy")),
                 "Calligraphy", "dominantPenName: all counts equal keeps last candidate");
+    }
+
+    private static void testInlineRewriteAndBidirectionalOverlap() {
+        PageTypography.KeyOf<Object> strKey = new PageTypography.KeyOf<Object>() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey(String.valueOf(o), 0);
+            }
+        };
+
+        // 1. Erase head character and rewrite in place at original head X.
+        PageTypography<String> headTypo = new PageTypography<String>();
+        headTypo.ensureGroup(101L);
+        headTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("c0"),
+                        Arrays.asList(strKey.keyOf("c0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("c1"),
+                        Arrays.asList(strKey.keyOf("c1"))),
+                new PageTypography.CharSlot<String>(342f, Arrays.asList("c2"),
+                        Arrays.asList(strKey.keyOf("c2")))));
+        headTypo.onObjectsRemoved(Arrays.asList("c0"), strKey);
+        checkEq(headTypo.lineCount(), 1, "inline head erase: line remains tracked");
+
+        Geom.Box[] headRewrite = new Geom.Box[]{new Geom.Box(102, 255, 198, 355)}; // cx=150, cy=305, em=100
+        Geom.LineAnchor headAnchor = headTypo.resolveAnchor("甲", headRewrite);
+        check(headAnchor != null && Math.abs(headAnchor.em - 100f) < 0.01f
+                && Math.abs(headAnchor.centerY - 300f) < 0.01f
+                && Math.abs(headAnchor.startCenterX - 150f) < 0.01f,
+                "inline head rewrite: reuses line em & centerY and keeps head startCenterX");
+
+        // Recording the rewritten head char restores sorted chars so a new line snaps to 150.
+        headTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("c0_new"),
+                        Arrays.asList(strKey.keyOf("c0_new")))));
+        Geom.LineAnchor nextLineSnap = headTypo.resolveAnchor("新", new Geom.Box[]{
+                new Geom.Box(105, 420, 205, 520)}); // cx=155 near 150
+        check(nextLineSnap != null && Math.abs(nextLineSnap.startCenterX - 150f) < 0.01f,
+                "inline head rewrite: merged chars stay centerX-sorted for left-margin snap");
+
+        // 2. Erase middle character and rewrite in gap with +0.25*em downward Y offset.
+        PageTypography<String> midTypo = new PageTypography<String>();
+        midTypo.ensureGroup(102L);
+        midTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("m0"),
+                        Arrays.asList(strKey.keyOf("m0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("m1"),
+                        Arrays.asList(strKey.keyOf("m1"))),
+                new PageTypography.CharSlot<String>(342f, Arrays.asList("m2"),
+                        Arrays.asList(strKey.keyOf("m2")))));
+        midTypo.onObjectsRemoved(Arrays.asList("m1"), strKey);
+        checkEq(midTypo.lineCount(), 1, "inline mid erase: line remains tracked");
+
+        // Written at cx=240 (slightly left of 150+96=246, still >= 65 from 150 and 342)
+        // and rawCy=325 (+0.25 * em below 300).
+        Geom.Box[] midRewrite = new Geom.Box[]{new Geom.Box(190, 275, 290, 375)};
+        Geom.LineAnchor midAnchor = midTypo.resolveAnchor("乙", midRewrite);
+        float expectedMinCx = 150f + 100f * Geom.CHAR_PITCH_RATIO;
+        check(midAnchor != null && Math.abs(midAnchor.em - 100f) < 0.01f
+                && Math.abs(midAnchor.centerY - 300f) < 0.01f
+                && Math.abs(midAnchor.startCenterX - expectedMinCx) < 0.01f
+                && Math.abs(midAnchor.minCenterX - expectedMinCx) < 0.01f,
+                "inline mid rewrite: snaps to original centerY (+0.25em offset) and respects leftSlot+pitch");
+        Geom.Box[] midCells = Geom.layoutMappedCells("乙", midRewrite, midAnchor);
+        check(midCells != null && Math.abs(midCells[0].centerY() - 300f) < 0.01f
+                && Math.abs(midCells[0].centerX() - expectedMinCx) < 0.01f,
+                "inline mid rewrite: layoutMappedCells places char cleanly back in gap");
+
+        // Writing directly on top of an existing slot (< 0.65*em horizontal distance)
+        // must NOT match inline rewrite and must instead avoid vertical overlap.
+        Geom.Box[] onTopOfSlot = new Geom.Box[]{new Geom.Box(105, 275, 205, 375)}; // cx=155 near 150, cy=325
+        Geom.LineAnchor onTopAnchor = midTypo.resolveAnchor("丙", onTopOfSlot);
+        check(onTopAnchor != null && Math.abs(onTopAnchor.centerY - 300f) >= (100f + onTopAnchor.em) * 0.56f - 0.01f,
+                "inline guard: writing on occupied slot falls through to vertical overlap avoidance");
+
+        // 3. Writing tightly ABOVE an existing line pushes upward to maintain >= 0.56*(r.em+targetEm).
+        PageTypography<String> aboveTypo = new PageTypography<String>();
+        aboveTypo.ensureGroup(103L);
+        aboveTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("a0"),
+                        Arrays.asList(strKey.keyOf("a0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("a1"),
+                        Arrays.asList(strKey.keyOf("a1"))),
+                new PageTypography.CharSlot<String>(342f, Arrays.asList("a2"),
+                        Arrays.asList(strKey.keyOf("a2")))));
+        Geom.Box[] tightAbove = new Geom.Box[]{
+                new Geom.Box(100, 175, 200, 275),
+                new Geom.Box(200, 175, 300, 275)}; // rawCy=225 < 300, dist=75 < 112
+        Geom.LineAnchor aboveAnchor = aboveTypo.resolveAnchor("标题", tightAbove);
+        float minAboveDist = (100f + aboveAnchor.em) * 0.56f;
+        check(aboveAnchor != null && aboveAnchor.centerY < 300f
+                && (300f - aboveAnchor.centerY) >= minAboveDist - 0.01f,
+                "bidirectional overlap: tight write above existing line shifts upward safely");
+
+        // 4. Out-of-order recording (lower line first, then upper line) + sandwich insertion.
+        // 4a. Tight sandwich where gap cannot fit a new line -> shifts below lower line without overlapping either.
+        PageTypography<String> sandwichTight = new PageTypography<String>();
+        sandwichTight.ensureGroup(104L);
+        sandwichTight.recordLine(100f, 400f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("lo0"),
+                        Arrays.asList(strKey.keyOf("lo0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("lo1"),
+                        Arrays.asList(strKey.keyOf("lo1")))));
+        sandwichTight.recordLine(100f, 220f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("hi0"),
+                        Arrays.asList(strKey.keyOf("hi0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("hi1"),
+                        Arrays.asList(strKey.keyOf("hi1")))));
+        Geom.Box[] midTight = new Geom.Box[]{
+                new Geom.Box(100, 260, 200, 360),
+                new Geom.Box(200, 260, 300, 360)}; // rawCy=310 between 220 and 400 (gap 180 < 224)
+        Geom.LineAnchor tightAnchor = sandwichTight.resolveAnchor("夹层", midTight);
+        float tightMinDist = (100f + tightAnchor.em) * 0.56f;
+        check(tightAnchor != null
+                && Math.abs(tightAnchor.centerY - 220f) >= tightMinDist - 0.01f
+                && Math.abs(tightAnchor.centerY - 400f) >= tightMinDist - 0.01f,
+                "bidirectional overlap: out-of-order tight sandwich avoids both upper and lower lines");
+
+        // 4b. Spacious sandwich where gap CAN fit a new line, written tightly above lower line ->
+        //     shifts upward cleanly inside the gap without overlapping either line.
+        PageTypography<String> sandwichRoomy = new PageTypography<String>();
+        sandwichRoomy.ensureGroup(105L);
+        sandwichRoomy.recordLine(100f, 460f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("rlo0"),
+                        Arrays.asList(strKey.keyOf("rlo0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("rlo1"),
+                        Arrays.asList(strKey.keyOf("rlo1")))));
+        sandwichRoomy.recordLine(100f, 180f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("rhi0"),
+                        Arrays.asList(strKey.keyOf("rhi0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("rhi1"),
+                        Arrays.asList(strKey.keyOf("rhi1")))));
+        Geom.Box[] midRoomy = new Geom.Box[]{
+                new Geom.Box(100, 340, 200, 440),
+                new Geom.Box(200, 340, 300, 440)}; // rawCy=390, 70px above 460 (<112), room above
+        Geom.LineAnchor roomyAnchor = sandwichRoomy.resolveAnchor("插行", midRoomy);
+        float roomyMinDist = (100f + roomyAnchor.em) * 0.56f;
+        check(roomyAnchor != null
+                && roomyAnchor.centerY > 180f && roomyAnchor.centerY < 460f
+                && (roomyAnchor.centerY - 180f) >= roomyMinDist - 0.01f
+                && (460f - roomyAnchor.centerY) >= roomyMinDist - 0.01f,
+                "bidirectional overlap: out-of-order roomy sandwich shifts upward cleanly into gap");
     }
 }
