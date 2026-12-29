@@ -1290,11 +1290,20 @@ theme_spec_n = norm(theme_spec_src)
 assert "import android." not in theme_spec_src, \
     "toolbar theme: ToolbarThemeSpec must stay pure Java with zero Android dependencies"
 for token in ("class Palette", "palette(boolean dark)", "resolveDark(",
-              "shouldResetNativeProbe(", "class IconLoadGate",
-              "shouldAttempt(", "recordResult("):
+              "shouldResetNativeProbe(", "classifyMonochromeTintDark(int",
+              "class IconLoadGate", "shouldAttempt(", "recordResult("):
     assert token in theme_spec_n, "toolbar theme: ToolbarThemeSpec missing " + token
 assert "import com.ruisui.fangsong.core.ToolbarThemeSpec;" in module, \
     "toolbar theme: FangSongModule must import ToolbarThemeSpec"
+detect_native_body = norm(method_body(module, r"private static Boolean detectDarkToolbarFromNativeView\(View root\)"))
+assert "ToolbarThemeSpec.classifyMonochromeTintDark(" in detect_native_body, \
+    "toolbar theme: detectDarkToolbarFromNativeView must filter tints via ToolbarThemeSpec.classifyMonochromeTintDark"
+assert "luma >= 140" not in detect_native_body, \
+    "toolbar theme: detectDarkToolbarFromNativeView must not use unfiltered inline luma threshold"
+detect_container_body = norm(method_body(module, r"private static Boolean detectDarkToolbarFromContainer\(ViewGroup container\)"))
+assert "nativeToolbarSelectionId()" in detect_container_body \
+    and detect_container_body.index("nativeToolbarSelectionId()") < detect_container_body.index("detectDarkToolbarFromNativeView("), \
+    "toolbar theme: detectDarkToolbarFromContainer must prioritize nativeToolbarSelectionId() before scanning other siblings"
 assert "ToolbarThemeSpec.palette(" in show_panel_body, \
     "toolbar theme: showDetailPanelLocked must obtain colors from ToolbarThemeSpec.palette"
 assert "0xFFFFFFFF" not in show_panel_body and "0xFF212121" not in show_panel_body, \
@@ -1309,8 +1318,9 @@ assert "0xFFFAFAFA" not in tool_row_body and "0xFF212121" not in tool_row_body, 
 assert "0xFF1B5E20" not in pref_style_body and "0xFF616161" not in pref_style_body, \
     "toolbar theme: applyPreferredOptionStyle must not hardcode light colors"
 assert "ToolbarThemeSpec.palette(" in refresh_panel_body \
-    and "applyPreferredOptionStyle(rect, lasso, palette)" in refresh_panel_body, \
-    "toolbar theme: refreshPanelLocked must pass active palette so clicks do not revert to light colors"
+    and "applyPreferredOptionStyle(rect, lasso, palette)" in refresh_panel_body \
+    and "popup.setBackgroundDrawable(new ColorDrawable(palette.windowBg))" in refresh_panel_body, \
+    "toolbar theme: refreshPanelLocked must update popup windowBg and pass active palette"
 assert "toolbarIconAssetsAttempted" not in module, \
     "toolbar theme: permanent single-attempt toolbarIconAssetsAttempted flag must be removed"
 ensure_icons_body = norm(method_body(module, r"private static void ensureToolbarIconBitmapsLoaded\(Context ctx\)"))
@@ -1325,14 +1335,31 @@ assert "isNightModeActive(" not in module, \
 assert "ToolbarThemeSpec.shouldResetNativeProbe(" in module_n \
     and "ToolbarThemeSpec.resolveDark(" in module_n, \
     "toolbar theme: ConversionIconView must use ToolbarThemeSpec theme resolution and config filter"
+on_config_body = norm(method_body(module, r"@Override protected void onConfigurationChanged\(Configuration newConfig\)"))
+assert "nativeDarkToolbar = null;" in on_config_body \
+    and "detectDarkToolbarFromContainer(" not in on_config_body \
+    and "refreshShowingDetailPanelIfAny();" in on_config_body \
+    and "scheduleDeferredThemeReprobe();" in on_config_body, \
+    "toolbar theme: ConversionIconView.onConfigurationChanged must reset nativeDarkToolbar, refresh showing panel, and defer reprobe"
+deferred_reprobe_body = norm(method_body(module, r"private void scheduleDeferredThemeReprobe\(\)"))
+assert "cancelPendingThemeReprobe();" in deferred_reprobe_body \
+    and "isAttachedToWindow()" in deferred_reprobe_body \
+    and "detectDarkToolbarFromContainer(" in deferred_reprobe_body \
+    and "refreshShowingDetailPanelIfAny();" in deferred_reprobe_body \
+    and "post(task)" in deferred_reprobe_body, \
+    "toolbar theme: scheduleDeferredThemeReprobe must cancel pending task, post end-of-frame reprobe, and guard with isAttachedToWindow"
+on_detach_body = norm(method_body(module, r"@Override protected void onDetachedFromWindow\(\)"))
+assert "cancelPendingThemeReprobe();" in on_detach_body, \
+    "toolbar theme: ConversionIconView.onDetachedFromWindow must cancel pending reprobe callback"
 assert "detectDarkToolbarFromContainer(" in attach_body \
     and "syncToolbarEntryTheme(" in attach_body, \
     "toolbar theme: attachToolbarEntryToOrder must probe container and sync icon theme on reuse"
 on_draw_idx = module.index("protected void onDraw(Canvas canvas)", module.index("class ConversionIconView"))
 on_draw_end = module.index("\n    }", on_draw_idx)
 on_draw_body = module[on_draw_idx:on_draw_end]
-assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body, \
-    "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading"
+assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body \
+    and "detectDarkToolbarFromContainer(" not in on_draw_body, \
+    "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading or container probing"
 
 print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry (source/static only)")
 PY

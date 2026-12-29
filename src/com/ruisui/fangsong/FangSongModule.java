@@ -345,10 +345,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 ColorStateList tint = ((ImageView) root).getImageTintList();
                 if (tint != null) {
                     int color = tint.getDefaultColor();
-                    int luma = (299 * Color.red(color)
-                            + 587 * Color.green(color)
-                            + 114 * Color.blue(color)) / 1000;
-                    return luma >= 140 ? Boolean.TRUE : Boolean.FALSE;
+                    Boolean classified = ToolbarThemeSpec.classifyMonochromeTintDark(color);
+                    if (classified != null) return classified;
                 }
             } catch (Throwable ignored) {}
         }
@@ -365,13 +363,39 @@ public class FangSongModule implements IXposedHookLoadPackage {
     /** Detects dark toolbar theme from neighboring native toolbar children in mItemContainer. */
     private static Boolean detectDarkToolbarFromContainer(ViewGroup container) {
         if (container == null) return null;
+        int selectionId = nativeToolbarSelectionId();
+        View selectionChild = null;
+        if (selectionId > 0) {
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View child = container.getChildAt(i);
+                if (child == null || TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+                if (child.getId() == selectionId) {
+                    selectionChild = child;
+                    Boolean found = detectDarkToolbarFromNativeView(child);
+                    if (found != null) return found;
+                    break;
+                }
+            }
+        }
         for (int i = 0; i < container.getChildCount(); i++) {
             View child = container.getChildAt(i);
-            if (child == null || TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+            if (child == null || child == selectionChild
+                    || TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                continue;
+            }
             Boolean found = detectDarkToolbarFromNativeView(child);
             if (found != null) return found;
         }
         return null;
+    }
+
+    private static void refreshShowingDetailPanelIfAny() {
+        synchronized (lock) {
+            PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+            if (popup != null && popup.isShowing()) {
+                refreshPanelLocked();
+            }
+        }
     }
 
     /** Syncs toolbar entry icon theme in-place and triggers cooldown-gated icon recovery. */
@@ -416,6 +440,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         private boolean enabledState = true;
         private Boolean nativeDarkToolbar;
         private int lastNightMask;
+        private Runnable pendingThemeReprobe;
 
         ConversionIconView(Context context) {
             super(context);
@@ -460,21 +485,66 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return dark ? 0x99EEF1F7 : 0x994F555A;
         }
 
+        private void cancelPendingThemeReprobe() {
+            if (pendingThemeReprobe != null) {
+                removeCallbacks(pendingThemeReprobe);
+                pendingThemeReprobe = null;
+            }
+        }
+
+        private void scheduleDeferredThemeReprobe() {
+            cancelPendingThemeReprobe();
+            final Runnable task = new Runnable() {
+                @Override public void run() {
+                    if (pendingThemeReprobe != this) return;
+                    pendingThemeReprobe = null;
+                    if (!isAttachedToWindow()) return;
+                    View entry = resolveToolbarEntryView(ConversionIconView.this);
+                    ViewGroup toolbarContainer = (entry != null && entry.getParent() instanceof ViewGroup)
+                            ? (ViewGroup) entry.getParent() : null;
+                    Boolean probed = detectDarkToolbarFromContainer(toolbarContainer);
+                    if (probed == null && nativeDarkToolbar == null) return;
+                    boolean prevDark = isDarkTheme();
+                    boolean changed = (probed == null)
+                            ? (nativeDarkToolbar != null)
+                            : !probed.equals(nativeDarkToolbar);
+                    nativeDarkToolbar = probed;
+                    if (changed || isDarkTheme() != prevDark) {
+                        fallbackIcon.setColor(resolveFallbackColor());
+                        invalidate();
+                        refreshShowingDetailPanelIfAny();
+                    }
+                }
+            };
+            pendingThemeReprobe = task;
+            if (!post(task)) {
+                pendingThemeReprobe = null;
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelPendingThemeReprobe();
+            super.onDetachedFromWindow();
+        }
+
         @Override protected void onConfigurationChanged(Configuration newConfig) {
             super.onConfigurationChanged(newConfig);
             int currentNightMask = newConfig != null
                     ? (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK)
                     : readContextNightMask(getContext());
-            if (ToolbarThemeSpec.shouldResetNativeProbe(lastNightMask, currentNightMask)) {
+            boolean nightChanged = ToolbarThemeSpec.shouldResetNativeProbe(
+                    lastNightMask, currentNightMask);
+            if (nightChanged) {
                 lastNightMask = currentNightMask;
-                View entry = resolveToolbarEntryView(this);
-                ViewGroup toolbarContainer = (entry != null && entry.getParent() instanceof ViewGroup)
-                        ? (ViewGroup) entry.getParent() : null;
-                nativeDarkToolbar = detectDarkToolbarFromContainer(toolbarContainer);
+                nativeDarkToolbar = null;
             }
             ensureToolbarIconBitmapsLoaded(getContext());
             fallbackIcon.setColor(resolveFallbackColor());
             invalidate();
+            if (nightChanged) {
+                refreshShowingDetailPanelIfAny();
+                scheduleDeferredThemeReprobe();
+            }
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -3308,7 +3378,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
         View anchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
         boolean darkTheme = resolvePanelDarkTheme(anchor);
         ToolbarThemeSpec.Palette palette = ToolbarThemeSpec.palette(darkTheme);
+        popup.setBackgroundDrawable(new ColorDrawable(palette.windowBg));
         View content = popup.getContentView();
+        if (content != null && content.getParent() instanceof View) {
+            try {
+                ((View) content.getParent()).setBackgroundColor(palette.windowBg);
+            } catch (Throwable ignored) {}
+        }
         if (content instanceof ScrollView) {
             content.setBackgroundColor(palette.panelBg);
         }
