@@ -1,6 +1,7 @@
 package com.ruisui.fangsong;
 
 import android.content.BroadcastReceiver;
+import android.content.ComponentCallbacks2;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -172,6 +173,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     static OcrRemoteClient ocrClient;
     static Converter.TextRefiner<Object> ocrRefiner;
+    static boolean ocrMemoryCallbackRegistered = false;
     static String selectionMode = SelectionMode.OFF;
     /** Auto preference captured when the selection switch pauses auto conversion. */
     static boolean autoEnabledBeforeArea = false;
@@ -1471,8 +1473,43 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
         }
         if (appCtx != null) {
+            registerOcrMemoryCallbacksLocked();
             loadSettingsLocked();
             startGlyphPrewarmLocked();
+        }
+    }
+
+    /** 通过 Android 公开 ComponentCallbacks2 监听宿主后台与低内存裁剪，按需解绑 :ocr 服务。 */
+    private static void registerOcrMemoryCallbacksLocked() {
+        if (ocrMemoryCallbackRegistered || appCtx == null) return;
+        try {
+            appCtx.registerComponentCallbacks(new ComponentCallbacks2() {
+                @Override public void onTrimMemory(int level) {
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                        unbindOcrClientForMemory("trim:" + level);
+                    }
+                }
+
+                @Override public void onConfigurationChanged(Configuration newConfig) {
+                }
+
+                @Override public void onLowMemory() {
+                    unbindOcrClientForMemory("low-memory");
+                }
+            });
+            ocrMemoryCallbackRegistered = true;
+        } catch (Throwable t) {
+            logT("register ocr memory callbacks", t);
+        }
+    }
+
+    private static void unbindOcrClientForMemory(String reason) {
+        OcrRemoteClient client;
+        synchronized (lock) {
+            client = ocrClient;
+        }
+        if (client != null) {
+            client.unbind(reason);
         }
     }
 
@@ -3092,6 +3129,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         cancelPendingSelectionLocked();
         cancelPendingLocked();
         clearPendingAddedLocked();
+        if (!allowed && ocrClient != null) {
+            ocrClient.unbind("conversion-disabled");
+        }
         if (page != null) {
             refreshLastListForceLocked();
             int n = livePageCountLocked();

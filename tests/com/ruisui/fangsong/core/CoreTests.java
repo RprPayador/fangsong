@@ -10698,6 +10698,63 @@ public final class CoreTests {
         check(drop2.unlinkDeath && drop2.unbind, "gen 2 drop marks unlinkToDeath and unbind");
         check(!guard.isBound() && !guard.isBindingOrBound(), "guard cleared after gen 2 drop");
         check(guard.drop(conn2, binder2, "death") == null, "duplicate gen 2 drop ignored");
+
+        // 4. 显式可复用解绑与终态关闭状态机验证
+        Object conn3 = new Object();
+        Object binder3 = new Object();
+        Object death3 = new Object();
+        Object conn4 = new Object();
+        Object binder4 = new Object();
+        Object death4 = new Object();
+
+        check(!guard.isClosed(), "显式解绑前状态机未关闭");
+        checkEq(guard.beginBind(conn3), 3L, "第 3 代绑定开始");
+        check(guard.onConnected(conn3, binder3, death3), "第 3 代绑定连接成功");
+        OcrClientBuffer.DropResult<Object, Object, Object> unbind3 =
+                guard.unbind("conversion-disabled");
+        check(unbind3 != null && unbind3.generation == 3L
+                && unbind3.connection == conn3 && unbind3.binder == binder3
+                && unbind3.unlinkDeath && unbind3.unbind
+                && "conversion-disabled".equals(unbind3.reason),
+                "显式解绑应返回第 3 代完整清理句柄");
+        check(!guard.isBound() && !guard.isBindingOrBound() && !guard.isClosed(),
+                "显式解绑后连接清空但仍保持未关闭状态");
+        check(!guard.onConnected(conn3, binder3, death3),
+                "显式解绑后旧连接迟到的 onConnected 必须被拒绝");
+        check(guard.unbind("conversion-disabled") == null,
+                "重复显式解绑应幂等返回 null");
+
+        // 显式解绑后允许自动重连（第 4 代）
+        checkEq(guard.beginBind(conn4), 4L, "显式解绑后允许重新发起第 4 代绑定");
+        check(guard.isBindingOrBound() && !guard.isBound(), "第 4 代处于绑定中状态");
+
+        // 在第 4 代尚未回调 onConnected 时执行终态关闭
+        OcrClientBuffer.DropResult<Object, Object, Object> close4 = guard.close("close");
+        check(close4 != null && close4.generation == 4L
+                && close4.connection == conn4 && close4.binder == null
+                && !close4.unlinkDeath && close4.unbind
+                && "close".equals(close4.reason),
+                "绑定中关闭应返回需要 unbind 但无需 unlinkDeath 的清理结果");
+        check(guard.isClosed() && !guard.isBound() && !guard.isBindingOrBound(),
+                "终态关闭后 isClosed 为真且无活跃连接");
+        check(!guard.onConnected(conn4, binder4, death4),
+                "终态关闭后异步到达的 onConnected 必须被拒绝，不能重新建立有效绑定");
+        check(!guard.isBound() && guard.activeBinder() == null,
+                "拒绝迟到连接回调后仍保持未绑定状态");
+        checkEq(guard.beginBind(new Object()), -1L,
+                "终态关闭后禁止再次发起绑定");
+        check(guard.close("close") == null,
+                "终态关闭重复调用应幂等返回 null");
+
+        // 验证缓冲区缓存与待预取队列在解绑/关闭时可完整清空
+        buf.storeCache(img1, makeTestOcrOk("测试"), 300000000L);
+        buf.enqueuePrefetch(img2);
+        check(buf.cacheSize() > 0 && buf.pendingPrefetchSize() > 0,
+                "清空前缓冲区应存在缓存与待预取项");
+        buf.clearCache();
+        buf.clearPrefetchQueue();
+        checkEq(buf.cacheSize(), 0, "清空后结果缓存应归零");
+        checkEq(buf.pendingPrefetchSize(), 0, "清空后待预取队列应归零");
     }
 
     private static void testFaultLogPolicy() {
