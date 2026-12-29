@@ -104,6 +104,7 @@ public final class CoreTests {
         testOcrCtcDecoderFloatBuffer();
         testBrushProfileDominantPenName();
         testToolbarThemeSpec();
+        testToolbarIdRegistry();
         testGlyphStreamReader();
         testGlyphLruCache();
         testGlyphPrewarmCoordinator();
@@ -10013,5 +10014,137 @@ public final class CoreTests {
         checkEq(BrushProfile.dominantPenName(Arrays.asList(
                 "Pencil", "BrushPen", "Calligraphy")),
                 "Calligraphy", "dominantPenName: all counts equal keeps last candidate");
+    }
+
+    private static void testToolbarIdRegistry() {
+        // 1. Limit validation and basic recording / defensive snapshot.
+        expectIae(new Runnable() {
+            @Override public void run() { new ToolbarIdRegistry(0); }
+        }, "ToolbarIdRegistry rejects zero limit");
+        expectIae(new Runnable() {
+            @Override public void run() { new ToolbarIdRegistry(-5); }
+        }, "ToolbarIdRegistry rejects negative limit");
+
+        ToolbarIdRegistry reg = new ToolbarIdRegistry();
+        checkEq(reg.limit(), ToolbarIdRegistry.DEFAULT_LIMIT, "default limit is 32");
+        checkEq(reg.limit(), 32, "default limit literal 32");
+        checkEq(reg.size(), 0, "new registry starts empty");
+
+        reg.record(0, null);
+        reg.record(-10, null);
+        checkEq(reg.size(), 0, "non-positive IDs ignored");
+        check(!reg.contains(0) && !reg.contains(-10), "non-positive IDs not contained");
+
+        reg.record(101, new HashSet<Integer>(Arrays.asList(101)));
+        reg.record(102, new HashSet<Integer>(Arrays.asList(101, 102)));
+        checkEq(reg.size(), 2, "two IDs recorded");
+        check(reg.contains(101) && reg.contains(102), "recorded IDs present");
+
+        java.util.LinkedHashSet<Integer> snap = reg.snapshot();
+        snap.clear();
+        checkEq(reg.size(), 2, "mutating snapshot does not mutate registry");
+
+        // 2. Detached IDs survive across repeated refreshes (no unconditional retainAll).
+        HashSet<Integer> onlyWindowBActive = new HashSet<Integer>(Arrays.asList(102));
+        for (int refresh = 0; refresh < 5; refresh++) {
+            // Simulating repeated refreshes/re-records on window B while window A (101) is detached.
+            reg.record(102, onlyWindowBActive);
+        }
+        check(reg.contains(101), "detached window A ID retained after repeated window B refreshes");
+        check(reg.contains(102), "active window B ID retained");
+        checkEq(reg.size(), 2, "re-recording active ID does not duplicate entry");
+
+        // 3. Re-recording refreshes recency order so recently touched ID is evicted later.
+        ToolbarIdRegistry small = new ToolbarIdRegistry(3);
+        small.record(1, null);
+        small.record(2, null);
+        small.record(3, null);
+        // Refresh 1 so order becomes [2, 3, 1].
+        small.record(1, null);
+        // Adding 4 should evict 2 (oldest), keeping [3, 1, 4].
+        small.record(4, null);
+        check(!small.contains(2), "oldest unrefreshed ID evicted first");
+        check(small.contains(1) && small.contains(3) && small.contains(4),
+                "refreshed ID stays ahead of older entries");
+        checkEq(small.size(), 3, "bounded to configured limit");
+
+        // 4. Exceeding 32-item bound evicts oldest inactive IDs and never evicts active IDs.
+        ToolbarIdRegistry bounded = new ToolbarIdRegistry();
+        HashSet<Integer> active = new HashSet<Integer>(Arrays.asList(1001, 1002));
+        for (int id = 1001; id <= 1032; id++) {
+            bounded.record(id, active);
+        }
+        checkEq(bounded.size(), 32, "registry fills to 32");
+        bounded.record(1033, active);
+        bounded.record(1034, active);
+        checkEq(bounded.size(), 32, "registry remains capped at 32 when inactive IDs exist");
+        check(bounded.contains(1001) && bounded.contains(1002),
+                "oldest active IDs protected from eviction");
+        check(!bounded.contains(1003) && !bounded.contains(1004),
+                "oldest inactive IDs evicted first");
+        check(bounded.contains(1005) && bounded.contains(1033) && bounded.contains(1034),
+                "newer inactive and latest IDs retained");
+
+        // 4b. When all 32 entries are active, none are evicted and newly recorded ID is retained.
+        ToolbarIdRegistry allActiveReg = new ToolbarIdRegistry();
+        HashSet<Integer> allActive = new HashSet<Integer>();
+        for (int id = 2001; id <= 2032; id++) {
+            allActive.add(id);
+            allActiveReg.record(id, allActive);
+        }
+        allActiveReg.record(2033, allActive);
+        checkEq(allActiveReg.size(), 33, "active IDs and newly recorded ID are all protected");
+        for (int id = 2001; id <= 2033; id++) {
+            check(allActiveReg.contains(id), "all-active registry retains ID " + id);
+        }
+
+        // 5. Orphaned chain self-healing with ToolbarChain.insertAfter & isValidForContainer.
+        int nativePen = 10;
+        int nativeSel = 20;
+        int nativeEraser = 30;
+        int detachedOldEntry = 5001;
+        int newEntry = 5002;
+        int[] containerChildIds = new int[]{nativePen, nativeSel, nativeEraser};
+        int[] hostChainWithOrphan = new int[]{nativePen, nativeSel, detachedOldEntry, nativeEraser};
+
+        // Without stripping the orphaned module ID, chain validation fails closed.
+        int[] uncleanedExtended = ToolbarChain.insertAfter(hostChainWithOrphan, nativeSel, newEntry);
+        check(!ToolbarChain.isValidForContainer(uncleanedExtended, containerChildIds, newEntry),
+                "orphan module ID blocks chain validation if not filtered");
+
+        // Registry retained detachedOldEntry across refreshes -> filterChain strips it and self-heals.
+        ToolbarIdRegistry healReg = new ToolbarIdRegistry();
+        healReg.record(detachedOldEntry, new HashSet<Integer>(Arrays.asList(detachedOldEntry)));
+        // Simulate another window refreshing multiple times after detachedOldEntry left its container.
+        healReg.record(6001, new HashSet<Integer>(Arrays.asList(6001)));
+        healReg.record(6001, new HashSet<Integer>(Arrays.asList(6001)));
+        int[] cleanedChain = ToolbarIdRegistry.filterChain(hostChainWithOrphan, healReg.snapshot());
+        check(Arrays.equals(cleanedChain, new int[]{nativePen, nativeSel, nativeEraser}),
+                "filterChain strips detached historical module ID while keeping native IDs");
+        int[] healedExtended = ToolbarChain.insertAfter(cleanedChain, nativeSel, newEntry);
+        check(ToolbarChain.isValidForContainer(healedExtended, containerChildIds, newEntry),
+                "self-healed chain passes ToolbarChain.isValidForContainer");
+        check(Arrays.equals(healedExtended, new int[]{nativePen, nativeSel, newEntry, nativeEraser}),
+                "new entry inserted right after native selection anchor");
+
+        // 6. Rollback scenario: stale ID recorded before removal stays filterable after writeback failure.
+        int staleRollbackId = 7001;
+        int retryEntryId = 7002;
+        healReg.record(staleRollbackId, new HashSet<Integer>());
+        int[] chainAfterFailedWriteback = new int[]{nativePen, nativeSel, staleRollbackId, nativeEraser};
+        int[] retryBase = healReg.filterChain(chainAfterFailedWriteback);
+        int[] retryExtended = ToolbarChain.insertAfter(retryBase, nativeSel, retryEntryId);
+        check(ToolbarChain.isValidForContainer(retryExtended, containerChildIds, retryEntryId),
+                "rollback stale ID filtered on retry and passes container validation");
+
+        // 7. Unknown dangling native ID is NOT stripped and still fails closed.
+        int unknownNativeId = 9999;
+        int[] chainWithUnknown = new int[]{nativePen, nativeSel, unknownNativeId, nativeEraser};
+        int[] filteredUnknown = ToolbarIdRegistry.filterChain(chainWithUnknown, healReg.snapshot());
+        check(Arrays.equals(filteredUnknown, chainWithUnknown),
+                "unknown non-owned ID is preserved by filterChain");
+        int[] unknownExtended = ToolbarChain.insertAfter(filteredUnknown, nativeSel, 7003);
+        check(!ToolbarChain.isValidForContainer(unknownExtended, containerChildIds, 7003),
+                "unknown dangling native ID still fails closed in isValidForContainer");
     }
 }

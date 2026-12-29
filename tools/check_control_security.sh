@@ -903,9 +903,33 @@ assert "synchronized (lock)" in remove_ids_body, \
 assert remove_ids_body.index("synchronized (lock)") < remove_ids_body.index("ownedToolbarViewIds") and \
        remove_ids_body.index("synchronized (lock)") < remove_ids_body.index("toolbarButtons"), \
     "toolbar sync: ownedToolbarViewIds and toolbarButtons reads must be inside synchronized (lock)"
-assert "pruneToolbarButtonsLocked()" in module and \
-       "ownedToolbarViewIds.retainAll(" in module, \
-    "toolbar cleanup: ownedToolbarViewIds must prune dead/detached view IDs with toolbarButtons"
+assert "pruneToolbarButtonsLocked()" in module, \
+    "toolbar cleanup: module must prune dead/detached weak references in toolbarButtons"
+assert "ownedToolbarViewIds.retainAll(" not in module, \
+    "toolbar registry: must not unconditionally prune historical ownedToolbarViewIds via retainAll"
+prune_body = norm(method_body(module, r"private static void pruneToolbarButtonsLocked\(\)"))
+assert "ownedToolbarViewIds" not in prune_body and "retainAll(" not in prune_body, \
+    "toolbar registry: pruneToolbarButtonsLocked must only prune toolbarButtons weak refs, not ownedToolbarViewIds"
+id_registry_src = read("src/com/ruisui/fangsong/core/ToolbarIdRegistry.java")
+id_registry_n = norm(id_registry_src)
+assert "import android." not in id_registry_src, \
+    "toolbar registry: ToolbarIdRegistry must stay pure Java with zero Android dependencies"
+for token in ("DEFAULT_LIMIT = 32", "synchronized void record(", "synchronized LinkedHashSet<Integer> snapshot(",
+              "filterChain("):
+    assert token in id_registry_n, "toolbar registry: ToolbarIdRegistry missing " + token
+assert "import com.ruisui.fangsong.core.ToolbarIdRegistry;" in module, \
+    "toolbar registry: FangSongModule must import ToolbarIdRegistry"
+assert "new ToolbarIdRegistry(OWNED_TOOLBAR_ID_LIMIT)" in module_n, \
+    "toolbar registry: ownedToolbarViewIds must use bounded ToolbarIdRegistry"
+record_id_body = norm(method_body(module, r"private static void recordOwnedToolbarViewIdLocked\(int id\)"))
+assert "ownedToolbarViewIds.record(" in record_id_body, \
+    "toolbar registry: recordOwnedToolbarViewIdLocked must delegate bounded eviction to ToolbarIdRegistry.record"
+assert "ownedToolbarViewIds.snapshot()" in remove_ids_body and \
+       "ToolbarIdRegistry.filterChain(" in remove_ids_body, \
+    "toolbar registry: removeOldToolbarIds must snapshot under lock and filter via ToolbarIdRegistry.filterChain"
+assert "recordOwnedToolbarViewIdLocked(staleId)" in attach_body and \
+       attach_body.index("recordOwnedToolbarViewIdLocked(staleId)") < remove_at_idx, \
+    "toolbar rollback: stale entry ID must be recorded in ToolbarIdRegistry before container.removeViewAt"
 assert (root / "assets/icons/toolbar_d_light.png").is_file(), "v132: missing light icon D asset"
 assert (root / "assets/icons/toolbar_d_dark.png").is_file(), "v132: missing dark icon D asset"
 if apk.exists():
@@ -1334,5 +1358,5 @@ on_draw_body = module[on_draw_idx:on_draw_end]
 assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body, \
     "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded (source/static only)")
 PY

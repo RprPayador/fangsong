@@ -43,6 +43,7 @@ import com.ruisui.fangsong.core.ControlProtocol;
 import com.ruisui.fangsong.core.ConversionSettings;
 import com.ruisui.fangsong.core.PanelLayout;
 import com.ruisui.fangsong.core.ToolbarEntryModel;
+import com.ruisui.fangsong.core.ToolbarIdRegistry;
 import com.ruisui.fangsong.core.ToolbarLayoutSpec;
 import com.ruisui.fangsong.core.ToolbarThemeSpec;
 import com.ruisui.fangsong.core.Converter;
@@ -184,9 +185,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static float lastFormulaPenSize = FormulaTracer.DEFAULT_PEN_SIZE;
     static final ArrayList<WeakReference<View>> toolbarButtons =
             new ArrayList<WeakReference<View>>();
-    static final LinkedHashSet<Integer> ownedToolbarViewIds =
-            new LinkedHashSet<Integer>();
-    static final int OWNED_TOOLBAR_ID_LIMIT = 32;
+    static final int OWNED_TOOLBAR_ID_LIMIT = ToolbarIdRegistry.DEFAULT_LIMIT;
+    static final ToolbarIdRegistry ownedToolbarViewIds =
+            new ToolbarIdRegistry(OWNED_TOOLBAR_ID_LIMIT);
     static final String TOOLBAR_ICON_ASSET_LIGHT = "icons/toolbar_d_light.png";
     static final String TOOLBAR_ICON_ASSET_DARK = "icons/toolbar_d_dark.png";
     static volatile Bitmap toolbarIconLightBitmap;
@@ -2352,39 +2353,26 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void pruneToolbarButtonsLocked() {
-        LinkedHashSet<Integer> liveIds = new LinkedHashSet<Integer>();
         for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
             View old = toolbarButtons.get(i).get();
             if (old == null || old.getParent() == null) {
                 toolbarButtons.remove(i);
-            } else if (old.getId() > 0) {
-                liveIds.add(old.getId());
             }
         }
-        ownedToolbarViewIds.retainAll(liveIds);
     }
 
     private static void recordOwnedToolbarViewIdLocked(int id) {
-        Integer boxed = Integer.valueOf(id);
-        ownedToolbarViewIds.remove(boxed);
-        ownedToolbarViewIds.add(boxed);
-        if (ownedToolbarViewIds.size() <= OWNED_TOOLBAR_ID_LIMIT) return;
+        if (id <= 0) return;
         java.util.HashSet<Integer> activeIds = new java.util.HashSet<Integer>();
         for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
             View v = toolbarButtons.get(i).get();
             if (v == null || v.getParent() == null) {
                 toolbarButtons.remove(i);
-            } else {
+            } else if (v.getId() > 0) {
                 activeIds.add(Integer.valueOf(v.getId()));
             }
         }
-        java.util.Iterator<Integer> it = ownedToolbarViewIds.iterator();
-        while (it.hasNext() && ownedToolbarViewIds.size() > OWNED_TOOLBAR_ID_LIMIT) {
-            Integer candidate = it.next();
-            if (!activeIds.contains(candidate)) {
-                it.remove();
-            }
-        }
+        ownedToolbarViewIds.record(id, activeIds);
     }
 
     /** Visual distinction for the main on/off switch and the detail button. */
@@ -2742,7 +2730,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         for (int i = container.getChildCount() - 1; i >= 0; i--) {
             View child = container.getChildAt(i);
             if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                int staleId = child.getId();
                 synchronized (lock) {
+                    if (staleId > 0) recordOwnedToolbarViewIdLocked(staleId);
                     hostToolbarPresenters.remove(child);
                     if (detailPopupRef != null) {
                         View popupAnchor = detailPopupAnchorRef == null
@@ -2800,7 +2790,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (chain == null || chain.length == 0) return chain;
         LinkedHashSet<Integer> ownedSnapshot;
         synchronized (lock) {
-            ownedSnapshot = new LinkedHashSet<Integer>(ownedToolbarViewIds);
+            ownedSnapshot = ownedToolbarViewIds.snapshot();
             for (int i = toolbarButtons.size() - 1; i >= 0; i--) {
                 View old = toolbarButtons.get(i).get();
                 if (old == null) {
@@ -2820,13 +2810,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
             }
         }
-        ArrayList<Integer> keep = new ArrayList<Integer>(chain.length);
-        for (int value : chain) {
-            if (!ownedSnapshot.contains(value)) keep.add(value);
-        }
-        int[] out = new int[keep.size()];
-        for (int i = 0; i < keep.size(); i++) out[i] = keep.get(i);
-        return out;
+        return ToolbarIdRegistry.filterChain(chain, ownedSnapshot);
     }
 
     private static int toolbarIndex(ViewGroup container, View entry) {
