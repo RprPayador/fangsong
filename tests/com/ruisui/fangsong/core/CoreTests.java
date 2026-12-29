@@ -75,6 +75,7 @@ public final class CoreTests {
         testSelectionGroupContractV118();
         testSelectionMathContextV118();
         testTextRunGuardV118();
+        testTextRunGuardBoundsAndTwoPass();
         testSelectionMixedAndTextV118();
         testSelectionDeviceCasesV118();
         testSelectionSingleRowTextV118();
@@ -5829,6 +5830,160 @@ public final class CoreTests {
                 "v118 guard: glyph-sized outer characters are accepted");
         check(!ok[1] && !ok[2],
                 "v118 guard: two split half-width glyphs are rejected");
+    }
+
+    private static void testTextRunGuardBoundsAndTwoPass() {
+        List<List<Geom.Point>> basic = new ArrayList<List<Geom.Point>>();
+        basic.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(160, 160)));
+        basic.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(260, 160)));
+        int[] basicStart = new int[]{0, 1};
+        int[] basicEnd = new int[]{0, 1};
+
+        // 1. Inverted, int-overflow, and > MAX_CHARS ranges return empty array without throwing.
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd, 2, 0).length, 0,
+                "guard bounds: inverted range returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                Integer.MIN_VALUE, Integer.MAX_VALUE).length, 0,
+                "guard bounds: MIN_VALUE..MAX_VALUE overflow returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                0, Integer.MAX_VALUE).length, 0,
+                "guard bounds: 0..MAX_VALUE overflow returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                Integer.MAX_VALUE, Integer.MIN_VALUE).length, 0,
+                "guard bounds: MAX_VALUE..MIN_VALUE inverted overflow returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                0, TextRunGuard.MAX_CHARS).length, 0,
+                "guard bounds: span MAX_CHARS + 1 returns empty array");
+
+        // 2. Null inputs and out-of-bounds charStart/charEnd return all-false array of length span.
+        boolean[] nullPts = TextRunGuard.acceptable(null, basicStart, basicEnd, 0, 1);
+        checkEq(nullPts.length, 2, "guard bounds: null points keeps span length");
+        check(!nullPts[0] && !nullPts[1], "guard bounds: null points rejects all");
+
+        boolean[] nullStart = TextRunGuard.acceptable(basic, null, basicEnd, 0, 1);
+        checkEq(nullStart.length, 2, "guard bounds: null start keeps span length");
+        check(!nullStart[0] && !nullStart[1], "guard bounds: null start rejects all");
+
+        boolean[] nullEnd = TextRunGuard.acceptable(basic, basicStart, null, 0, 1);
+        checkEq(nullEnd.length, 2, "guard bounds: null end keeps span length");
+        check(!nullEnd[0] && !nullEnd[1], "guard bounds: null end rejects all");
+
+        boolean[] negStart = TextRunGuard.acceptable(basic, basicStart, basicEnd, -1, 0);
+        checkEq(negStart.length, 2, "guard bounds: negative charStart keeps span length");
+        check(!negStart[0] && !negStart[1], "guard bounds: negative charStart rejects all");
+
+        boolean[] negRange = TextRunGuard.acceptable(basic, basicStart, basicEnd, -2, -1);
+        checkEq(negRange.length, 2, "guard bounds: negative charStart/charEnd keeps span length");
+        check(!negRange[0] && !negRange[1], "guard bounds: negative range rejects all");
+
+        boolean[] endPastStart = TextRunGuard.acceptable(basic, new int[]{0}, basicEnd, 0, 1);
+        checkEq(endPastStart.length, 2, "guard bounds: charEnd >= start.length keeps span length");
+        check(!endPastStart[0] && !endPastStart[1],
+                "guard bounds: charEnd >= start.length rejects all");
+
+        boolean[] endPastEnd = TextRunGuard.acceptable(basic, basicStart, new int[]{0}, 0, 1);
+        checkEq(endPastEnd.length, 2, "guard bounds: charEnd >= end.length keeps span length");
+        check(!endPastEnd[0] && !endPastEnd[1],
+                "guard bounds: charEnd >= end.length rejects all");
+
+        // 3. Empty points, null/empty/degenerate strokes, and invalid stroke ranges.
+        boolean[] emptyPts = TextRunGuard.acceptable(
+                new ArrayList<List<Geom.Point>>(), basicStart, basicEnd, 0, 1);
+        checkEq(emptyPts.length, 2, "guard bounds: empty points keeps span length");
+        check(!emptyPts[0] && !emptyPts[1], "guard bounds: empty points rejects all");
+
+        List<List<Geom.Point>> degenerate = new ArrayList<List<Geom.Point>>();
+        degenerate.add(null);
+        degenerate.add(new ArrayList<Geom.Point>());
+        degenerate.add(Arrays.asList(new Geom.Point(10, 10)));
+        degenerate.add(Arrays.asList(new Geom.Point(Float.NaN, 10), new Geom.Point(50, 50)));
+        degenerate.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(160, 160)));
+        degenerate.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(260, 160)));
+        int[] degStart = new int[]{0, 1, 2, 3, 4, 5, -1, 5, 0};
+        int[] degEnd = new int[]{0, 1, 2, 3, 4, 5, 0, 4, 99};
+        boolean[] degOk = TextRunGuard.acceptable(degenerate, degStart, degEnd, 0, 8);
+        checkEq(degOk.length, 9, "guard degenerate: returns length for full span");
+        check(!degOk[0] && !degOk[1] && !degOk[2] && !degOk[3],
+                "guard degenerate: null/empty/single-point/NaN strokes rejected safely");
+        check(degOk[4] && degOk[5],
+                "guard degenerate: valid glyphs still accepted alongside degenerate entries");
+        check(!degOk[6] && !degOk[7] && !degOk[8],
+                "guard degenerate: out-of-range or inverted stroke indices rejected safely");
+
+        // 4. Pass 1 extreme aspect ratios (narrow < 0.35f, wide > 2.8f) vs in-band neighbors.
+        List<List<Geom.Point>> aspectPts = new ArrayList<List<Geom.Point>>();
+        // char 0: normal 60x60 (aspect 1.0)
+        aspectPts.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        // char 1: too narrow 20x60 (aspect 0.333 < 0.35)
+        aspectPts.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(120, 160)));
+        // char 2: just-acceptable narrow 22x60 (aspect 0.367 >= 0.35)
+        aspectPts.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(222, 160)));
+        // char 3: too wide 60x20 (aspect 3.0 > 2.8)
+        aspectPts.add(Arrays.asList(new Geom.Point(300, 120), new Geom.Point(360, 140)));
+        // char 4: just-acceptable wide 60x22 (aspect 2.727 <= 2.8)
+        aspectPts.add(Arrays.asList(new Geom.Point(400, 120), new Geom.Point(460, 142)));
+        // char 5: normal 60x60 (aspect 1.0)
+        aspectPts.add(Arrays.asList(new Geom.Point(500, 100), new Geom.Point(560, 160)));
+        int[] aspectIdx = new int[]{0, 1, 2, 3, 4, 5};
+        boolean[] aspectOk = TextRunGuard.acceptable(aspectPts, aspectIdx, aspectIdx, 0, 5);
+        check(aspectOk[0] && aspectOk[5], "guard pass1: normal square glyphs accepted");
+        check(!aspectOk[1], "guard pass1: narrow aspect 0.333 (< 0.35) rejected");
+        check(aspectOk[2], "guard pass1: narrow aspect 0.367 (>= 0.35) accepted");
+        check(!aspectOk[3], "guard pass1: wide aspect 3.0 (> 2.8) rejected");
+        check(aspectOk[4], "guard pass1: wide aspect 2.727 (<= 2.8) accepted");
+
+        // 5. Pass 2 horizontal overlap threshold (MAX_OVERLAP_RATIO = 0.30f).
+        // 5a: Overlap > 30% (19 / 60 = 0.3167) rejects both overlapping chars, keeps third.
+        List<List<Geom.Point>> overlapOver = new ArrayList<List<Geom.Point>>();
+        overlapOver.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        overlapOver.add(Arrays.asList(new Geom.Point(41, 100), new Geom.Point(101, 160)));
+        overlapOver.add(Arrays.asList(new Geom.Point(140, 100), new Geom.Point(200, 160)));
+        int[] idx3 = new int[]{0, 1, 2};
+        boolean[] ovOverOk = TextRunGuard.acceptable(overlapOver, idx3, idx3, 0, 2);
+        check(!ovOverOk[0] && !ovOverOk[1],
+                "guard pass2: >30% horizontal overlap rejects both adjacent chars");
+        check(ovOverOk[2],
+                "guard pass2: non-overlapping neighbour stays accepted");
+
+        // 5b: Overlap <= 30% (18 / 60 = 0.30 exactly) is tolerated.
+        List<List<Geom.Point>> overlapAt = new ArrayList<List<Geom.Point>>();
+        overlapAt.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        overlapAt.add(Arrays.asList(new Geom.Point(42, 100), new Geom.Point(102, 160)));
+        overlapAt.add(Arrays.asList(new Geom.Point(140, 100), new Geom.Point(200, 160)));
+        boolean[] ovAtOk = TextRunGuard.acceptable(overlapAt, idx3, idx3, 0, 2);
+        check(ovAtOk[0] && ovAtOk[1] && ovAtOk[2],
+                "guard pass2: 30% horizontal overlap (<= MAX_OVERLAP_RATIO) accepted");
+
+        // 6. Oversized outlier rejected in Pass 1 must not poison overlapping normal glyphs in Pass 2.
+        List<List<Geom.Point>> outlierPts = new ArrayList<List<Geom.Point>>();
+        outlierPts.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        outlierPts.add(Arrays.asList(new Geom.Point(90, 100), new Geom.Point(150, 160)));
+        outlierPts.add(Arrays.asList(new Geom.Point(180, 100), new Geom.Point(240, 160)));
+        // Oversized char (size = 240 > 60 * 1.90 = 114) spanning across chars 0, 1, 2.
+        outlierPts.add(Arrays.asList(new Geom.Point(0, 80), new Geom.Point(240, 200)));
+        int[] idx4 = new int[]{0, 1, 2, 3};
+        boolean[] outOk = TextRunGuard.acceptable(outlierPts, idx4, idx4, 0, 3);
+        check(outOk[0] && outOk[1] && outOk[2],
+                "guard pass2: oversized Pass-1 outlier does not poison overlapping normal chars");
+        check(!outOk[3], "guard pass1: oversized outlier itself is rejected");
+
+        // 7. Non-zero charStart subrange indexes start/end with offset and ignores outer chars.
+        List<List<Geom.Point>> subPts = new ArrayList<List<Geom.Point>>();
+        // char 0 (outside subrange): overlaps char 1 heavily
+        subPts.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(160, 160)));
+        // char 1 (subrange 0): normal 60x60
+        subPts.add(Arrays.asList(new Geom.Point(105, 100), new Geom.Point(165, 160)));
+        // char 2 (subrange 1): too narrow 15x60 (aspect 0.25 < 0.35)
+        subPts.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(215, 160)));
+        // char 3 (subrange 2): normal 60x60
+        subPts.add(Arrays.asList(new Geom.Point(260, 100), new Geom.Point(320, 160)));
+        // char 4 (outside subrange): overlaps char 3 heavily
+        subPts.add(Arrays.asList(new Geom.Point(265, 100), new Geom.Point(325, 160)));
+        int[] idx5 = new int[]{0, 1, 2, 3, 4};
+        boolean[] subOk = TextRunGuard.acceptable(subPts, idx5, idx5, 1, 3);
+        checkEq(subOk.length, 3, "guard subrange: returns length charEnd - charStart + 1");
+        check(subOk[0] && !subOk[1] && subOk[2],
+                "guard subrange: evaluates only [charStart, charEnd] without outer interference");
     }
 
     private static void testSelectionDeviceCasesV118() {

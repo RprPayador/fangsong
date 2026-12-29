@@ -28,9 +28,14 @@ public final class TextRunGuard {
      */
     public static boolean[] acceptable(List<List<Geom.Point>> points, int[] start, int[] end,
             int charStart, int charEnd) {
-        int len = charEnd - charStart + 1;
+        long span = (long) charEnd - (long) charStart + 1L;
+        if (span <= 0L || span > MAX_CHARS) {
+            return new boolean[0];
+        }
+        int len = (int) span;
         boolean[] ok = new boolean[len];
-        if (points == null || start == null || end == null || len <= 0 || len > MAX_CHARS) {
+        if (points == null || start == null || end == null
+                || charStart < 0 || charEnd >= start.length || charEnd >= end.length) {
             return ok;
         }
         Geom.Box[] boxes = new Geom.Box[len];
