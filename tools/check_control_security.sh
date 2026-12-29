@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 python3 - "$ROOT" <<'PY'
-import hashlib, os, pathlib, re, subprocess, sys, zipfile
+import hashlib, os, pathlib, re, subprocess, sys, tempfile, zipfile
 import xml.etree.ElementTree as ET
 
 root = pathlib.Path(sys.argv[1])
@@ -1542,5 +1542,93 @@ assert "saveBoolLocked(ConversionSettings.KEY_ENABLED" not in master_click_body,
 assert 'applyConversionSettingsLocked("master")' in master_click_body, \
     "prefs async: onToolbarMasterClick must persist settings via applyConversionSettingsLocked"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, batch_async_prefs_apply (source/static only)")
+# Build and device script hardening: bash syntax, asset checksums, quoting, cleanup, and error propagation.
+for script_rel in ("build.sh", "tools/ocr/run_device_probe.sh", "tools/ocr/device_selftest.sh"):
+    syntax_res = subprocess.run(
+        ["bash", "-n", str(root / script_rel)],
+        capture_output=True,
+        text=True,
+    )
+    assert syntax_res.returncode == 0, f"bash -n failed for {script_rel}: {syntax_res.stderr}"
+
+assets_sums_path = root / "assets/SHA256SUMS"
+assert assets_sums_path.is_file(), "assets/SHA256SUMS missing"
+assets_sums_text = assets_sums_path.read_text(encoding="utf-8")
+for asset_entry in ("glyphs.txt", "icons/toolbar_d_light.png", "icons/toolbar_d_dark.png"):
+    assert asset_entry in assets_sums_text, f"assets/SHA256SUMS missing {asset_entry}"
+sums_check = subprocess.run(
+    ["sha256sum", "-c", "SHA256SUMS"],
+    cwd=str(root / "assets"),
+    capture_output=True,
+    text=True,
+)
+assert sums_check.returncode == 0, f"assets/SHA256SUMS check failed: {sums_check.stderr}"
+
+assert "(cd assets && sha256sum -c SHA256SUMS >/dev/null)" in build_src, \
+    "build.sh must verify assets/SHA256SUMS"
+assert "build/keytool.log" in build_src and ">/dev/null 2>&1" not in build_src, \
+    "build.sh must capture keytool output in build/keytool.log instead of suppressing stderr"
+for env_default in ('BT="${BT:-', 'AJ="${AJ:-', 'API_JAR="${API_JAR:-', 'R8_JAR="${R8_JAR:-'):
+    assert env_default in build_src, f"build.sh missing env override: {env_default}"
+assert "find src -name '*.java' -print0 | sort -z" in build_src \
+    and "find build/classes -name '*.class' -print0 | sort -z" in build_src \
+    and "mapfile -d ''" in build_src, \
+    "build.sh must use null-delimited sorted find arrays"
+
+probe_script = read("tools/ocr/run_device_probe.sh")
+assert 'mktemp -d "${TMPDIR:-/tmp}/fangsong-probe.XXXXXX"' in probe_script, \
+    "run_device_probe.sh must use mktemp -d when WORK is unset"
+assert "trap cleanup_work EXIT" in probe_script and "KEEP_WORK" in probe_script, \
+    "run_device_probe.sh must register EXIT cleanup honoring KEEP_WORK"
+assert '"${probe_args[@]}"' in probe_script and "$EXTRA_PGM" not in probe_script, \
+    "run_device_probe.sh must pass probe_args as a quoted Bash array"
+assert "mapfile -d ''" in probe_script and "-print0 | sort -z" in probe_script, \
+    "run_device_probe.sh must use null-delimited sorted find arrays"
+
+selftest_script = read("tools/ocr/device_selftest.sh")
+assert "|| true" not in selftest_script, \
+    "device_selftest.sh must not swallow adb failures with || true"
+with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
+    stub_adb = pathlib.Path(tmpdir) / "stub_adb.sh"
+    stub_adb.write_text(
+        "#!/bin/bash\n"
+        "if [ \"${1:-}\" = \"shell\" ]; then exit 0; fi\n"
+        "if [ \"${1:-}\" = \"logcat\" ]; then exit \"${STUB_LOGCAT_RC:-0}\"; fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_adb.chmod(0o755)
+    for ok_rc in ("0", "124", "130"):
+        env = dict(os.environ, ADB=str(stub_adb), STUB_LOGCAT_RC=ok_rc)
+        res = subprocess.run(
+            ["bash", str(root / "tools/ocr/device_selftest.sh"), "--run"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0, \
+            f"device_selftest.sh --run should allow logcat rc={ok_rc}, got {res.returncode}: {res.stderr}"
+    for fail_rc in ("1", "127"):
+        env = dict(os.environ, ADB=str(stub_adb), STUB_LOGCAT_RC=fail_rc)
+        res = subprocess.run(
+            ["bash", str(root / "tools/ocr/device_selftest.sh"), "--run"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == int(fail_rc), \
+            f"device_selftest.sh --run must propagate logcat rc={fail_rc}, got {res.returncode}"
+        assert res.stderr.strip(), \
+            f"device_selftest.sh --run must emit diagnostic to stderr on rc={fail_rc}"
+    missing_env = dict(os.environ, ADB=str(pathlib.Path(tmpdir) / "missing_adb"))
+    missing_res = subprocess.run(
+        ["bash", str(root / "tools/ocr/device_selftest.sh"), "--run"],
+        env=missing_env,
+        capture_output=True,
+        text=True,
+    )
+    assert missing_res.returncode == 127 and missing_res.stderr.strip(), \
+        f"device_selftest.sh --run must exit 127 when ADB is missing, got {missing_res.returncode}"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, batch_async_prefs_apply, build_and_device_script_hardening (source/static only)")
 PY

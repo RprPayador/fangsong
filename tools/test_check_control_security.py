@@ -74,6 +74,8 @@ def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
     assets_dir = dest / "assets"
     assets_dir.mkdir()
     shutil.copytree(REPO_ROOT / "assets/icons", assets_dir / "icons")
+    shutil.copy2(REPO_ROOT / "assets/SHA256SUMS", assets_dir / "SHA256SUMS")
+    os.symlink(REPO_ROOT / "assets/glyphs.txt", assets_dir / "glyphs.txt")
     os.symlink(REPO_ROOT / "assets/ocr", assets_dir / "ocr")
 
     tools_dir = dest / "tools"
