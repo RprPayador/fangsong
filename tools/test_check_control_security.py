@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""Positive and negative regression self-tests for tools/check_control_security.sh.
+
+Runs completely offline using only the Python 3 standard library. Every test
+executes inside an isolated tempfile.TemporaryDirectory mirror so the working
+tree is never modified and no temporary artifacts are left behind.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+VALID_APK_XMLTREE = """\
+N: android=http://schemas.android.com/apk/res/android
+  E: manifest (line=2)
+    A: android:versionCode(0x0101021b)=(type 0x10)0x84
+    A: android:versionName(0x0101021c)="6.0-safety-r38" (Raw: "6.0-safety-r38")
+    A: package="com.ruisui.fangsong" (Raw: "com.ruisui.fangsong")
+    E: uses-sdk (line=4)
+      A: android:minSdkVersion(0x0101020c)=(type 0x10)0x18
+      A: android:targetSdkVersion(0x01010270)=(type 0x10)0x21
+    E: permission (line=5)
+      A: android:name(0x01010003)="com.ruisui.fangsong.permission.CONTROL" (Raw: "com.ruisui.fangsong.permission.CONTROL")
+      A: android:protectionLevel(0x01010009)=(type 0x11)0x2
+    E: uses-permission (line=7)
+      A: android:name(0x01010003)="com.ruisui.fangsong.permission.CONTROL" (Raw: "com.ruisui.fangsong.permission.CONTROL")
+    E: queries (line=8)
+      E: package (line=9)
+        A: android:name(0x01010003)="com.samsung.android.app.notes" (Raw: "com.samsung.android.app.notes")
+    E: application (line=11)
+      A: android:label(0x01010001)="仿宋手写" (Raw: "仿宋手写")
+      A: android:allowBackup(0x01010280)=(type 0x12)0x0
+      A: android:extractNativeLibs(0x010104ea)=(type 0x12)0xffffffff
+      E: activity (line=12)
+        A: android:name(0x01010003)=".ControlActivity" (Raw: ".ControlActivity")
+        A: android:exported(0x01010010)=(type 0x12)0xffffffff
+      E: activity (line=19)
+        A: android:name(0x01010003)=".OcrSelfTestActivity" (Raw: ".OcrSelfTestActivity")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+      E: service (line=21)
+        A: android:name(0x01010003)=".OcrService" (Raw: ".OcrService")
+        A: android:exported(0x01010010)=(type 0x12)0xffffffff
+        A: android:process(0x01010011)=":ocr" (Raw: ":ocr")
+"""
+
+
+def _write_executable(path: pathlib.Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
+    """Create a fast, isolated workspace copy under dest.
+
+    Mutable source/config/icon files and check_control_security.sh are copied
+    as real files; large read-only assets/third_party directories are symlinked.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel_file in ("AndroidManifest.xml", "build.sh", "THIRD_PARTY.md"):
+        shutil.copy2(REPO_ROOT / rel_file, dest / rel_file)
+
+    shutil.copytree(REPO_ROOT / "src", dest / "src")
+
+    assets_dir = dest / "assets"
+    assets_dir.mkdir()
+    shutil.copytree(REPO_ROOT / "assets/icons", assets_dir / "icons")
+    os.symlink(REPO_ROOT / "assets/ocr", assets_dir / "ocr")
+
+    tools_dir = dest / "tools"
+    tools_dir.mkdir()
+    shutil.copy2(
+        REPO_ROOT / "tools/check_control_security.sh",
+        tools_dir / "check_control_security.sh",
+    )
+    for rel_tool in ("extract_kalam_formula.py", "ocr", "preview"):
+        os.symlink(REPO_ROOT / "tools" / rel_tool, tools_dir / rel_tool)
+
+    for ro_dir in ("third_party", "licenses", "evidence"):
+        os.symlink(REPO_ROOT / ro_dir, dest / ro_dir)
+
+    return dest
+
+
+def _create_synthetic_apk(
+    workspace: pathlib.Path,
+    overrides: dict[str, bytes] | None = None,
+) -> pathlib.Path:
+    overrides = overrides or {}
+    apk_path = workspace / "build/fangsong-p0.apk"
+    apk_path.parent.mkdir(parents=True, exist_ok=True)
+    real_entries = {
+        "assets/ocr/ppocrv5_mobile_rec.onnx": REPO_ROOT / "assets/ocr/ppocrv5_mobile_rec.onnx",
+        "assets/ocr/ppocrv5_dict.txt": REPO_ROOT / "assets/ocr/ppocrv5_dict.txt",
+        "lib/arm64-v8a/libonnxruntime.so": REPO_ROOT / "third_party/onnxruntime-android-1.19.2/jni/arm64-v8a/libonnxruntime.so",
+        "lib/arm64-v8a/libonnxruntime4j_jni.so": REPO_ROOT / "third_party/onnxruntime-android-1.19.2/jni/arm64-v8a/libonnxruntime4j_jni.so",
+        "assets/icons/toolbar_d_light.png": REPO_ROOT / "assets/icons/toolbar_d_light.png",
+        "assets/icons/toolbar_d_dark.png": REPO_ROOT / "assets/icons/toolbar_d_dark.png",
+    }
+    with zipfile.ZipFile(apk_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for entry, src_path in real_entries.items():
+            if entry in overrides:
+                zf.writestr(entry, overrides[entry])
+            else:
+                zf.write(src_path, entry)
+    return apk_path
+
+
+def _create_fake_aapt(bin_dir: pathlib.Path, xmltree_text: str) -> pathlib.Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    xml_file = bin_dir / "manifest.xmltree"
+    xml_file.write_text(xmltree_text, encoding="utf-8")
+    aapt_bin = bin_dir / "aapt"
+    _write_executable(aapt_bin, f'#!/bin/sh\ncat "{xml_file}"\n')
+    return aapt_bin
+
+
+class TestCheckControlSecurity(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="fangsong-sec-gate-")
+        self.workspace = _create_isolated_workspace(pathlib.Path(self.tmp.name) / "repo")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _run_gate(
+        self,
+        env_overrides: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        if env_overrides:
+            env.update(env_overrides)
+        return subprocess.run(
+            ["bash", str(self.workspace / "tools/check_control_security.sh")],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def _assert_rejected(
+        self,
+        expected_pattern: str,
+        env_overrides: dict[str, str] | None = None,
+    ) -> None:
+        proc = self._run_gate(env_overrides=env_overrides)
+        self.assertNotEqual(
+            proc.returncode,
+            0,
+            f"expected non-zero exit for violation ({expected_pattern}), got 0\n"
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        combined = proc.stdout + "\n" + proc.stderr
+        self.assertRegex(
+            combined,
+            expected_pattern,
+            f"expected failure matching {expected_pattern!r}, got:\n{combined}",
+        )
+
+    def test_baseline_workspace_passes(self) -> None:
+        proc = self._run_gate()
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"baseline failed rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        self.assertIn("CONTROL_STATIC_CHECKS_OK:", proc.stdout)
+
+    def test_ocr_reverse_cache_condition_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrRemoteClient.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "if (response != null && response.isOk()) storeCache(image, response);",
+            "if (!response.isOk()) storeCache(image, response);",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"storeCache|!response\.isOk\(\)")
+
+    def test_ocr_store_cache_missing_early_return_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrRemoteClient.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "if (image == null || response == null || !response.isOk()) return;",
+            "if (image == null || response == null) return;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"storeCache must return early")
+
+    def test_exported_selftest_activity_rejected(self) -> None:
+        target = self.workspace / "AndroidManifest.xml"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            '<activity android:name=".OcrSelfTestActivity" android:label="仿宋手写离线识别自检"\n'
+            '            android:exported="false"',
+            '<activity android:name=".OcrSelfTestActivity" android:label="仿宋手写离线识别自检"\n'
+            '            android:exported="true"',
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"self-test activity must explicitly declare android:exported=false")
+
+    def test_hardcoded_memo_list_activity_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/ControlActivity.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "ControlProtocol.NOTES_HOME_ACTIVITY));",
+            'ControlProtocol.NOTES_HOME_ACTIVITY));\n        String leaked = ".memolist.MemoListActivity";',
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"MemoListActivity")
+
+    def test_cross_file_find_and_hook_method_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/SamsungBridge.java"
+        src = target.read_text(encoding="utf-8")
+        idx = src.rfind("}")
+        mutated = (
+            src[:idx]
+            + "\n    private static void rogueHook(ClassLoader cl) {\n"
+            + '        de.robv.android.xposed.XposedHelpers.findAndHookMethod("a.B", cl, "m");\n'
+            + "    }\n}\n"
+        )
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"findAndHookMethod")
+
+    def test_find_and_hook_constructor_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        idx = src.rfind("}")
+        mutated = (
+            src[:idx]
+            + "\n    private static void rogueCtorHook(ClassLoader cl) {\n"
+            + '        XposedHelpers.findAndHookConstructor("a.B", cl);\n'
+            + "    }\n}\n"
+        )
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"findAndHookConstructor")
+
+    def test_cross_file_extra_hook_method_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/SamsungBridge.java"
+        src = target.read_text(encoding="utf-8")
+        idx = src.rfind("}")
+        mutated = (
+            src[:idx]
+            + "\n    private static void rogueExtraHook() {\n"
+            + "        de.robv.android.xposed.XposedBridge.hookMethod(null, null);\n"
+            + "    }\n}\n"
+        )
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"unexpected XposedBridge\.hookMethod outside FangSongModule\.java")
+
+    def test_toolbar_master_click_remove_view_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "            View entry = resolveToolbarEntryView(clickedView);\n",
+            "            View entry = resolveToolbarEntryView(clickedView);\n"
+            "            if (entry != null) ((ViewGroup) entry.getParent()).removeView(entry);\n",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"onToolbarMasterClick\(View\) must not call removeView")
+
+    def test_toolbar_detail_click_post_delayed_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        marker = "            ToolbarEntryModel.Action action = toolbarEntryModel.onDetailClick();\n"
+        mutated = src.replace(
+            marker,
+            marker + "            mainHandler.postDelayed(null, 50L);\n",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"onToolbarDetailClick\(View\) must not call postDelayed")
+
+    def test_toolbar_contains_order_violation_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "if (verticalList || (existingId > 0 && ToolbarChain.contains(chain, existingId))) {",
+            "if (verticalList) {",
+            1,
+        )
+        # Re-add ToolbarChain.contains( after container.removeViewAt( to test ordering guard.
+        mutated = mutated.replace(
+            "container.removeViewAt(i);",
+            "container.removeViewAt(i);\n                ToolbarChain.contains(chain, 1);",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"ToolbarChain\.contains\( idempotent reuse branch must precede container\.removeViewAt\(")
+
+    def test_corrupted_toolbar_icon_magic_rejected(self) -> None:
+        target = self.workspace / "assets/icons/toolbar_d_light.png"
+        target.write_bytes(b"NOT_A_PNG_HEADER" + b"\x00" * 32)
+        self._assert_rejected(r"PNG magic header invalid")
+
+    def test_corrupted_toolbar_icon_hash_rejected(self) -> None:
+        target = self.workspace / "assets/icons/toolbar_d_dark.png"
+        data = target.read_bytes()
+        target.write_bytes(data + b"\x00")
+        self._assert_rejected(r"SHA-256 mismatch")
+
+    def test_apk_valid_and_missing_aapt_graceful_skip(self) -> None:
+        _create_synthetic_apk(self.workspace)
+        fake_bt = pathlib.Path(self.tmp.name) / "fake_bt"
+        _create_fake_aapt(fake_bt, VALID_APK_XMLTREE)
+
+        proc_with_aapt = self._run_gate(env_overrides={"ANDROID_BUILD_TOOLS": str(fake_bt)})
+        self.assertEqual(
+            proc_with_aapt.returncode,
+            0,
+            f"valid APK with fake aapt failed:\n{proc_with_aapt.stdout}\n{proc_with_aapt.stderr}",
+        )
+        self.assertIn("APK manifest: signature permission + single uses-permission verified", proc_with_aapt.stdout)
+
+        missing_bt = pathlib.Path(self.tmp.name) / "no_aapt"
+        proc_no_aapt = self._run_gate(env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)})
+        self.assertEqual(
+            proc_no_aapt.returncode,
+            0,
+            f"valid APK without aapt failed:\n{proc_no_aapt.stdout}\n{proc_no_aapt.stderr}",
+        )
+        self.assertIn("aapt unavailable; xmltree skipped", proc_no_aapt.stdout)
+
+    def test_apk_extra_uses_permission_rejected(self) -> None:
+        _create_synthetic_apk(self.workspace)
+        fake_bt = pathlib.Path(self.tmp.name) / "fake_bt_perm"
+        bad_xml = VALID_APK_XMLTREE.replace(
+            "    E: queries (line=8)\n",
+            '    E: uses-permission (line=8)\n'
+            '      A: android:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")\n'
+            "    E: queries (line=9)\n",
+        )
+        _create_fake_aapt(fake_bt, bad_xml)
+        self._assert_rejected(
+            r"strictly 1 uses-permission",
+            env_overrides={"ANDROID_BUILD_TOOLS": str(fake_bt)},
+        )
+
+    def test_apk_stale_version_rejected(self) -> None:
+        _create_synthetic_apk(self.workspace)
+        fake_bt = pathlib.Path(self.tmp.name) / "fake_bt_ver"
+        bad_xml = VALID_APK_XMLTREE.replace(
+            "A: android:versionCode(0x0101021b)=(type 0x10)0x84",
+            "A: android:versionCode(0x0101021b)=(type 0x10)0x74",
+        )
+        _create_fake_aapt(fake_bt, bad_xml)
+        self._assert_rejected(
+            r"APK manifest versionCode mismatch",
+            env_overrides={"ANDROID_BUILD_TOOLS": str(fake_bt)},
+        )
+
+    def test_apk_tampered_asset_hash_rejected(self) -> None:
+        _create_synthetic_apk(
+            self.workspace,
+            overrides={"assets/icons/toolbar_d_light.png": b"\x89PNG\r\n\x1a\ntampered"},
+        )
+        missing_bt = pathlib.Path(self.tmp.name) / "no_aapt_tampered"
+        self._assert_rejected(
+            r"APK asset SHA-256 mismatch for assets/icons/toolbar_d_light\.png",
+            env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)},
+        )
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    result = unittest.TextTestRunner(verbosity=2, buffer=True).run(suite)
+    if not result.wasSuccessful():
+        sys.exit(1)
+    print(f"CONTROL_SECURITY_SELF_TESTS_OK: {result.testsRun} tests passed")

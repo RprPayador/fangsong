@@ -34,6 +34,7 @@ import java.lang.ref.WeakReference;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -48,6 +49,7 @@ import com.ruisui.fangsong.core.ToolbarThemeSpec;
 import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.Geom;
 import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
+import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.BrushProfile;
 import com.ruisui.fangsong.core.FormulaTracer;
 import com.ruisui.fangsong.core.SelectionBatch;
@@ -139,6 +141,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean mixedEnabled = false;
     static boolean formulaEnabled = false;
     static boolean settingsLoaded = false;
+    private static SharedPreferences.Editor pendingPrefsEditor = null;
     static boolean modifying = false;
     static boolean reg = false;
     static boolean envFailureLogged = false;
@@ -193,6 +196,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static volatile Bitmap toolbarIconDarkBitmap;
     static final ToolbarThemeSpec.IconLoadGate toolbarIconLoadGate =
             new ToolbarThemeSpec.IconLoadGate();
+    static final FaultLogPolicy toolbarIconDecodeLog = new FaultLogPolicy();
+    static final FaultLogPolicy toolbarPresenterLog = new FaultLogPolicy();
+    static final FaultLogPolicy selectionTypeProbeLog = new FaultLogPolicy();
+    static final FaultLogPolicy toolbarLayoutLog = new FaultLogPolicy();
+    static final FaultLogPolicy toolbarRefreshLog = new FaultLogPolicy();
     static final String TOOLBAR_ENTRY_TAG = "fangsong_selection_entry";
     static final String TOOLBAR_MAIN_TAG = "fangsong_entry_main";
     static final String TOOLBAR_DETAIL_TAG = "fangsong_entry_detail";
@@ -317,7 +325,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeStream(in, null, opts);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (toolbarIconDecodeLog.shouldLog()) {
+                log("toolbar: icon decode failed asset=" + assetPath
+                        + " err=" + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + toolbarIconDecodeLog.occurrences());
+            }
             return null;
         } finally {
             if (in != null) try { in.close(); } catch (Throwable ignored) {}
@@ -345,10 +358,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 ColorStateList tint = ((ImageView) root).getImageTintList();
                 if (tint != null) {
                     int color = tint.getDefaultColor();
-                    int luma = (299 * Color.red(color)
-                            + 587 * Color.green(color)
-                            + 114 * Color.blue(color)) / 1000;
-                    return luma >= 140 ? Boolean.TRUE : Boolean.FALSE;
+                    Boolean classified = ToolbarThemeSpec.classifyMonochromeTintDark(color);
+                    if (classified != null) return classified;
                 }
             } catch (Throwable ignored) {}
         }
@@ -365,13 +376,39 @@ public class FangSongModule implements IXposedHookLoadPackage {
     /** Detects dark toolbar theme from neighboring native toolbar children in mItemContainer. */
     private static Boolean detectDarkToolbarFromContainer(ViewGroup container) {
         if (container == null) return null;
+        int selectionId = nativeToolbarSelectionId();
+        View selectionChild = null;
+        if (selectionId > 0) {
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View child = container.getChildAt(i);
+                if (child == null || TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+                if (child.getId() == selectionId) {
+                    selectionChild = child;
+                    Boolean found = detectDarkToolbarFromNativeView(child);
+                    if (found != null) return found;
+                    break;
+                }
+            }
+        }
         for (int i = 0; i < container.getChildCount(); i++) {
             View child = container.getChildAt(i);
-            if (child == null || TOOLBAR_ENTRY_TAG.equals(child.getTag())) continue;
+            if (child == null || child == selectionChild
+                    || TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
+                continue;
+            }
             Boolean found = detectDarkToolbarFromNativeView(child);
             if (found != null) return found;
         }
         return null;
+    }
+
+    private static void refreshShowingDetailPanelIfAny() {
+        synchronized (lock) {
+            PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+            if (popup != null && popup.isShowing()) {
+                refreshPanelLocked();
+            }
+        }
     }
 
     /** Syncs toolbar entry icon theme in-place and triggers cooldown-gated icon recovery. */
@@ -416,6 +453,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         private boolean enabledState = true;
         private Boolean nativeDarkToolbar;
         private int lastNightMask;
+        private Runnable pendingThemeReprobe;
 
         ConversionIconView(Context context) {
             super(context);
@@ -460,21 +498,66 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return dark ? 0x99EEF1F7 : 0x994F555A;
         }
 
+        private void cancelPendingThemeReprobe() {
+            if (pendingThemeReprobe != null) {
+                removeCallbacks(pendingThemeReprobe);
+                pendingThemeReprobe = null;
+            }
+        }
+
+        private void scheduleDeferredThemeReprobe() {
+            cancelPendingThemeReprobe();
+            final Runnable task = new Runnable() {
+                @Override public void run() {
+                    if (pendingThemeReprobe != this) return;
+                    pendingThemeReprobe = null;
+                    if (!isAttachedToWindow()) return;
+                    View entry = resolveToolbarEntryView(ConversionIconView.this);
+                    ViewGroup toolbarContainer = (entry != null && entry.getParent() instanceof ViewGroup)
+                            ? (ViewGroup) entry.getParent() : null;
+                    Boolean probed = detectDarkToolbarFromContainer(toolbarContainer);
+                    if (probed == null && nativeDarkToolbar == null) return;
+                    boolean prevDark = isDarkTheme();
+                    boolean changed = (probed == null)
+                            ? (nativeDarkToolbar != null)
+                            : !probed.equals(nativeDarkToolbar);
+                    nativeDarkToolbar = probed;
+                    if (changed || isDarkTheme() != prevDark) {
+                        fallbackIcon.setColor(resolveFallbackColor());
+                        invalidate();
+                        refreshShowingDetailPanelIfAny();
+                    }
+                }
+            };
+            pendingThemeReprobe = task;
+            if (!post(task)) {
+                pendingThemeReprobe = null;
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelPendingThemeReprobe();
+            super.onDetachedFromWindow();
+        }
+
         @Override protected void onConfigurationChanged(Configuration newConfig) {
             super.onConfigurationChanged(newConfig);
             int currentNightMask = newConfig != null
                     ? (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK)
                     : readContextNightMask(getContext());
-            if (ToolbarThemeSpec.shouldResetNativeProbe(lastNightMask, currentNightMask)) {
+            boolean nightChanged = ToolbarThemeSpec.shouldResetNativeProbe(
+                    lastNightMask, currentNightMask);
+            if (nightChanged) {
                 lastNightMask = currentNightMask;
-                View entry = resolveToolbarEntryView(this);
-                ViewGroup toolbarContainer = (entry != null && entry.getParent() instanceof ViewGroup)
-                        ? (ViewGroup) entry.getParent() : null;
-                nativeDarkToolbar = detectDarkToolbarFromContainer(toolbarContainer);
+                nativeDarkToolbar = null;
             }
             ensureToolbarIconBitmapsLoaded(getContext());
             fallbackIcon.setColor(resolveFallbackColor());
             invalidate();
+            if (nightChanged) {
+                refreshShowingDetailPanelIfAny();
+                scheduleDeferredThemeReprobe();
+            }
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -1497,10 +1580,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveAutoLocked(boolean value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putBoolean("auto", value).commit();
-            if (ok) log("setting saved: auto=" + value);
-            else log("setting save failed: auto=" + value);
+            if (pendingPrefsEditor != null) {
+                pendingPrefsEditor.putBoolean("auto", value);
+                return;
+            }
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean("auto", value).apply();
+            log("setting queued: auto=" + value);
         } catch (Throwable t) {
             logT("setting save auto", t);
         }
@@ -1509,9 +1595,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveStringLocked(String key, String value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putString(key, value).commit();
-            log("setting saved: " + key + "=" + value + " ok=" + ok);
+            if (pendingPrefsEditor != null) {
+                pendingPrefsEditor.putString(key, value);
+                return;
+            }
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putString(key, value).apply();
+            log("setting queued: " + key + "=" + value);
         } catch (Throwable t) {
             logT("setting save " + key, t);
         }
@@ -1520,9 +1610,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveBoolLocked(String key, boolean value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putBoolean(key, value).commit();
-            log("setting saved: " + key + "=" + value + " ok=" + ok);
+            if (pendingPrefsEditor != null) {
+                pendingPrefsEditor.putBoolean(key, value);
+                return;
+            }
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean(key, value).apply();
+            log("setting queued: " + key + "=" + value);
         } catch (Throwable t) {
             logT("setting save " + key, t);
         }
@@ -2184,7 +2278,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
                 fallbackToolbarPresenterRef = ref;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (toolbarPresenterLog.shouldLog()) {
+                log("toolbar: presenter capture failed err="
+                        + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + toolbarPresenterLog.occurrences());
+            }
+        }
     }
 
     private static Object resolveActiveToolbarPresenterLocked() {
@@ -2217,7 +2317,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (info == null) return;
             int type = XposedHelpers.getIntField(info, "type");
             if (type != nativeSelectionType) updateNativeSelectionType(type);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (selectionTypeProbeLog.shouldLog()) {
+                log("selection: native-tool probe failed err="
+                        + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + selectionTypeProbeLog.occurrences());
+            }
+        }
     }
 
     /** Hooks the ordering owner so the entry joins the real toolbar chain. */
@@ -2540,7 +2646,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     try {
                         invokePublicNoArg(manager, "updateGapMargin");
                     } catch (Throwable t) {
-                        logT("toolbar rechain updateGapMargin", t);
+                        if (toolbarLayoutLog.shouldLog()) {
+                            logT("toolbar rechain updateGapMargin", t);
+                        }
                     }
                 }
                 Boolean containerDark = detectDarkToolbarFromContainer(container);
@@ -2738,7 +2846,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
         });
         // Commit phase: drop stale entries only after the replacement view and
         // chain are fully prepared, then add and write back with rollback.
-        boolean replacedStale = false;
         for (int i = container.getChildCount() - 1; i >= 0; i--) {
             View child = container.getChildAt(i);
             if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
@@ -2753,7 +2860,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 }
                 container.removeViewAt(i);
-                replacedStale = true;
             }
         }
         container.addView(entry, lp);
@@ -2769,13 +2875,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 logT("toolbar chain writeback", t);
                 return;
             }
-            if (replacedStale && container.isAttachedToWindow()) {
-                // Re-apply ConstraintSet chain if replacing an entry on an
-                // already-laid-out toolbar outside Notes' initItemLayout flow.
+            if (container.isAttachedToWindow()) {
+                // Re-apply ConstraintSet chain whenever adding an entry to an
+                // already-attached toolbar (including host rebuilds that cleared
+                // stale views before buildItemViewByOrder).
                 try {
                     invokePublicNoArg(manager, "updateGapMargin");
                 } catch (Throwable t) {
-                    logT("toolbar updateGapMargin", t);
+                    if (toolbarLayoutLog.shouldLog()) {
+                        logT("toolbar updateGapMargin", t);
+                    }
                 }
             }
         }
@@ -2918,7 +3027,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 refreshToolbarButtonsLocked();
                 return;
             }
-            saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
             applyConversionSettingsLocked("master");
             if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
                 showDetailPanelLocked(entry);
@@ -2957,20 +3065,41 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void applyConversionSettingsLocked(String reason) {
         boolean allowed = conversionSettings.conversionAllowed();
         selectionMode = allowed ? conversionSettings.selectionModeKey() : SelectionMode.OFF;
-        saveStringLocked("selectionMode", selectionMode);
         autoEnabled = conversionSettings.runtimeAutoEnabled();
         formulaEnabled = conversionSettings.runtimeFormulaEnabled();
         if (allowed) {
             autoEnabledBeforeArea = autoEnabled;
             autoRestoreCaptured = true;
         }
-        // Persist the user's desired preferences, never the master-off runtime
-        // gate, so a restart with master off cannot erase auto/formula choices.
-        saveAutoLocked(conversionSettings.auto);
-        saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);
-        saveBoolLocked(ConversionSettings.KEY_SELECTION, conversionSettings.selection);
-        saveStringLocked(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred);
-        saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
+        SharedPreferences.Editor batchEditor = null;
+        if (appCtx != null) {
+            try {
+                batchEditor = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE).edit();
+            } catch (Throwable t) {
+                logT("settings batch open", t);
+            }
+        }
+        SharedPreferences.Editor prevEditor = pendingPrefsEditor;
+        if (batchEditor != null) pendingPrefsEditor = batchEditor;
+        try {
+            saveStringLocked("selectionMode", selectionMode);
+            // Persist the user's desired preferences, never the master-off runtime
+            // gate, so a restart with master off cannot erase auto/formula choices.
+            saveAutoLocked(conversionSettings.auto);
+            saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);
+            saveBoolLocked(ConversionSettings.KEY_SELECTION, conversionSettings.selection);
+            saveStringLocked(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred);
+            saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
+        } finally {
+            pendingPrefsEditor = prevEditor;
+            if (batchEditor != null) {
+                try {
+                    batchEditor.apply();
+                } catch (Throwable t) {
+                    logT("settings batch apply", t);
+                }
+            }
+        }
         if ((allowed && conversionSettings.selection) || "panel-preferred".equals(reason)) {
             applyPreferredSelectionToolLocked();
         }
@@ -3308,7 +3437,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
         View anchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
         boolean darkTheme = resolvePanelDarkTheme(anchor);
         ToolbarThemeSpec.Palette palette = ToolbarThemeSpec.palette(darkTheme);
+        popup.setBackgroundDrawable(new ColorDrawable(palette.windowBg));
         View content = popup.getContentView();
+        if (content != null && content.getParent() instanceof View) {
+            try {
+                ((View) content.getParent()).setBackgroundColor(palette.windowBg);
+            } catch (Throwable ignored) {}
+        }
         if (content instanceof ScrollView) {
             content.setBackgroundColor(palette.panelBg);
         }
@@ -3406,7 +3541,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 });
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (toolbarRefreshLog.shouldLog()) {
+                log("toolbar: button refresh dispatch failed err="
+                        + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + toolbarRefreshLog.occurrences());
+            }
+        }
     }
 
     private static void updateToolbarButtonTextsLocked() {
@@ -3427,7 +3568,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 View detailV = entry.findViewWithTag(TOOLBAR_DETAIL_TAG);
                 applyToolbarEntryStyle(mainV instanceof TextView ? (TextView) mainV : null,
                         detailV instanceof TextView ? (TextView) detailV : null);
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (toolbarRefreshLog.shouldLog()) {
+                    log("toolbar: button style refresh failed err="
+                            + FaultLogPolicy.safeExceptionName(t)
+                            + " count=" + toolbarRefreshLog.occurrences());
+                }
+            }
         }
     }
 
@@ -3436,6 +3583,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean changed = !next.equals(selectionMode);
         boolean wasArea = SelectionMode.isAreaMode(selectionMode);
         boolean nowArea = SelectionMode.isAreaMode(next);
+        boolean restoreAuto = false;
         if (nowArea && !wasArea) {
             // Remember the user's auto preference so turning the switch off
             // restores exactly the previous behaviour instead of enabling auto.
@@ -3444,13 +3592,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } else if (wasArea && !nowArea) {
             // Cold start in area mode never saw the transition, so fall back to
             // the persisted auto preference rather than the process default.
-            if (!autoRestoreCaptured) {
-                if (appCtx != null) {
-                    try {
-                        autoEnabledBeforeArea = appCtx
-                                .getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                                .getBoolean("auto", autoEnabledBeforeArea);
-                    } catch (Throwable ignored) {}
+            if (autoRestoreCaptured) {
+                restoreAuto = true;
+            } else if (appCtx != null) {
+                try {
+                    autoEnabledBeforeArea = appCtx
+                            .getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                            .getBoolean("auto", autoEnabled);
+                    restoreAuto = true;
+                } catch (Throwable t) {
+                    log("selection: prefs read auto failed err="
+                            + FaultLogPolicy.safeExceptionName(t)
+                            + "; keeping auto=" + autoEnabled);
                 }
             }
         }
@@ -3460,7 +3613,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         saveStringLocked("selectionMode", selectionMode);
         if (nowArea) warmOcrForAreaLocked();
         if (!nowArea && wasArea) {
-            autoEnabled = autoEnabledBeforeArea;
+            if (restoreAuto) {
+                autoEnabled = autoEnabledBeforeArea;
+            }
             autoRestoreCaptured = false;
         }
         cancelPendingSelectionLocked();
@@ -3645,11 +3800,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (SamsungBridge.isStroke(o)) strokeCount++;
         }
         List<?> live = null;
+        boolean liveReadFailed = false;
+        String liveReadError = "";
         if (pageObj != null) {
             try {
                 Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);
                 if (v instanceof List) live = (List<?>) v;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                liveReadFailed = true;
+                liveReadError = FaultLogPolicy.safeExceptionName(t);
+                log("selection: getObjectList failed err=" + liveReadError);
+            }
         }
         SelectionBinding.Result binding = SelectionBinding.resolve(
                 selected, live, SELECTION_KEY_OF);
@@ -3669,11 +3830,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean sameActive = trackedActive || liveSameSpreadPage;
         SelectionPolicy.Observation obs = new SelectionPolicy.Observation(
                 mode, typeName, pageNorm.distinctCount, selected.size(), strokeCount,
-                sameActive, allLive, distinct);
+                sameActive, allLive, distinct, liveReadFailed);
         String rejected = SelectionPolicy.check(obs);
         if (rejected != null) {
-            String extra = "contains-non-stroke".equals(rejected)
-                    ? " nonStrokeClasses=" + nonStrokeClassSummary(selected) : "";
+            String extra = "";
+            if ("contains-non-stroke".equals(rejected)) {
+                extra = " nonStrokeClasses=" + nonStrokeClassSummary(selected);
+            } else if ("page-object-list-failed".equals(rejected)) {
+                extra = " err=" + liveReadError;
+            }
             log("selection: action rejected reason=" + rejected + " mode=" + mode
                     + " type=" + typeName + " pages=" + pages.size()
                     + " pagesDistinct=" + pageNorm.distinctCount
@@ -3866,11 +4031,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
         // a numbered CJK line, not an expression. HME must not rewrite it.
         if (mathContext) {
             String reading = "";
+            boolean hwrFailed = false;
+            String hwrError = "";
             try {
                 Converter.Recognition r = recognizeStrokes(new ArrayList<Object>(all));
                 if (r != null && r.text != null) reading = r.text;
-            } catch (Throwable ignored) {
-                reading = "";
+            } catch (Throwable t) {
+                hwrFailed = true;
+                hwrError = FaultLogPolicy.safeExceptionName(t);
+            }
+            if (hwrFailed) {
+                selectionGroupHasMath = false;
+                selectionGroupIsMath = false;
+                selectionGroupIsText = false;
+                log("selection: group hwr failed err=" + hwrError
+                        + " objects=" + points.size()
+                        + " rows=" + rows
+                        + " bound=" + probe.boundCount);
+                return SelectionBatch.Plan.failure("hwr-failed");
             }
             boolean textDominant = SelectionMath.textDominantReading(
                     reading, points, probe.protect);
@@ -4292,6 +4470,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return sb.length() == 0 ? "error" : sb.toString();
     }
 
+    private static byte[] extractFormulaMask(Bitmap bitmap, int bw, int bh) {
+        int[] pixels = new int[bw * bh];
+        bitmap.getPixels(pixels, 0, bw, 0, 0, bw, bh);
+        byte[] mask = new byte[bw * bh];
+        int ink = 0;
+        for (int i = 0; i < pixels.length; i++) {
+            if ((pixels[i] >>> 24) >= 32) {
+                mask[i] = 1;
+                ink++;
+            }
+        }
+        if (ink == 0) throw new IllegalStateException("formula bitmap has no ink");
+        return mask;
+    }
+
     private static List<Object> buildFormulaObjectsLocked(String latex, Geom.Box box, int color)
             throws Exception {
         // Use Samsung's actual LaTeX renderer for the visual result. Its
@@ -4324,20 +4517,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         com.ruisui.fangsong.core.FormulaPlacement.MAX_HEIGHT);
             }
             if (target == null) throw new IllegalStateException("unsafe formula placement");
-            int[] pixels = new int[bw * bh];
-            bitmap.getPixels(pixels, 0, bw, 0, 0, bw, bh);
-            byte[] mask = new byte[bw * bh];
-            int ink = 0;
-            for (int i = 0; i < pixels.length; i++) {
-                if ((pixels[i] >>> 24) >= 32) {
-                    mask[i] = 1;
-                    ink++;
-                }
+            byte[] mask = extractFormulaMask(bitmap, bw, bh);
+            if (!bitmap.isRecycled()) {
+                bitmap.recycle();
             }
-            if (ink == 0) throw new IllegalStateException("formula bitmap has no ink");
+            bitmap = null;
             float penSize = FormulaTracer.clampPenSize(lastFormulaPenSize);
             List<StrokeSpec> specs = FormulaTracer.toStrokeSpecs(
                     FormulaTracer.traceMask(mask, bw, bh), bw, bh, target, color, penSize);
+            mask = null;
             ArrayList<Object> out = new ArrayList<Object>(specs.size());
             int points = 0;
             for (StrokeSpec spec : specs) {
@@ -4356,7 +4544,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     + " bitmap=" + bw + "x" + bh);
             return out;
         } finally {
-            try { bitmap.recycle(); } catch (Throwable ignored) {}
+            if (bitmap != null && !bitmap.isRecycled()) {
+                try { bitmap.recycle(); } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -4371,6 +4561,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         Class<?> rendererClass = Class.forName(
                 "com.samsung.android.sdk.pen.recogengine.hme.SpenHmeRenderer", false, hostCl);
         Object renderer = null;
+        Bitmap bitmap = null;
+        boolean handedOff = false;
         try {
             // Height-driven font size: the renderer lays out LaTeX at a fixed
             // font size, so using the ink width made long formulas explode
@@ -4387,7 +4579,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 throw new IllegalStateException("unsafe formula layout " + s);
             }
             int pad = 8;
-            Bitmap bitmap = Bitmap.createBitmap(s.getWidth() + pad * 2,
+            bitmap = Bitmap.createBitmap(s.getWidth() + pad * 2,
                     s.getHeight() + pad * 2, Bitmap.Config.ARGB_8888);
             Object ok = rendererClass.getMethod("render", Bitmap.class, PointF.class, float.class)
                     .invoke(renderer, bitmap, new PointF(pad, pad), 1f);
@@ -4401,8 +4593,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             log("formula: rendered " + bitmap.getWidth() + "x" + bitmap.getHeight()
                     + " opaque=" + drawn + " font=" + fontSize);
+            handedOff = true;
             return bitmap;
         } finally {
+            if (!handedOff && bitmap != null && !bitmap.isRecycled()) {
+                try { bitmap.recycle(); } catch (Throwable ignored) {}
+            }
             if (renderer != null) {
                 try { rendererClass.getMethod("close").invoke(renderer); } catch (Throwable ignored) {}
             }
@@ -4461,14 +4657,31 @@ public class FangSongModule implements IXposedHookLoadPackage {
             out.end = new int[len];
             Method gs = res.getClass().getMethod("getStartStrokeIndex", int.class);
             Method ge = res.getClass().getMethod("getEndStrokeIndex", int.class);
-            StringBuilder map = new StringBuilder();
+            int startIndexFailures = 0;
+            int endIndexFailures = 0;
+            String firstIndexErr = null;
             for (int i = 0; i < len; i++) {
                 int s = -1, e = -1;
-                try { s = (Integer) gs.invoke(res, i); } catch (Throwable ignored) {}
-                try { e = (Integer) ge.invoke(res, i); } catch (Throwable ignored) {}
+                try {
+                    s = (Integer) gs.invoke(res, i);
+                } catch (Throwable t) {
+                    startIndexFailures++;
+                    if (firstIndexErr == null) firstIndexErr = FaultLogPolicy.safeExceptionName(t);
+                }
+                try {
+                    e = (Integer) ge.invoke(res, i);
+                } catch (Throwable t) {
+                    endIndexFailures++;
+                    if (firstIndexErr == null) firstIndexErr = FaultLogPolicy.safeExceptionName(t);
+                }
                 out.start[i] = s;
                 out.end[i] = e;
-                map.append(i).append(":").append(out.text.charAt(i)).append("=").append(s).append("-").append(e).append(" ");
+            }
+            if (startIndexFailures > 0 || endIndexFailures > 0) {
+                log("recog: stroke-index reflection failed startErr=" + startIndexFailures
+                        + " endErr=" + endIndexFailures
+                        + " chars=" + len
+                        + " err=" + firstIndexErr);
             }
             log("recog: added=" + added + " textLen=" + out.text.length()
                     + " mappedChars=" + len);
