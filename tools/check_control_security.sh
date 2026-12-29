@@ -1301,11 +1301,20 @@ theme_spec_n = norm(theme_spec_src)
 assert "import android." not in theme_spec_src, \
     "toolbar theme: ToolbarThemeSpec must stay pure Java with zero Android dependencies"
 for token in ("class Palette", "palette(boolean dark)", "resolveDark(",
-              "shouldResetNativeProbe(", "class IconLoadGate",
-              "shouldAttempt(", "recordResult("):
+              "shouldResetNativeProbe(", "classifyMonochromeTintDark(int",
+              "class IconLoadGate", "shouldAttempt(", "recordResult("):
     assert token in theme_spec_n, "toolbar theme: ToolbarThemeSpec missing " + token
 assert "import com.ruisui.fangsong.core.ToolbarThemeSpec;" in module, \
     "toolbar theme: FangSongModule must import ToolbarThemeSpec"
+detect_native_body = norm(method_body(module, r"private static Boolean detectDarkToolbarFromNativeView\(View root\)"))
+assert "ToolbarThemeSpec.classifyMonochromeTintDark(" in detect_native_body, \
+    "toolbar theme: detectDarkToolbarFromNativeView must filter tints via ToolbarThemeSpec.classifyMonochromeTintDark"
+assert "luma >= 140" not in detect_native_body, \
+    "toolbar theme: detectDarkToolbarFromNativeView must not use unfiltered inline luma threshold"
+detect_container_body = norm(method_body(module, r"private static Boolean detectDarkToolbarFromContainer\(ViewGroup container\)"))
+assert "nativeToolbarSelectionId()" in detect_container_body \
+    and detect_container_body.index("nativeToolbarSelectionId()") < detect_container_body.index("detectDarkToolbarFromNativeView("), \
+    "toolbar theme: detectDarkToolbarFromContainer must prioritize nativeToolbarSelectionId() before scanning other siblings"
 assert "ToolbarThemeSpec.palette(" in show_panel_body, \
     "toolbar theme: showDetailPanelLocked must obtain colors from ToolbarThemeSpec.palette"
 assert "0xFFFFFFFF" not in show_panel_body and "0xFF212121" not in show_panel_body, \
@@ -1320,8 +1329,9 @@ assert "0xFFFAFAFA" not in tool_row_body and "0xFF212121" not in tool_row_body, 
 assert "0xFF1B5E20" not in pref_style_body and "0xFF616161" not in pref_style_body, \
     "toolbar theme: applyPreferredOptionStyle must not hardcode light colors"
 assert "ToolbarThemeSpec.palette(" in refresh_panel_body \
-    and "applyPreferredOptionStyle(rect, lasso, palette)" in refresh_panel_body, \
-    "toolbar theme: refreshPanelLocked must pass active palette so clicks do not revert to light colors"
+    and "applyPreferredOptionStyle(rect, lasso, palette)" in refresh_panel_body \
+    and "popup.setBackgroundDrawable(new ColorDrawable(palette.windowBg))" in refresh_panel_body, \
+    "toolbar theme: refreshPanelLocked must update popup windowBg and pass active palette"
 assert "toolbarIconAssetsAttempted" not in module, \
     "toolbar theme: permanent single-attempt toolbarIconAssetsAttempted flag must be removed"
 ensure_icons_body = norm(method_body(module, r"private static void ensureToolbarIconBitmapsLoaded\(Context ctx\)"))
@@ -1336,14 +1346,31 @@ assert "isNightModeActive(" not in module, \
 assert "ToolbarThemeSpec.shouldResetNativeProbe(" in module_n \
     and "ToolbarThemeSpec.resolveDark(" in module_n, \
     "toolbar theme: ConversionIconView must use ToolbarThemeSpec theme resolution and config filter"
+on_config_body = norm(method_body(module, r"@Override protected void onConfigurationChanged\(Configuration newConfig\)"))
+assert "nativeDarkToolbar = null;" in on_config_body \
+    and "detectDarkToolbarFromContainer(" not in on_config_body \
+    and "refreshShowingDetailPanelIfAny();" in on_config_body \
+    and "scheduleDeferredThemeReprobe();" in on_config_body, \
+    "toolbar theme: ConversionIconView.onConfigurationChanged must reset nativeDarkToolbar, refresh showing panel, and defer reprobe"
+deferred_reprobe_body = norm(method_body(module, r"private void scheduleDeferredThemeReprobe\(\)"))
+assert "cancelPendingThemeReprobe();" in deferred_reprobe_body \
+    and "isAttachedToWindow()" in deferred_reprobe_body \
+    and "detectDarkToolbarFromContainer(" in deferred_reprobe_body \
+    and "refreshShowingDetailPanelIfAny();" in deferred_reprobe_body \
+    and "post(task)" in deferred_reprobe_body, \
+    "toolbar theme: scheduleDeferredThemeReprobe must cancel pending task, post end-of-frame reprobe, and guard with isAttachedToWindow"
+on_detach_body = norm(method_body(module, r"@Override protected void onDetachedFromWindow\(\)"))
+assert "cancelPendingThemeReprobe();" in on_detach_body, \
+    "toolbar theme: ConversionIconView.onDetachedFromWindow must cancel pending reprobe callback"
 assert "detectDarkToolbarFromContainer(" in attach_body \
     and "syncToolbarEntryTheme(" in attach_body, \
     "toolbar theme: attachToolbarEntryToOrder must probe container and sync icon theme on reuse"
 on_draw_idx = module.index("protected void onDraw(Canvas canvas)", module.index("class ConversionIconView"))
 on_draw_end = module.index("\n    }", on_draw_idx)
 on_draw_body = module[on_draw_idx:on_draw_end]
-assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body, \
-    "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading"
+assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body \
+    and "detectDarkToolbarFromContainer(" not in on_draw_body, \
+    "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading or container probing"
 
 # Batch async SharedPreferences.Editor.apply() regression checks.
 save_auto_body = norm(method_body(module, r"private static void saveAutoLocked\(boolean value\)"))

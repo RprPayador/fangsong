@@ -13,6 +13,12 @@ public final class ToolbarThemeSpec {
     public static final int UI_MODE_NIGHT_MASK = 0x30;
     /** Default cooldown between failed cross-process icon bitmap loads. */
     public static final long DEFAULT_RETRY_COOLDOWN_MS = 5000L;
+    /** Minimum alpha required for a native toolbar icon tint to be considered valid. */
+    public static final int MIN_TINT_ALPHA = 192;
+    /** Maximum RGB channel spread (max - min) allowed for monochrome/neutral gray tints. */
+    public static final int MAX_TINT_CHROMA = 24;
+    /** Luma threshold separating light-on-dark toolbar tints from dark-on-light tints. */
+    public static final int DARK_TOOLBAR_LUMA_THRESHOLD = 140;
 
     /** Immutable ARGB color palette for the detail settings popup. */
     public static final class Palette {
@@ -78,6 +84,29 @@ public final class ToolbarThemeSpec {
      */
     public static boolean shouldResetNativeProbe(int previousNightMask, int currentNightMask) {
         return previousNightMask != currentNightMask;
+    }
+
+    /**
+     * Classifies a native toolbar icon ARGB tint into dark toolbar ({@code Boolean.TRUE},
+     * light icon tint) or light toolbar ({@code Boolean.FALSE}, dark icon tint).
+     * Returns {@code null} for transparent/low-alpha tints or saturated chromatic tints
+     * (such as colored pens or highlighters) so they never invert theme detection.
+     */
+    public static Boolean classifyMonochromeTintDark(int argb) {
+        int alpha = (argb >>> 24) & 0xFF;
+        if (alpha < MIN_TINT_ALPHA) {
+            return null;
+        }
+        int r = (argb >>> 16) & 0xFF;
+        int g = (argb >>> 8) & 0xFF;
+        int b = argb & 0xFF;
+        int maxChannel = Math.max(r, Math.max(g, b));
+        int minChannel = Math.min(r, Math.min(g, b));
+        if (maxChannel - minChannel > MAX_TINT_CHROMA) {
+            return null;
+        }
+        int luma = (299 * r + 587 * g + 114 * b) / 1000;
+        return luma >= DARK_TOOLBAR_LUMA_THRESHOLD ? Boolean.TRUE : Boolean.FALSE;
     }
 
     /**

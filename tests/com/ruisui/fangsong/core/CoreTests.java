@@ -10132,6 +10132,79 @@ public final class CoreTests {
         check(ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightNo),
                 "toolbar theme: dark->light night mask change triggers reprobe");
 
+        // 3b. Monochrome tint classifier rejects transparent and chromatic pen tints,
+        // and classifies neutral light/dark grays into dark/light toolbar tones.
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x00000000) == null,
+                "toolbar theme: fully transparent black returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x00FFFFFF) == null,
+                "toolbar theme: fully transparent white returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x40FFFFFF) == null,
+                "toolbar theme: low-alpha light tint returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x80FFFFFF) == null,
+                "toolbar theme: semi-transparent white returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x80212121) == null,
+                "toolbar theme: semi-transparent dark gray returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xBFEEEEEE) == null,
+                "toolbar theme: alpha just below MIN_TINT_ALPHA returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE53935) == null,
+                "toolbar theme: saturated red pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFFFEB3B) == null,
+                "toolbar theme: saturated yellow highlighter returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF1E88E5) == null,
+                "toolbar theme: saturated blue pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF43A047) == null,
+                "toolbar theme: saturated green pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFFF9800) == null,
+                "toolbar theme: saturated orange pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE91E63) == null,
+                "toolbar theme: saturated magenta pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE1C8C8) == null,
+                "toolbar theme: chroma above MAX_TINT_CHROMA (25) returns null");
+
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFFFFFFF), Boolean.TRUE,
+                "toolbar theme: opaque white tint indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFEAEAEA), Boolean.TRUE,
+                "toolbar theme: light gray tint indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFEEF1F7), Boolean.TRUE,
+                "toolbar theme: slight cool-neutral light gray indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xC0FFFFFF), Boolean.TRUE,
+                "toolbar theme: alpha at MIN_TINT_ALPHA boundary accepted");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF8C8C8C), Boolean.TRUE,
+                "toolbar theme: luma at DARK_TOOLBAR_LUMA_THRESHOLD (140) indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE0C8C8), Boolean.TRUE,
+                "toolbar theme: chroma at MAX_TINT_CHROMA (24) boundary accepted");
+
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF000000), Boolean.FALSE,
+                "toolbar theme: opaque black tint indicates light toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF212121), Boolean.FALSE,
+                "toolbar theme: dark gray tint indicates light toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF4F555A), Boolean.FALSE,
+                "toolbar theme: slight cool-neutral dark gray indicates light toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF8B8B8B), Boolean.FALSE,
+                "toolbar theme: luma just below threshold (139) indicates light toolbar");
+
+        // 3c. Two-phase config-change reset: clearing cached nativeDark immediately follows
+        // new context night mode, and colored pen tints do not invert the resolved theme.
+        Boolean cachedNativeDark = Boolean.FALSE; // previously probed light toolbar
+        if (ToolbarThemeSpec.shouldResetNativeProbe(nightNo, nightYes)) {
+            cachedNativeDark = null;
+        }
+        check(ToolbarThemeSpec.resolveDark(cachedNativeDark, true),
+                "toolbar theme: clearing native probe on light->dark immediately resolves dark");
+        Boolean redPenProbe = ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE53935);
+        check(ToolbarThemeSpec.resolveDark(redPenProbe, true),
+                "toolbar theme: colored pen probe returns null and keeps dark context");
+        Boolean selectionLightGrayProbe = ToolbarThemeSpec.classifyMonochromeTintDark(0xFFEAEAEA);
+        check(ToolbarThemeSpec.resolveDark(selectionLightGrayProbe, false),
+                "toolbar theme: monochrome selection button calibrates independent dark toolbar");
+
+        Boolean cachedNativeLight = Boolean.TRUE; // previously probed dark toolbar
+        if (ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightNo)) {
+            cachedNativeLight = null;
+        }
+        check(!ToolbarThemeSpec.resolveDark(cachedNativeLight, false),
+                "toolbar theme: clearing native probe on dark->light immediately resolves light");
+
         // 4. IconLoadGate cooldown retry and ready short-circuit.
         ToolbarThemeSpec.IconLoadGate gate = new ToolbarThemeSpec.IconLoadGate();
         checkEq(gate.retryCooldownMs(), ToolbarThemeSpec.DEFAULT_RETRY_COOLDOWN_MS,
