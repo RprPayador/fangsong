@@ -41,11 +41,19 @@ public final class PageTracker {
         }
     }
 
+    /** 惰性提取页面对象键列表的提供接口（兼容 Android API 23，不依赖 java.util.function）。 */
+    public interface ObjectKeyProvider {
+        List<ObjectKey> provide();
+    }
+
     public static final class Observation {
         public final Object wrapper;
         public final String pageId;
         public final int runtimeHandle;
         public final ArrayList<ObjectKey> objects;
+        public final int objectCount;
+        private ObjectKeyProvider keyProvider;
+        private ArrayList<ObjectKey> materializedObjects;
 
         public Observation(Object wrapper, String pageId, int runtimeHandle,
                 List<ObjectKey> objects) {
@@ -55,6 +63,53 @@ public final class PageTracker {
             this.runtimeHandle = runtimeHandle;
             this.objects = objects == null
                     ? new ArrayList<ObjectKey>() : new ArrayList<ObjectKey>(objects);
+            this.objectCount = this.objects.size();
+            this.keyProvider = null;
+            this.materializedObjects = this.objects;
+        }
+
+        public Observation(Object wrapper, String pageId, int runtimeHandle,
+                int objectCount, ObjectKeyProvider keyProvider) {
+            if (wrapper == null) throw new IllegalArgumentException("wrapper required");
+            if (objectCount < 0) throw new IllegalArgumentException("negative objectCount");
+            this.wrapper = wrapper;
+            this.pageId = (pageId != null && pageId.length() > 0) ? pageId : null;
+            this.runtimeHandle = runtimeHandle;
+            this.objects = null;
+            this.objectCount = objectCount;
+            this.keyProvider = objectCount == 0 ? null : keyProvider;
+            this.materializedObjects = null;
+        }
+
+        boolean isEmpty() {
+            return objectCount == 0;
+        }
+
+        boolean hasMaterializedObjects() {
+            return materializedObjects != null;
+        }
+
+        ArrayList<ObjectKey> materializedObjects() {
+            return materializedObjects;
+        }
+
+        ObjectKeyProvider pendingKeyProvider() {
+            return materializedObjects == null ? keyProvider : null;
+        }
+
+        ArrayList<ObjectKey> materializeKeys() {
+            if (materializedObjects != null) return materializedObjects;
+            ObjectKeyProvider provider = keyProvider;
+            keyProvider = null;
+            if (objectCount == 0 || provider == null) {
+                materializedObjects = new ArrayList<ObjectKey>(0);
+                return materializedObjects;
+            }
+            List<ObjectKey> provided = provider.provide();
+            materializedObjects = provided == null
+                    ? new ArrayList<ObjectKey>(0)
+                    : new ArrayList<ObjectKey>(provided);
+            return materializedObjects;
         }
     }
 
@@ -119,6 +174,8 @@ public final class PageTracker {
     /** True when baseline came from a public appendObject observation. */
     private boolean authoritative = false;
     private final ArrayList<ObjectKey> contentKeys = new ArrayList<ObjectKey>();
+    private ObjectKeyProvider pendingContentProvider = null;
+    private int pendingContentCount = 0;
 
     private Object activePage() {
         return activePageRef == null ? null : activePageRef.get();
@@ -161,7 +218,7 @@ public final class PageTracker {
         baseline = size;
         lastSeen = size;
         authoritative = true;
-        contentKeys.clear();
+        clearContentSnapshot();
         removeCandidate(wrapper, id, runtimeHandle);
         return new Decision(true, pageChanged, clearUndo, false, baseline, lastSeen,
                 currentGroupId, wrapper, reason == null ? "forced-baseline" : reason);
@@ -215,36 +272,42 @@ public final class PageTracker {
     public Decision onObservation(Observation obs, boolean autoEnabled) {
         if (obs == null) throw new IllegalArgumentException("observation required");
         if (!hasGroup) {
-            if (obs.objects.isEmpty()) {
+            if (obs.isEmpty()) {
                 return startNewGroup(obs, 0, 0, false, "empty-page-baseline");
             }
-            return startNewGroup(obs, obs.objects.size(), obs.objects.size(), false,
+            return startNewGroup(obs, obs.objectCount, obs.objectCount, false,
                     "existing-page-baseline");
         }
         if (sameIdentity(obs)) {
             return acceptSameGroup(obs, autoEnabled, "same-identity");
         }
-        if (obs.objects.isEmpty()) {
+        if (obs.isEmpty()) {
             boolean known = hasCandidate(obs);
             recordCandidate(obs);
             return ignored(known
                     ? "empty-identity-known; active page preserved"
                     : "empty-candidate-recorded; active page preserved");
         }
-        if (!contentKeys.isEmpty() && contentProvesSamePage(contentKeys, obs.objects)) {
-            return mergeByContent(obs, autoEnabled);
+        if (hasContentSnapshot()) {
+            materializeContentKeys();
+            if (!contentKeys.isEmpty()) {
+                ArrayList<ObjectKey> obsKeys = obs.materializeKeys();
+                if (contentProvesSamePage(contentKeys, obsKeys)) {
+                    return mergeByContent(obs, obsKeys, autoEnabled);
+                }
+            }
         }
         boolean fromEmptyCandidate = hasCandidate(obs);
         if (fromEmptyCandidate) {
             removeCandidate(obs);
-            if (obs.objects.size() == 1) {
+            if (obs.objectCount == 1) {
                 return startNewGroup(obs, 0, 1, autoEnabled,
                         "empty-candidate-first-stroke");
             }
-            return startNewGroup(obs, obs.objects.size(), obs.objects.size(), false,
+            return startNewGroup(obs, obs.objectCount, obs.objectCount, false,
                     "empty-candidate-loaded-content");
         }
-        return startNewGroup(obs, obs.objects.size(), obs.objects.size(), false,
+        return startNewGroup(obs, obs.objectCount, obs.objectCount, false,
                 "new-page-baseline");
     }
 
@@ -277,7 +340,7 @@ public final class PageTracker {
             baseline = newObjectIndex;
             lastSeen = totalCount;
             authoritative = true;
-            contentKeys.clear();
+            clearContentSnapshot();
             removeCandidate(wrapper, id, runtimeHandle);
             return new Decision(true, true, true, autoEnabled, baseline, lastSeen,
                     currentGroupId, wrapper, "append-baseline-" + newObjectIndex);
@@ -334,7 +397,7 @@ public final class PageTracker {
             // true pre-add count so newly written strokes are never stranded.
             baseline = before;
             lastSeen = before;
-            contentKeys.clear();
+            clearContentSnapshot();
         }
         return onUserAppend(wrapper, pageId, runtimeHandle, before, afterCount, autoEnabled);
     }
@@ -364,7 +427,7 @@ public final class PageTracker {
             baseline = batchStart;
             lastSeen = totalCount;
             authoritative = true;
-            contentKeys.clear();
+            clearContentSnapshot();
             removeCandidate(wrapper, id, runtimeHandle);
             return new Decision(true, true, true, autoEnabled && totalCount > batchStart,
                     baseline, lastSeen, currentGroupId, wrapper,
@@ -407,7 +470,7 @@ public final class PageTracker {
         authoritative = true;
         setActivePage(wrapper);
         addAlias(wrapper, id, runtimeHandle);
-        contentKeys.clear();
+        clearContentSnapshot();
         return new Decision(true, false, false, false, baseline, lastSeen,
                 currentGroupId, wrapper, "object-removed-" + Math.max(0, removedCount));
     }
@@ -483,25 +546,62 @@ public final class PageTracker {
         return new PageBaseline.Decision(false, false, schedule, newBaseline, size);
     }
 
+    private void clearContentSnapshot() {
+        contentKeys.clear();
+        pendingContentProvider = null;
+        pendingContentCount = 0;
+    }
+
+    private boolean hasContentSnapshot() {
+        return !contentKeys.isEmpty() || (pendingContentProvider != null && pendingContentCount > 0);
+    }
+
+    private void materializeContentKeys() {
+        if (pendingContentProvider == null) return;
+        ObjectKeyProvider provider = pendingContentProvider;
+        pendingContentProvider = null;
+        pendingContentCount = 0;
+        contentKeys.clear();
+        List<ObjectKey> provided = provider.provide();
+        if (provided != null && !provided.isEmpty()) {
+            contentKeys.addAll(provided);
+        }
+    }
+
+    private void setContentSnapshot(Observation obs) {
+        clearContentSnapshot();
+        if (obs.hasMaterializedObjects()) {
+            contentKeys.addAll(obs.materializedObjects());
+        } else if (obs.objectCount > 0 && obs.pendingKeyProvider() != null) {
+            pendingContentProvider = obs.pendingKeyProvider();
+            pendingContentCount = obs.objectCount;
+        }
+    }
+
+    private void setMaterializedContentKeys(List<ObjectKey> keys) {
+        clearContentSnapshot();
+        if (keys != null && !keys.isEmpty()) {
+            contentKeys.addAll(keys);
+        }
+    }
+
     private Decision acceptSameGroup(Observation obs, boolean autoEnabled, String reason) {
-        PageBaseline.Decision bd = samePageBaseline(obs.wrapper, obs.objects.size(), autoEnabled);
+        PageBaseline.Decision bd = samePageBaseline(obs.wrapper, obs.objectCount, autoEnabled);
         baseline = bd.baseline;
         lastSeen = bd.lastSeen;
-        contentKeys.clear();
-        contentKeys.addAll(obs.objects);
+        setContentSnapshot(obs);
         setActivePage(obs.wrapper);
         addAlias(obs);
         return new Decision(true, false, false, bd.scheduleAuto,
                 baseline, lastSeen, currentGroupId, obs.wrapper, reason);
     }
 
-    private Decision mergeByContent(Observation obs, boolean autoEnabled) {
-        String relation = contentRelation(contentKeys, obs.objects);
-        PageBaseline.Decision bd = samePageBaseline(obs.wrapper, obs.objects.size(), autoEnabled);
+    private Decision mergeByContent(Observation obs, List<ObjectKey> obsKeys, boolean autoEnabled) {
+        String relation = contentRelation(contentKeys, obsKeys);
+        PageBaseline.Decision bd = samePageBaseline(obs.wrapper, obs.objectCount, autoEnabled);
         baseline = bd.baseline;
         lastSeen = bd.lastSeen;
-        contentKeys.clear();
-        contentKeys.addAll(obs.objects);
+        setMaterializedContentKeys(obsKeys);
         setActivePage(obs.wrapper);
         addAlias(obs);
         removeCandidate(obs);
@@ -521,8 +621,7 @@ public final class PageTracker {
         baseline = newBaseline;
         lastSeen = newLastSeen;
         authoritative = false;
-        contentKeys.clear();
-        contentKeys.addAll(obs.objects);
+        setContentSnapshot(obs);
         removeCandidate(obs);
         return new Decision(true, true, true, scheduleAuto,
                 baseline, lastSeen, currentGroupId, obs.wrapper, reason);
@@ -542,7 +641,7 @@ public final class PageTracker {
     }
 
     private boolean isProvenEmptyActivePage() {
-        return hasGroup && baseline == 0 && lastSeen == 0 && contentKeys.isEmpty();
+        return hasGroup && baseline == 0 && lastSeen == 0 && !hasContentSnapshot();
     }
 
     private void preserveEmptyActiveAsCandidates() {
