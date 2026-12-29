@@ -198,7 +198,31 @@ class TestCheckControlSecurity(unittest.TestCase):
         )
         self.assertNotEqual(src, mutated)
         target.write_text(mutated, encoding="utf-8")
-        self._assert_rejected(r"storeCache must return early")
+        self._assert_rejected(r"OcrRemoteClient\.storeCache must return early")
+
+    def test_ocr_store_cache_missing_buffer_delegation_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrRemoteClient.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "buffer.storeCache(image, response, System.nanoTime());",
+            "// delegation removed",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrRemoteClient\.storeCache must return early.*delegating to buffer\.storeCache")
+
+    def test_ocr_client_buffer_store_cache_missing_early_return_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/core/OcrClientBuffer.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "if (image == null || response == null || !response.isOk()) return;",
+            "if (image == null || response == null) return;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrClientBuffer\.storeCache must return early")
 
     def test_exported_selftest_activity_rejected(self) -> None:
         target = self.workspace / "AndroidManifest.xml"

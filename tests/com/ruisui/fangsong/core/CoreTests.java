@@ -109,6 +109,7 @@ public final class CoreTests {
         testGlyphStreamReader();
         testGlyphLruCache();
         testGlyphPrewarmCoordinator();
+        testOcrClientBufferAndSessionGuard();
         testFaultLogPolicy();
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
@@ -10369,6 +10370,200 @@ public final class CoreTests {
         checkEq(BrushProfile.dominantPenName(Arrays.asList(
                 "Pencil", "BrushPen", "Calligraphy")),
                 "Calligraphy", "dominantPenName: all counts equal keeps last candidate");
+    }
+
+    private static LineImage makeTestLineImage(int width, int height, int seed) {
+        byte[] gray = new byte[width * height];
+        for (int i = 0; i < gray.length; i++) {
+            gray[i] = (byte) ((seed * 31 + i * 7) & 0xff);
+        }
+        return new LineImage(width, height, gray, 0f, 0f, 1f, 6f);
+    }
+
+    private static OcrResponse makeTestOcrOk(String text) {
+        int n = text.length();
+        float[] cc = new float[n];
+        float[] cm = new float[n];
+        float[] cs = new float[n];
+        float[] ce = new float[n];
+        for (int i = 0; i < n; i++) {
+            cc[i] = 0.95f;
+            cm[i] = 0.80f;
+            cs[i] = (float) i / Math.max(1, n);
+            ce[i] = (float) (i + 1) / Math.max(1, n);
+        }
+        return OcrResponse.ok(new OcrResult(text, 0.95f, cc, cm, cs, ce));
+    }
+
+    private static void testOcrClientBufferAndSessionGuard() {
+        // 1. Multi-line prefetch queue (4 lines staged during warmup) + multi-entry cache
+        OcrClientBuffer buf = new OcrClientBuffer();
+        LineImage img1 = makeTestLineImage(64, 32, 1);
+        LineImage img2 = makeTestLineImage(64, 32, 2);
+        LineImage img3 = makeTestLineImage(64, 32, 3);
+        LineImage img4 = makeTestLineImage(64, 32, 4);
+        LineImage img5 = makeTestLineImage(64, 32, 5);
+
+        // Simulate 4 lines enqueued while warmUp() occupies the single worker
+        check(buf.enqueuePrefetch(img1), "prefetch queue accepts line 1");
+        check(buf.enqueuePrefetch(img2), "prefetch queue accepts line 2");
+        check(buf.enqueuePrefetch(img3), "prefetch queue accepts line 3");
+        check(buf.enqueuePrefetch(img4), "prefetch queue accepts line 4");
+        checkEq(buf.pendingPrefetchSize(), 4, "prefetch queue holds all 4 lines");
+        // Duplicate image does not grow or evict the queue
+        LineImage img2Clone = makeTestLineImage(64, 32, 2);
+        check(!buf.enqueuePrefetch(img2Clone), "prefetch queue deduplicates identical image");
+        checkEq(buf.pendingPrefetchSize(), 4, "prefetch queue size unchanged after dedup");
+
+        // Drain all 4 lines in FIFO order after warmUp() completes
+        String[] labels = new String[]{"第一行", "第二行", "第三行", "第四行"};
+        LineImage[] expectedOrder = new LineImage[]{img1, img2, img3, img4};
+        for (int i = 0; i < 4; i++) {
+            LineImage polled = buf.pollPrefetch();
+            check(polled == expectedOrder[i], "prefetch drains line " + (i + 1) + " in FIFO order");
+            // Re-submitting the currently in-flight image is deduplicated
+            check(!buf.enqueuePrefetch(expectedOrder[i]), "in-flight prefetch image deduplicated");
+            buf.storeCache(polled, makeTestOcrOk(labels[i]), 1000000L * (i + 1));
+            buf.completeInFlightPrefetch(polled);
+        }
+        checkEq(buf.pendingPrefetchSize(), 0, "prefetch queue drained empty");
+        checkEq(buf.cacheSize(), 4, "cache holds all 4 prefetched results");
+        check(!buf.enqueuePrefetch(img1), "already-cached image skipped by enqueuePrefetch");
+
+        // All 4 lines hit takeCache using fresh LineImage clones (exact byte match)
+        for (int i = 0; i < 4; i++) {
+            LineImage query = makeTestLineImage(64, 32, i + 1);
+            OcrResponse hit = buf.takeCache(query);
+            check(hit != null && hit.isOk(), "takeCache hits line " + (i + 1));
+            checkEq(hit.result.text, labels[i], "takeCache returns exact text for line " + (i + 1));
+            check(buf.takeCache(query) == null, "takeCache consumes entry for line " + (i + 1));
+        }
+        checkEq(buf.cacheSize(), 0, "cache empty after consuming all 4 lines");
+        checkEq(buf.cacheAgeMs(5000000L), -1L, "cacheAgeMs returns -1 when empty");
+
+        // Submitting a 5th distinct image evicts oldest unexecuted queue entry (line 1)
+        check(buf.enqueuePrefetch(img1), "re-enqueue line 1");
+        check(buf.enqueuePrefetch(img2), "re-enqueue line 2");
+        check(buf.enqueuePrefetch(img3), "re-enqueue line 3");
+        check(buf.enqueuePrefetch(img4), "re-enqueue line 4");
+        check(buf.enqueuePrefetch(img5), "enqueue line 5 evicts oldest");
+        checkEq(buf.pendingPrefetchSize(), OcrClientBuffer.MAX_PREFETCH_QUEUE, "queue bounded to 4");
+        LineImage[] afterEvict = new LineImage[]{img2, img3, img4, img5};
+        for (int i = 0; i < 4; i++) {
+            LineImage polled = buf.pollPrefetch();
+            check(polled == afterEvict[i], "bounded queue retains lines 2..5 in order at " + i);
+            buf.completeInFlightPrefetch(polled);
+        }
+
+        // Bounded LRU cache (cap 8) and non-ok rejection
+        buf.storeCache(img1, OcrResponse.failure(OcrProtocol.STATUS_ERROR, "err"), 10L);
+        checkEq(buf.cacheSize(), 0, "non-ok response is never cached");
+        for (int i = 1; i <= 8; i++) {
+            buf.storeCache(makeTestLineImage(48, 24, 100 + i), makeTestOcrOk("字" + i), 1000000L * i);
+        }
+        checkEq(buf.cacheSize(), OcrClientBuffer.MAX_CACHE_ENTRIES, "cache holds up to 8 entries");
+        // Touch entry 1 so entry 2 becomes LRU
+        check(buf.hasCached(makeTestLineImage(48, 24, 101)), "entry 1 present and touched");
+        buf.storeCache(makeTestLineImage(48, 24, 109), makeTestOcrOk("字9"), 9000000L);
+        checkEq(buf.cacheSize(), OcrClientBuffer.MAX_CACHE_ENTRIES, "cache stays bounded at 8");
+        check(buf.takeCache(makeTestLineImage(48, 24, 102)) == null, "LRU entry 2 evicted");
+        OcrResponse hit1 = buf.takeCache(makeTestLineImage(48, 24, 101));
+        OcrResponse hit9 = buf.takeCache(makeTestLineImage(48, 24, 109));
+        check(hit1 != null && "字1".equals(hit1.result.text), "MRU-touched entry 1 retained");
+        check(hit9 != null && "字9".equals(hit9.result.text), "newly stored entry 9 retained");
+        buf.clearCache();
+        checkEq(buf.cacheSize(), 0, "clearCache empties all entries");
+
+        // 2. Main-thread single-batch wait budget (4-line cache miss)
+        buf.beginMainThreadBatch();
+        check(buf.isMainThreadBatchActive(), "main-thread batch active");
+        checkEq(buf.remainingMainThreadWaitMs(), (long) OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "initial batch budget is MAIN_THREAD_WAIT_MS");
+        long totalAllocated = 0L;
+        long w1 = buf.allocateMainThreadWaitMs(OcrProtocol.REQUEST_TIMEOUT_MS);
+        checkEq(w1, (long) OcrProtocol.MAIN_THREAD_WAIT_MS, "line 1 allocated full 200ms");
+        totalAllocated += w1;
+        // Line 1 times out and exhausts the 200ms budget
+        buf.consumeMainThreadWaitMs(w1);
+        for (int line = 2; line <= 4; line++) {
+            long w = buf.allocateMainThreadWaitMs(OcrProtocol.REQUEST_TIMEOUT_MS);
+            checkEq(w, 0L, "line " + line + " gets 0ms wait after budget exhaustion");
+            totalAllocated += w;
+        }
+        check(totalAllocated <= OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "total batch allocated wait strictly <= MAIN_THREAD_WAIT_MS");
+
+        // Partial consumption across 4 lines strictly bounded by 200ms
+        buf.beginMainThreadBatch(500L); // clamped to 200ms
+        checkEq(buf.remainingMainThreadWaitMs(), (long) OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "oversized batch budget clamped to MAIN_THREAD_WAIT_MS");
+        long p1 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p1, 200L, "partial batch line 1 cap 200ms");
+        buf.consumeMainThreadWaitMs(75L);
+        long p2 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p2, 125L, "partial batch line 2 remaining 125ms");
+        buf.consumeMainThreadWaitMs(85L);
+        long p3 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p3, 40L, "partial batch line 3 remaining 40ms");
+        buf.consumeMainThreadWaitMs(40L);
+        long p4 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p4, 0L, "partial batch line 4 exhausted -> 0ms");
+        buf.endMainThreadBatch();
+        check(!buf.isMainThreadBatchActive(), "main-thread batch ended");
+        checkEq(buf.allocateMainThreadWaitMs(800L), (long) OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "standalone call after batch end capped at MAIN_THREAD_WAIT_MS");
+
+        // 3. Connection generation & identity guard race simulation
+        OcrClientBuffer.SessionGuard<Object, Object, Object> guard =
+                new OcrClientBuffer.SessionGuard<Object, Object, Object>();
+        Object conn1 = new Object();
+        Object binder1 = new Object();
+        Object death1 = new Object();
+        Object conn2 = new Object();
+        Object binder2 = new Object();
+        Object death2 = new Object();
+
+        checkEq(guard.beginBind(conn1), 1L, "generation 1 bind started");
+        check(guard.isBindingOrBound() && !guard.isBound(), "gen 1 binding before connected");
+        check(guard.onConnected(conn1, binder1, death1), "gen 1 connected");
+        check(guard.isBound(), "gen 1 bound");
+
+        // Switch to generation 2 (e.g. gen 1 dropped and immediately rebound)
+        OcrClientBuffer.DropResult<Object, Object, Object> drop1 =
+                guard.drop(conn1, null, "disconnected");
+        check(drop1 != null && drop1.generation == 1L && drop1.unlinkDeath && drop1.unbind,
+                "gen 1 legitimate drop cleans up with unlinkDeath and unbind");
+        checkEq(guard.beginBind(conn2), 2L, "generation 2 bind started");
+        check(!guard.onConnected(conn1, binder1, death1),
+                "stale gen 1 onConnected rejected while gen 2 binding");
+        check(guard.onConnected(conn2, binder2, death2), "gen 2 connected");
+
+        // Delayed generation 1 callbacks must all be rejected; gen 2 remains active
+        check(guard.drop(conn1, null, "disconnected") == null,
+                "stale gen 1 onServiceDisconnected rejected");
+        check(guard.drop(conn1, null, "binding-died") == null,
+                "stale gen 1 onBindingDied rejected");
+        check(guard.drop(conn1, null, "null-binding") == null,
+                "stale gen 1 onNullBinding rejected");
+        check(guard.drop(null, binder1, "DeadObjectException") == null,
+                "stale gen 1 transport failure rejected");
+        check(guard.drop(conn1, binder1, "death") == null,
+                "stale gen 1 binderDied rejected");
+        check(guard.isBound() && guard.activeConnection() == conn2
+                && guard.activeBinder() == binder2 && guard.activeDeathRecipient() == death2
+                && guard.currentGeneration() == 2L,
+                "gen 2 remains intact after all stale gen 1 events");
+
+        // Active generation 2 death event cleans up and marks unlinkToDeath required
+        OcrClientBuffer.DropResult<Object, Object, Object> drop2 =
+                guard.drop(conn2, binder2, "death");
+        check(drop2 != null, "gen 2 binderDied accepted");
+        checkEq(drop2.generation, 2L, "gen 2 drop reports generation 2");
+        check(drop2.connection == conn2 && drop2.binder == binder2
+                && drop2.deathRecipient == death2, "gen 2 drop carries exact handles");
+        check(drop2.unlinkDeath && drop2.unbind, "gen 2 drop marks unlinkToDeath and unbind");
+        check(!guard.isBound() && !guard.isBindingOrBound(), "guard cleared after gen 2 drop");
+        check(guard.drop(conn2, binder2, "death") == null, "duplicate gen 2 drop ignored");
     }
 
     private static void testFaultLogPolicy() {
