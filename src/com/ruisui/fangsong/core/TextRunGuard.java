@@ -79,7 +79,7 @@ public final class TextRunGuard {
             // is tall is rejected (wide/flat punctuation-like boxes stay).
             if (good && box.height() > 0f && box.width() > 0f) {
                 float aspect = box.width() / box.height();
-                if (aspect < 0.35f || aspect > 2.8f) good = false;
+                if (aspect < 0.35f) good = false;
             }
             sizeOk[i] = good;
         }
