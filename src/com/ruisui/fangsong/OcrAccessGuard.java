@@ -2,6 +2,8 @@ package com.ruisui.fangsong;
 
 import android.content.Context;
 import android.os.SystemClock;
+import android.util.Log;
+import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.OcrAccessPolicy;
 import com.ruisui.fangsong.core.OcrProtocol;
 
@@ -17,7 +19,9 @@ import com.ruisui.fangsong.core.OcrProtocol;
  * logs are throttled per UID.
  */
 final class OcrAccessGuard {
+    private static final String TAG = "FangSong";
     private static final OcrAccessPolicy POLICY = new OcrAccessPolicy();
+    private static final FaultLogPolicy LOOKUP_FAULT_LOG = new FaultLogPolicy();
 
     private OcrAccessGuard() {}
 
@@ -46,7 +50,12 @@ final class OcrAccessGuard {
                 }
             }
             return Boolean.FALSE;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (LOOKUP_FAULT_LOG.shouldLog()) {
+                Log.w(TAG, "ocr-ipc: PackageManager lookup failed uid=" + callingUid
+                        + " err=" + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + LOOKUP_FAULT_LOG.occurrences());
+            }
             return null;
         }
     }

@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Log;
+import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.LineImage;
 import com.ruisui.fangsong.core.OcrClient;
 import com.ruisui.fangsong.core.OcrClientBuffer;
@@ -288,7 +289,11 @@ final class OcrRemoteClient implements OcrClient {
             return OcrResponse.failure(OcrProtocol.STATUS_ERROR, "interrupted");
         } catch (ExecutionException ee) {
             if (mainThread) consumeMainThreadBudget(waitStartNanos, 0L);
-            return OcrResponse.failure(OcrProtocol.STATUS_ERROR, "execution");
+            String cause = FaultLogPolicy.safeRootCauseName(ee.getCause(), 36);
+            Log.w(TAG, "ocr: request execution failed cause=" + cause);
+            String detail = "execution:" + cause;
+            if (detail.length() > 48) detail = detail.substring(0, 48);
+            return OcrResponse.failure(OcrProtocol.STATUS_ERROR, detail);
         }
     }
 
@@ -442,10 +447,12 @@ final class OcrRemoteClient implements OcrClient {
             }
             try {
                 service.linkToDeath(recipient, 0);
-            } catch (RemoteException dead) {
-                dropConnection(this, service, "link-death-failed");
+            } catch (Throwable t) {
+                String linkError = FaultLogPolicy.safeExceptionName(t);
+                Log.w(TAG, "ocr: linkToDeath failed " + linkError);
+                dropConnection(this, service, "link-to-death-failed");
                 return;
-            } catch (Throwable ignored) {}
+            }
             Log.i(TAG, "ocr: service connected");
             warmUp();
             drainPrefetch();

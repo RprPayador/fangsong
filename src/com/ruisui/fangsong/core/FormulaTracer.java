@@ -2,7 +2,7 @@ package com.ruisui.fangsong.core;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -50,15 +50,27 @@ public final class FormulaTracer {
         int n = width * height;
         byte[] work = new byte[n];
         int ink = 0;
-        for (int i = 0; i < n; i++) {
-            if (mask[i] != 0) {
-                work[i] = 1;
-                ink++;
+        int minX = width;
+        int maxX = -1;
+        int minY = height;
+        int maxY = -1;
+        for (int y = 0; y < height; y++) {
+            int row = y * width;
+            for (int x = 0; x < width; x++) {
+                int i = row + x;
+                if (mask[i] != 0) {
+                    work[i] = 1;
+                    ink++;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
             }
         }
         if (ink == 0) throw new IllegalArgumentException("empty bitmap");
-        work = thin(work, width, height);
-        List<List<Geom.Point>> raw = extractPolylines(work, width, height);
+        thinInPlace(work, width, height, minX, maxX, minY, maxY);
+        List<List<Geom.Point>> raw = extractPolylines(work, width, height, minX, maxX, minY, maxY);
         ArrayList<List<Geom.Point>> out = new ArrayList<List<Geom.Point>>();
         int totalPoints = 0;
         for (List<Geom.Point> line : raw) {
@@ -173,18 +185,24 @@ public final class FormulaTracer {
         }
     }
 
-    /** Zhang-Suen thinning to a one-pixel skeleton (bounded iterations). */
-    private static byte[] thin(byte[] src, int w, int h) {
-        byte[] img = src.clone();
-        byte[] del = new byte[img.length];
-        if (w < 3 || h < 3) return img;
+    /** Zhang-Suen thinning in place within the foreground bounding box (bounded iterations). */
+    private static void thinInPlace(byte[] img, int w, int h,
+            int minX, int maxX, int minY, int maxY) {
+        if (w < 3 || h < 3) return;
+        int startX = Math.max(1, minX);
+        int endX = Math.min(w - 2, maxX);
+        int startY = Math.max(1, minY);
+        int endY = Math.min(h - 2, maxY);
+        if (startX > endX || startY > endY) return;
+        int boxArea = (endX - startX + 1) * (endY - startY + 1);
+        int[] removed = new int[Math.min(boxArea, 1024)];
         for (int iter = 0; iter < MAX_THINNING_ITERATIONS; iter++) {
             boolean changed = false;
             for (int pass = 0; pass < 2; pass++) {
                 int removals = 0;
-                for (int y = 1; y < h - 1; y++) {
+                for (int y = startY; y <= endY; y++) {
                     int row = y * w;
-                    for (int x = 1; x < w - 1; x++) {
+                    for (int x = startX; x <= endX; x++) {
                         int idx = row + x;
                         if (img[idx] == 0) continue;
                         int p2 = img[idx - w] & 1;
@@ -211,23 +229,21 @@ public final class FormulaTracer {
                         } else {
                             if ((p2 & p4 & p8) != 0 || (p2 & p6 & p8) != 0) continue;
                         }
-                        del[idx] = 1;
-                        removals++;
+                        if (removals == removed.length) {
+                            removed = Arrays.copyOf(removed, Math.min(boxArea, removed.length * 2));
+                        }
+                        removed[removals++] = idx;
                     }
                 }
                 if (removals > 0) {
                     changed = true;
-                    for (int i = 0; i < img.length; i++) {
-                        if (del[i] != 0) {
-                            img[i] = 0;
-                            del[i] = 0;
-                        }
+                    for (int i = 0; i < removals; i++) {
+                        img[removed[i]] = 0;
                     }
                 }
             }
             if (!changed) break;
         }
-        return img;
     }
 
     /**
@@ -257,72 +273,95 @@ public final class FormulaTracer {
         return count;
     }
 
-    private static long edgeKey(int a, int b) {
-        int lo = Math.min(a, b);
-        int hi = Math.max(a, b);
-        return ((long) lo << 32) | (hi & 0xffffffffL);
+    /**
+     * Maps any undirected 8-neighbor edge (a, b) symmetrically to a unique slot
+     * in {@code boolean[sk.length * 4]} using the smaller pixel index and its
+     * four forward directions: right (0), down (1), down-right (2), down-left (3).
+     */
+    private static int edgeIndex(int a, int b, int w) {
+        int lo = a < b ? a : b;
+        int hi = a < b ? b : a;
+        int x0 = lo % w;
+        int y0 = lo / w;
+        int x1 = hi % w;
+        int y1 = hi / w;
+        int dir;
+        if (y1 == y0) {
+            dir = 0;
+        } else if (x1 == x0) {
+            dir = 1;
+        } else if (x1 > x0) {
+            dir = 2;
+        } else {
+            dir = 3;
+        }
+        return (lo << 2) | dir;
     }
 
-    private static List<List<Geom.Point>> extractPolylines(byte[] sk, int w, int h) {
+    private static List<List<Geom.Point>> extractPolylines(byte[] sk, int w, int h,
+            int minX, int maxX, int minY, int maxY) {
         ArrayList<List<Geom.Point>> out = new ArrayList<List<Geom.Point>>();
-        HashSet<Long> used = new HashSet<Long>();
+        boolean[] used = new boolean[sk.length * 4];
         int[] nb = new int[8];
-        boolean[] dotSeen = new boolean[sk.length];
-        for (int idx = 0; idx < sk.length; idx++) {
-            if (sk[idx] == 0) continue;
-            int deg = neighbors(sk, w, h, idx, nb);
-            if (deg == 0) {
-                if (!dotSeen[idx]) {
-                    dotSeen[idx] = true;
+        for (int y = minY; y <= maxY; y++) {
+            int row = y * w;
+            for (int x = minX; x <= maxX; x++) {
+                int idx = row + x;
+                if (sk[idx] == 0) continue;
+                int deg = neighbors(sk, w, h, idx, nb);
+                if (deg == 0) {
                     ArrayList<Geom.Point> p = new ArrayList<Geom.Point>(1);
                     p.add(center(idx, w));
                     out.add(p);
-                }
-            } else if (deg != 2) {
-                int[] ncopy = new int[deg];
-                System.arraycopy(nb, 0, ncopy, 0, deg);
-                for (int k = 0; k < deg; k++) {
-                    int first = ncopy[k];
-                    long key = edgeKey(idx, first);
-                    if (used.contains(key)) continue;
-                    out.add(walk(sk, w, h, idx, first, used));
+                } else if (deg != 2) {
+                    int[] ncopy = new int[deg];
+                    System.arraycopy(nb, 0, ncopy, 0, deg);
+                    for (int k = 0; k < deg; k++) {
+                        int first = ncopy[k];
+                        if (used[edgeIndex(idx, first, w)]) continue;
+                        out.add(walk(sk, w, h, idx, first, used));
+                    }
                 }
             }
         }
         // Remaining edges belong to closed loops where every pixel has degree 2.
-        for (int idx = 0; idx < sk.length; idx++) {
-            if (sk[idx] == 0) continue;
-            int deg = neighbors(sk, w, h, idx, nb);
-            if (deg != 2) continue;
-            boolean anyUnused = false;
-            for (int k = 0; k < deg; k++) {
-                if (!used.contains(edgeKey(idx, nb[k]))) { anyUnused = true; break; }
+        for (int y = minY; y <= maxY; y++) {
+            int row = y * w;
+            for (int x = minX; x <= maxX; x++) {
+                int idx = row + x;
+                if (sk[idx] == 0) continue;
+                int deg = neighbors(sk, w, h, idx, nb);
+                if (deg != 2) continue;
+                boolean anyUnused = false;
+                for (int k = 0; k < deg; k++) {
+                    if (!used[edgeIndex(idx, nb[k], w)]) { anyUnused = true; break; }
+                }
+                if (!anyUnused) continue;
+                out.add(walk(sk, w, h, idx, -1, used));
             }
-            if (!anyUnused) continue;
-            out.add(walk(sk, w, h, idx, -1, used));
         }
         return out;
     }
 
     private static List<Geom.Point> walk(byte[] sk, int w, int h, int start,
-            int first, HashSet<Long> used) {
+            int first, boolean[] used) {
         ArrayList<Geom.Point> pts = new ArrayList<Geom.Point>();
         int[] nb = new int[8];
         pts.add(center(start, w));
         int cur;
         if (first >= 0) {
             cur = first;
-            used.add(edgeKey(start, cur));
+            used[edgeIndex(start, cur, w)] = true;
             pts.add(center(cur, w));
         } else {
             int deg = neighbors(sk, w, h, start, nb);
             int next = -1;
             for (int k = 0; k < deg; k++) {
-                if (!used.contains(edgeKey(start, nb[k]))) { next = nb[k]; break; }
+                if (!used[edgeIndex(start, nb[k], w)]) { next = nb[k]; break; }
             }
             if (next < 0) return pts;
             cur = next;
-            used.add(edgeKey(start, cur));
+            used[edgeIndex(start, cur, w)] = true;
             pts.add(center(cur, w));
         }
         int prev = start;
@@ -335,13 +374,12 @@ public final class FormulaTracer {
             for (int k = 0; k < deg; k++) {
                 int cand = nb[k];
                 if (cand == prev) continue;
-                if (used.contains(edgeKey(cur, cand))) continue;
+                if (used[edgeIndex(cur, cand, w)]) continue;
                 next = cand;
                 break;
             }
             if (next < 0) break;
-            long key = edgeKey(cur, next);
-            used.add(key);
+            used[edgeIndex(cur, next, w)] = true;
             pts.add(center(next, w));
             prev = cur;
             cur = next;

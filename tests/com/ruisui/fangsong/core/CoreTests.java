@@ -65,6 +65,7 @@ public final class CoreTests {
         testOcrShapeContractV117();
         testOcrBoundsAndOverflowHardening();
         testFormulaTracerV118();
+        testFormulaTracerOptimizationRegressions();
         testSelectionModeAndPolicyV118();
         testSelectionBatchV118();
         testSelectionMathV118();
@@ -75,6 +76,7 @@ public final class CoreTests {
         testSelectionGroupContractV118();
         testSelectionMathContextV118();
         testTextRunGuardV118();
+        testTextRunGuardBoundsAndTwoPass();
         testSelectionMixedAndTextV118();
         testSelectionDeviceCasesV118();
         testSelectionSingleRowTextV118();
@@ -108,6 +110,8 @@ public final class CoreTests {
         testGlyphLruCache();
         testGlyphPrewarmCoordinator();
         testOcrClientBufferAndSessionGuard();
+        testFaultLogPolicy();
+        testSelectionFailureStateDistinction();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -4783,6 +4787,130 @@ public final class CoreTests {
         } catch (IllegalArgumentException expected) { passed++; }
     }
 
+    private static void testFormulaTracerOptimizationRegressions() {
+        // 1) Input mask must remain completely unmodified (read-only), including non-0/1 values.
+        int mw = 48, mh = 36;
+        byte[] rawMask = maskOf(mw, mh);
+        fillRect(rawMask, mw, mh, 6, 8, 40, 12);
+        fillRect(rawMask, mw, mh, 20, 4, 24, 30);
+        for (int i = 0; i < rawMask.length; i++) {
+            if (rawMask[i] != 0) {
+                rawMask[i] = (byte) ((i % 3 == 0) ? -1 : ((i % 3 == 1) ? 7 : 1));
+            }
+        }
+        byte[] snapshot = rawMask.clone();
+        List<List<Geom.Point>> rawLines = FormulaTracer.traceMask(rawMask, mw, mh);
+        check(!rawLines.isEmpty(), "tracer opt: non-binary mask produces polylines");
+        check(Arrays.equals(rawMask, snapshot), "tracer opt: input mask is strictly read-only");
+
+        // 2) Bounding-box thinning on a large blank-margin canvas must match a tight canvas
+        //    shifted by the exact (offX, offY) offset.
+        int tw = 44, th = 32;
+        byte[] tight = maskOf(tw, th);
+        fillRect(tight, tw, th, 4, 4, 38, 8);
+        fillRect(tight, tw, th, 4, 8, 8, 26);
+        for (int k = 0; k < 16; k++) {
+            fillRect(tight, tw, th, 14 + k, 12 + k / 2, 16 + k, 14 + k / 2);
+        }
+        int lw = 320, lh = 180;
+        int offX = 140, offY = 74;
+        byte[] padded = maskOf(lw, lh);
+        for (int y = 0; y < th; y++) {
+            for (int x = 0; x < tw; x++) {
+                padded[(y + offY) * lw + (x + offX)] = tight[y * tw + x];
+            }
+        }
+        List<List<Geom.Point>> tightLines = FormulaTracer.traceMask(tight, tw, th);
+        List<List<Geom.Point>> paddedLines = FormulaTracer.traceMask(padded, lw, lh);
+        checkEq(paddedLines.size(), tightLines.size(),
+                "tracer opt: large-margin bbox thinning yields identical stroke count");
+        for (int i = 0; i < tightLines.size(); i++) {
+            List<Geom.Point> a = tightLines.get(i);
+            List<Geom.Point> b = paddedLines.get(i);
+            checkEq(b.size(), a.size(), "tracer opt: shifted polyline point count matches");
+            for (int j = 0; j < a.size(); j++) {
+                check(Math.abs((b.get(j).x - offX) - a.get(j).x) < 0.001f
+                        && Math.abs((b.get(j).y - offY) - a.get(j).y) < 0.001f,
+                        "tracer opt: shifted polyline coordinates match exactly");
+            }
+        }
+
+        // 3) Closed loop (all degree-2 pixels) is extracted intact as a single closed polyline.
+        int cw = 40, ch = 34;
+        byte[] loop = maskOf(cw, ch);
+        for (int x = 10; x <= 28; x++) {
+            loop[8 * cw + x] = 1;
+            loop[24 * cw + x] = 1;
+        }
+        for (int y = 8; y <= 24; y++) {
+            loop[y * cw + 10] = 1;
+            loop[y * cw + 28] = 1;
+        }
+        List<List<Geom.Point>> loopLines = FormulaTracer.traceMask(loop, cw, ch);
+        checkEq(loopLines.size(), 1, "tracer opt: closed degree-2 loop yields one polyline");
+        List<Geom.Point> lp = loopLines.get(0);
+        check(lp.size() >= 4, "tracer opt: closed loop retains corner vertices");
+        Geom.Point first = lp.get(0);
+        Geom.Point last = lp.get(lp.size() - 1);
+        check(Math.abs(first.x - last.x) < 0.001f && Math.abs(first.y - last.y) < 0.001f,
+                "tracer opt: closed loop ends at its starting vertex");
+        Geom.Box loopBox = boxOfPoints(loopLines);
+        check(Math.abs(loopBox.left - 10.5f) < 0.1f && Math.abs(loopBox.right - 28.5f) < 0.1f
+                && Math.abs(loopBox.top - 8.5f) < 0.1f && Math.abs(loopBox.bottom - 24.5f) < 0.1f,
+                "tracer opt: closed loop spans full rectangle");
+
+        // 4) Junction / crossing node (degree > 2): 1px '+' cross has a degree-4 center
+        //    and must yield all 4 branches without dropping any edge.
+        int xw = 41, xh = 41;
+        byte[] cross = maskOf(xw, xh);
+        for (int x = 5; x <= 35; x++) cross[20 * xw + x] = 1;
+        for (int y = 5; y <= 35; y++) cross[y * xw + 20] = 1;
+        List<List<Geom.Point>> crossLines = FormulaTracer.traceMask(cross, xw, xh);
+        checkEq(crossLines.size(), 4, "tracer opt: degree-4 cross yields 4 branches");
+        Geom.Box crossBox = boxOfPoints(crossLines);
+        check(Math.abs(crossBox.left - 5.5f) < 0.1f && Math.abs(crossBox.right - 35.5f) < 0.1f
+                && Math.abs(crossBox.top - 5.5f) < 0.1f && Math.abs(crossBox.bottom - 35.5f) < 0.1f,
+                "tracer opt: cross branches cover full horizontal and vertical extents");
+
+        // 5) Isolated single dot (degree 0) coexisting with a line segment.
+        int dw = 36, dh = 24;
+        byte[] dotAndBar = maskOf(dw, dh);
+        for (int x = 4; x <= 18; x++) dotAndBar[12 * dw + x] = 1;
+        dotAndBar[6 * dw + 28] = 1; // isolated single pixel (degree 0)
+        List<List<Geom.Point>> dbLines = FormulaTracer.traceMask(dotAndBar, dw, dh);
+        checkEq(dbLines.size(), 2, "tracer opt: bar plus isolated dot yields 2 polylines");
+        boolean foundDot = false;
+        boolean foundBar = false;
+        for (List<Geom.Point> line : dbLines) {
+            if (line.size() == 1
+                    && Math.abs(line.get(0).x - 28.5f) < 0.01f
+                    && Math.abs(line.get(0).y - 6.5f) < 0.01f) {
+                foundDot = true;
+            } else if (line.size() >= 2) {
+                Geom.Box bb = boxOfPoints(Arrays.asList(line));
+                if (bb.left <= 5f && bb.right >= 18f) foundBar = true;
+            }
+        }
+        check(foundDot && foundBar, "tracer opt: both isolated dot and bar preserved");
+        List<StrokeSpec> dbSpecs = FormulaTracer.toStrokeSpecs(dbLines, dw, dh,
+                new Geom.Box(0f, 0f, 36f, 24f), 0xFF000000, 4f);
+        checkEq(dbSpecs.size(), 2, "tracer opt: isolated dot and bar both map to StrokeSpecs");
+
+        // 6) Tiny masks (w < 3 || h < 3) and border-touching pixels must not go out of bounds.
+        List<List<Geom.Point>> m2x2 = FormulaTracer.traceMask(new byte[]{1, 1, 0, 1}, 2, 2);
+        check(!m2x2.isEmpty(), "tracer opt: 2x2 mask traces safely");
+        List<List<Geom.Point>> m1x3 = FormulaTracer.traceMask(new byte[]{1, 1, 1}, 1, 3);
+        checkEq(m1x3.size(), 1, "tracer opt: 1x3 vertical mask traces safely");
+        List<List<Geom.Point>> m3x1 = FormulaTracer.traceMask(new byte[]{1, 1, 1}, 3, 1);
+        checkEq(m3x1.size(), 1, "tracer opt: 3x1 horizontal mask traces safely");
+        byte[] borderOnly = maskOf(10, 10);
+        borderOnly[0] = 1;
+        borderOnly[9] = 1;
+        borderOnly[9 * 10 + 9] = 1;
+        List<List<Geom.Point>> borderLines = FormulaTracer.traceMask(borderOnly, 10, 10);
+        checkEq(borderLines.size(), 3, "tracer opt: border-touching isolated pixels trace safely");
+    }
+
     private static void testSelectionModeAndPolicyV118() {
         check(SelectionMode.isKnownKey(SelectionMode.OFF), "v118 sel: off known");
         check(SelectionMode.isKnownKey(SelectionMode.RECT), "v118 sel: rect known");
@@ -5830,6 +5958,160 @@ public final class CoreTests {
                 "v118 guard: glyph-sized outer characters are accepted");
         check(!ok[1] && !ok[2],
                 "v118 guard: two split half-width glyphs are rejected");
+    }
+
+    private static void testTextRunGuardBoundsAndTwoPass() {
+        List<List<Geom.Point>> basic = new ArrayList<List<Geom.Point>>();
+        basic.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(160, 160)));
+        basic.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(260, 160)));
+        int[] basicStart = new int[]{0, 1};
+        int[] basicEnd = new int[]{0, 1};
+
+        // 1. Inverted, int-overflow, and > MAX_CHARS ranges return empty array without throwing.
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd, 2, 0).length, 0,
+                "guard bounds: inverted range returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                Integer.MIN_VALUE, Integer.MAX_VALUE).length, 0,
+                "guard bounds: MIN_VALUE..MAX_VALUE overflow returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                0, Integer.MAX_VALUE).length, 0,
+                "guard bounds: 0..MAX_VALUE overflow returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                Integer.MAX_VALUE, Integer.MIN_VALUE).length, 0,
+                "guard bounds: MAX_VALUE..MIN_VALUE inverted overflow returns empty array");
+        checkEq(TextRunGuard.acceptable(basic, basicStart, basicEnd,
+                0, TextRunGuard.MAX_CHARS).length, 0,
+                "guard bounds: span MAX_CHARS + 1 returns empty array");
+
+        // 2. Null inputs and out-of-bounds charStart/charEnd return all-false array of length span.
+        boolean[] nullPts = TextRunGuard.acceptable(null, basicStart, basicEnd, 0, 1);
+        checkEq(nullPts.length, 2, "guard bounds: null points keeps span length");
+        check(!nullPts[0] && !nullPts[1], "guard bounds: null points rejects all");
+
+        boolean[] nullStart = TextRunGuard.acceptable(basic, null, basicEnd, 0, 1);
+        checkEq(nullStart.length, 2, "guard bounds: null start keeps span length");
+        check(!nullStart[0] && !nullStart[1], "guard bounds: null start rejects all");
+
+        boolean[] nullEnd = TextRunGuard.acceptable(basic, basicStart, null, 0, 1);
+        checkEq(nullEnd.length, 2, "guard bounds: null end keeps span length");
+        check(!nullEnd[0] && !nullEnd[1], "guard bounds: null end rejects all");
+
+        boolean[] negStart = TextRunGuard.acceptable(basic, basicStart, basicEnd, -1, 0);
+        checkEq(negStart.length, 2, "guard bounds: negative charStart keeps span length");
+        check(!negStart[0] && !negStart[1], "guard bounds: negative charStart rejects all");
+
+        boolean[] negRange = TextRunGuard.acceptable(basic, basicStart, basicEnd, -2, -1);
+        checkEq(negRange.length, 2, "guard bounds: negative charStart/charEnd keeps span length");
+        check(!negRange[0] && !negRange[1], "guard bounds: negative range rejects all");
+
+        boolean[] endPastStart = TextRunGuard.acceptable(basic, new int[]{0}, basicEnd, 0, 1);
+        checkEq(endPastStart.length, 2, "guard bounds: charEnd >= start.length keeps span length");
+        check(!endPastStart[0] && !endPastStart[1],
+                "guard bounds: charEnd >= start.length rejects all");
+
+        boolean[] endPastEnd = TextRunGuard.acceptable(basic, basicStart, new int[]{0}, 0, 1);
+        checkEq(endPastEnd.length, 2, "guard bounds: charEnd >= end.length keeps span length");
+        check(!endPastEnd[0] && !endPastEnd[1],
+                "guard bounds: charEnd >= end.length rejects all");
+
+        // 3. Empty points, null/empty/degenerate strokes, and invalid stroke ranges.
+        boolean[] emptyPts = TextRunGuard.acceptable(
+                new ArrayList<List<Geom.Point>>(), basicStart, basicEnd, 0, 1);
+        checkEq(emptyPts.length, 2, "guard bounds: empty points keeps span length");
+        check(!emptyPts[0] && !emptyPts[1], "guard bounds: empty points rejects all");
+
+        List<List<Geom.Point>> degenerate = new ArrayList<List<Geom.Point>>();
+        degenerate.add(null);
+        degenerate.add(new ArrayList<Geom.Point>());
+        degenerate.add(Arrays.asList(new Geom.Point(10, 10)));
+        degenerate.add(Arrays.asList(new Geom.Point(Float.NaN, 10), new Geom.Point(50, 50)));
+        degenerate.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(160, 160)));
+        degenerate.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(260, 160)));
+        int[] degStart = new int[]{0, 1, 2, 3, 4, 5, -1, 5, 0};
+        int[] degEnd = new int[]{0, 1, 2, 3, 4, 5, 0, 4, 99};
+        boolean[] degOk = TextRunGuard.acceptable(degenerate, degStart, degEnd, 0, 8);
+        checkEq(degOk.length, 9, "guard degenerate: returns length for full span");
+        check(!degOk[0] && !degOk[1] && !degOk[2] && !degOk[3],
+                "guard degenerate: null/empty/single-point/NaN strokes rejected safely");
+        check(degOk[4] && degOk[5],
+                "guard degenerate: valid glyphs still accepted alongside degenerate entries");
+        check(!degOk[6] && !degOk[7] && !degOk[8],
+                "guard degenerate: out-of-range or inverted stroke indices rejected safely");
+
+        // 4. Pass 1 extreme aspect ratios (narrow < 0.35f, wide > 2.8f) vs in-band neighbors.
+        List<List<Geom.Point>> aspectPts = new ArrayList<List<Geom.Point>>();
+        // char 0: normal 60x60 (aspect 1.0)
+        aspectPts.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        // char 1: too narrow 20x60 (aspect 0.333 < 0.35)
+        aspectPts.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(120, 160)));
+        // char 2: just-acceptable narrow 22x60 (aspect 0.367 >= 0.35)
+        aspectPts.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(222, 160)));
+        // char 3: too wide 60x20 (aspect 3.0 > 2.8)
+        aspectPts.add(Arrays.asList(new Geom.Point(300, 120), new Geom.Point(360, 140)));
+        // char 4: just-acceptable wide 60x22 (aspect 2.727 <= 2.8)
+        aspectPts.add(Arrays.asList(new Geom.Point(400, 120), new Geom.Point(460, 142)));
+        // char 5: normal 60x60 (aspect 1.0)
+        aspectPts.add(Arrays.asList(new Geom.Point(500, 100), new Geom.Point(560, 160)));
+        int[] aspectIdx = new int[]{0, 1, 2, 3, 4, 5};
+        boolean[] aspectOk = TextRunGuard.acceptable(aspectPts, aspectIdx, aspectIdx, 0, 5);
+        check(aspectOk[0] && aspectOk[5], "guard pass1: normal square glyphs accepted");
+        check(!aspectOk[1], "guard pass1: narrow aspect 0.333 (< 0.35) rejected");
+        check(aspectOk[2], "guard pass1: narrow aspect 0.367 (>= 0.35) accepted");
+        check(!aspectOk[3], "guard pass1: wide aspect 3.0 (> 2.8) rejected");
+        check(aspectOk[4], "guard pass1: wide aspect 2.727 (<= 2.8) accepted");
+
+        // 5. Pass 2 horizontal overlap threshold (MAX_OVERLAP_RATIO = 0.30f).
+        // 5a: Overlap > 30% (19 / 60 = 0.3167) rejects both overlapping chars, keeps third.
+        List<List<Geom.Point>> overlapOver = new ArrayList<List<Geom.Point>>();
+        overlapOver.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        overlapOver.add(Arrays.asList(new Geom.Point(41, 100), new Geom.Point(101, 160)));
+        overlapOver.add(Arrays.asList(new Geom.Point(140, 100), new Geom.Point(200, 160)));
+        int[] idx3 = new int[]{0, 1, 2};
+        boolean[] ovOverOk = TextRunGuard.acceptable(overlapOver, idx3, idx3, 0, 2);
+        check(!ovOverOk[0] && !ovOverOk[1],
+                "guard pass2: >30% horizontal overlap rejects both adjacent chars");
+        check(ovOverOk[2],
+                "guard pass2: non-overlapping neighbour stays accepted");
+
+        // 5b: Overlap <= 30% (18 / 60 = 0.30 exactly) is tolerated.
+        List<List<Geom.Point>> overlapAt = new ArrayList<List<Geom.Point>>();
+        overlapAt.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        overlapAt.add(Arrays.asList(new Geom.Point(42, 100), new Geom.Point(102, 160)));
+        overlapAt.add(Arrays.asList(new Geom.Point(140, 100), new Geom.Point(200, 160)));
+        boolean[] ovAtOk = TextRunGuard.acceptable(overlapAt, idx3, idx3, 0, 2);
+        check(ovAtOk[0] && ovAtOk[1] && ovAtOk[2],
+                "guard pass2: 30% horizontal overlap (<= MAX_OVERLAP_RATIO) accepted");
+
+        // 6. Oversized outlier rejected in Pass 1 must not poison overlapping normal glyphs in Pass 2.
+        List<List<Geom.Point>> outlierPts = new ArrayList<List<Geom.Point>>();
+        outlierPts.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        outlierPts.add(Arrays.asList(new Geom.Point(90, 100), new Geom.Point(150, 160)));
+        outlierPts.add(Arrays.asList(new Geom.Point(180, 100), new Geom.Point(240, 160)));
+        // Oversized char (size = 240 > 60 * 1.90 = 114) spanning across chars 0, 1, 2.
+        outlierPts.add(Arrays.asList(new Geom.Point(0, 80), new Geom.Point(240, 200)));
+        int[] idx4 = new int[]{0, 1, 2, 3};
+        boolean[] outOk = TextRunGuard.acceptable(outlierPts, idx4, idx4, 0, 3);
+        check(outOk[0] && outOk[1] && outOk[2],
+                "guard pass2: oversized Pass-1 outlier does not poison overlapping normal chars");
+        check(!outOk[3], "guard pass1: oversized outlier itself is rejected");
+
+        // 7. Non-zero charStart subrange indexes start/end with offset and ignores outer chars.
+        List<List<Geom.Point>> subPts = new ArrayList<List<Geom.Point>>();
+        // char 0 (outside subrange): overlaps char 1 heavily
+        subPts.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(160, 160)));
+        // char 1 (subrange 0): normal 60x60
+        subPts.add(Arrays.asList(new Geom.Point(105, 100), new Geom.Point(165, 160)));
+        // char 2 (subrange 1): too narrow 15x60 (aspect 0.25 < 0.35)
+        subPts.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(215, 160)));
+        // char 3 (subrange 2): normal 60x60
+        subPts.add(Arrays.asList(new Geom.Point(260, 100), new Geom.Point(320, 160)));
+        // char 4 (outside subrange): overlaps char 3 heavily
+        subPts.add(Arrays.asList(new Geom.Point(265, 100), new Geom.Point(325, 160)));
+        int[] idx5 = new int[]{0, 1, 2, 3, 4};
+        boolean[] subOk = TextRunGuard.acceptable(subPts, idx5, idx5, 1, 3);
+        checkEq(subOk.length, 3, "guard subrange: returns length charEnd - charStart + 1");
+        check(subOk[0] && !subOk[1] && subOk[2],
+                "guard subrange: evaluates only [charStart, charEnd] without outer interference");
     }
 
     private static void testSelectionDeviceCasesV118() {
@@ -9853,6 +10135,79 @@ public final class CoreTests {
         check(ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightNo),
                 "toolbar theme: dark->light night mask change triggers reprobe");
 
+        // 3b. Monochrome tint classifier rejects transparent and chromatic pen tints,
+        // and classifies neutral light/dark grays into dark/light toolbar tones.
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x00000000) == null,
+                "toolbar theme: fully transparent black returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x00FFFFFF) == null,
+                "toolbar theme: fully transparent white returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x40FFFFFF) == null,
+                "toolbar theme: low-alpha light tint returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x80FFFFFF) == null,
+                "toolbar theme: semi-transparent white returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0x80212121) == null,
+                "toolbar theme: semi-transparent dark gray returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xBFEEEEEE) == null,
+                "toolbar theme: alpha just below MIN_TINT_ALPHA returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE53935) == null,
+                "toolbar theme: saturated red pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFFFEB3B) == null,
+                "toolbar theme: saturated yellow highlighter returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF1E88E5) == null,
+                "toolbar theme: saturated blue pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF43A047) == null,
+                "toolbar theme: saturated green pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFFF9800) == null,
+                "toolbar theme: saturated orange pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE91E63) == null,
+                "toolbar theme: saturated magenta pen returns null");
+        check(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE1C8C8) == null,
+                "toolbar theme: chroma above MAX_TINT_CHROMA (25) returns null");
+
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFFFFFFF), Boolean.TRUE,
+                "toolbar theme: opaque white tint indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFEAEAEA), Boolean.TRUE,
+                "toolbar theme: light gray tint indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFEEF1F7), Boolean.TRUE,
+                "toolbar theme: slight cool-neutral light gray indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xC0FFFFFF), Boolean.TRUE,
+                "toolbar theme: alpha at MIN_TINT_ALPHA boundary accepted");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF8C8C8C), Boolean.TRUE,
+                "toolbar theme: luma at DARK_TOOLBAR_LUMA_THRESHOLD (140) indicates dark toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE0C8C8), Boolean.TRUE,
+                "toolbar theme: chroma at MAX_TINT_CHROMA (24) boundary accepted");
+
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF000000), Boolean.FALSE,
+                "toolbar theme: opaque black tint indicates light toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF212121), Boolean.FALSE,
+                "toolbar theme: dark gray tint indicates light toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF4F555A), Boolean.FALSE,
+                "toolbar theme: slight cool-neutral dark gray indicates light toolbar");
+        checkEq(ToolbarThemeSpec.classifyMonochromeTintDark(0xFF8B8B8B), Boolean.FALSE,
+                "toolbar theme: luma just below threshold (139) indicates light toolbar");
+
+        // 3c. Two-phase config-change reset: clearing cached nativeDark immediately follows
+        // new context night mode, and colored pen tints do not invert the resolved theme.
+        Boolean cachedNativeDark = Boolean.FALSE; // previously probed light toolbar
+        if (ToolbarThemeSpec.shouldResetNativeProbe(nightNo, nightYes)) {
+            cachedNativeDark = null;
+        }
+        check(ToolbarThemeSpec.resolveDark(cachedNativeDark, true),
+                "toolbar theme: clearing native probe on light->dark immediately resolves dark");
+        Boolean redPenProbe = ToolbarThemeSpec.classifyMonochromeTintDark(0xFFE53935);
+        check(ToolbarThemeSpec.resolveDark(redPenProbe, true),
+                "toolbar theme: colored pen probe returns null and keeps dark context");
+        Boolean selectionLightGrayProbe = ToolbarThemeSpec.classifyMonochromeTintDark(0xFFEAEAEA);
+        check(ToolbarThemeSpec.resolveDark(selectionLightGrayProbe, false),
+                "toolbar theme: monochrome selection button calibrates independent dark toolbar");
+
+        Boolean cachedNativeLight = Boolean.TRUE; // previously probed dark toolbar
+        if (ToolbarThemeSpec.shouldResetNativeProbe(nightYes, nightNo)) {
+            cachedNativeLight = null;
+        }
+        check(!ToolbarThemeSpec.resolveDark(cachedNativeLight, false),
+                "toolbar theme: clearing native probe on dark->light immediately resolves light");
+
         // 4. IconLoadGate cooldown retry and ready short-circuit.
         ToolbarThemeSpec.IconLoadGate gate = new ToolbarThemeSpec.IconLoadGate();
         checkEq(gate.retryCooldownMs(), ToolbarThemeSpec.DEFAULT_RETRY_COOLDOWN_MS,
@@ -10208,5 +10563,115 @@ public final class CoreTests {
         check(drop2.unlinkDeath && drop2.unbind, "gen 2 drop marks unlinkToDeath and unbind");
         check(!guard.isBound() && !guard.isBindingOrBound(), "guard cleared after gen 2 drop");
         check(guard.drop(conn2, binder2, "death") == null, "duplicate gen 2 drop ignored");
+    }
+
+    private static void testFaultLogPolicy() {
+        // 1. First log, periodic backoff, and upper-limit protection.
+        FaultLogPolicy policy = new FaultLogPolicy(4, 3);
+        checkEq(policy.occurrences(), 0, "fault log initial occurrences");
+        checkEq(policy.loggedCount(), 0, "fault log initial logged");
+        check(!policy.isLimitReached(), "fault log initial not at limit");
+
+        check(policy.shouldLog(), "fault log emits on first occurrence");
+        checkEq(policy.occurrences(), 1, "fault log occurrences=1");
+        checkEq(policy.loggedCount(), 1, "fault log logged=1");
+
+        check(!policy.shouldLog(), "fault log suppresses occurrence 2");
+        check(!policy.shouldLog(), "fault log suppresses occurrence 3");
+        check(policy.shouldLog(), "fault log emits on interval occurrence 4");
+        checkEq(policy.loggedCount(), 2, "fault log logged=2");
+
+        check(!policy.shouldLog(), "fault log suppresses occurrence 5");
+        check(!policy.shouldLog(), "fault log suppresses occurrence 6");
+        check(!policy.shouldLog(), "fault log suppresses occurrence 7");
+        check(policy.shouldLog(), "fault log emits on interval occurrence 8 (reaches cap)");
+        checkEq(policy.loggedCount(), 3, "fault log logged=3");
+        check(policy.isLimitReached(), "fault log reached maxLogs cap");
+
+        for (int i = 0; i < 100; i++) {
+            check(!policy.shouldLog(), "fault log stays silent after cap (" + i + ")");
+        }
+        checkEq(policy.loggedCount(), 3, "fault log loggedCount remains capped");
+        checkEq(policy.occurrences(), 108, "fault log still tracks total occurrences");
+
+        // 2. Non-positive constructor bounds clamp safely to 1.
+        FaultLogPolicy clamped = new FaultLogPolicy(0, 0);
+        check(clamped.shouldLog(), "clamped policy emits once");
+        check(!clamped.shouldLog(), "clamped policy stops at maxLogs=1");
+        check(clamped.isLimitReached(), "clamped policy reaches limit after 1");
+
+        // 3. Exception name sanitization and root-cause extraction.
+        checkEq(FaultLogPolicy.safeExceptionName(null), "unknown", "safeExceptionName null");
+        checkEq(FaultLogPolicy.safeExceptionName(new IllegalStateException("user secret 汉字")),
+                "IllegalStateException", "safeExceptionName strips message and user text");
+        checkEq(FaultLogPolicy.safeExceptionName(new IllegalStateException("msg"), 10),
+                "IllegalSta", "safeExceptionName truncates to maxLen");
+
+        Exception leaf = new IllegalArgumentException("bad");
+        Exception mid = new RuntimeException("wrap", leaf);
+        Exception top = new Exception("outer", mid);
+        checkEq(FaultLogPolicy.safeRootCauseName(top, 36), "IllegalArgumentException",
+                "safeRootCauseName unwraps nested cause");
+        checkEq(FaultLogPolicy.safeRootCauseName(null, 36), "unknown",
+                "safeRootCauseName handles null");
+        checkEq(FaultLogPolicy.safeRootCauseName(leaf, 8), "IllegalA",
+                "safeRootCauseName enforces maxLen");
+    }
+
+    private static void testSelectionFailureStateDistinction() {
+        // 1. SelectionPolicy distinguishes getObjectList reflection failure from
+        //    object-not-on-live-page and page-not-active.
+        SelectionPolicy.Observation liveReadFail = new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE, 1, 2, 2,
+                false, false, 0, true);
+        checkEq(SelectionPolicy.check(liveReadFail), "page-object-list-failed",
+                "SelectionPolicy reports page-object-list-failed when getObjectList throws");
+
+        SelectionPolicy.Observation notLive = new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE, 1, 2, 2,
+                true, false, 0, false);
+        checkEq(SelectionPolicy.check(notLive), "object-not-on-live-page",
+                "SelectionPolicy still reports object-not-on-live-page when live list succeeded");
+
+        SelectionPolicy.Observation valid = new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE, 1, 2, 2,
+                true, true, 2, false);
+        checkEq(SelectionPolicy.check(valid), null,
+                "SelectionPolicy accepts valid selection when liveListReadFailed=false");
+
+        // 2. SelectionBatch aborts cleanly without touching the page when planGroup
+        //    reports an explicit HWR failure instead of treating it as empty text.
+        final ArrayList<String> pageObjects = new ArrayList<String>(Arrays.asList("s1", "s2"));
+        final int[] mutCount = new int[]{0};
+        Replacement.PageOps<String> pageOps = new Replacement.PageOps<String>() {
+            @Override public boolean append(String obj) {
+                mutCount[0]++;
+                return pageObjects.add(obj);
+            }
+            @Override public boolean remove(String obj) {
+                mutCount[0]++;
+                return pageObjects.remove(obj);
+            }
+        };
+        SelectionBatch.Planner<String> failingHwrPlanner = new SelectionBatch.Planner<String>() {
+            @Override public SelectionBatch.Plan<String> planGroup(List<String> selected) {
+                return SelectionBatch.Plan.failure("hwr-failed");
+            }
+            @Override public SelectionBatch.Plan<String> planLine(List<String> line) {
+                throw new AssertionError("planLine must not run after group hwr-failed");
+            }
+        };
+        Geom.BoxOf<String> boxOf = new Geom.BoxOf<String>() {
+            @Override public Geom.Box boxOf(String o) {
+                return new Geom.Box(0f, 0f, 50f, 50f);
+            }
+        };
+        SelectionBatch.Result<String> res = SelectionBatch.convert(
+                new ArrayList<String>(pageObjects), failingHwrPlanner, boxOf, pageOps, null);
+        check(!res.ok, "SelectionBatch fails when group HWR fails");
+        checkEq(res.error, "group-not-convertible:hwr-failed",
+                "SelectionBatch propagates explicit group hwr-failed reason");
+        checkEq(mutCount[0], 0, "SelectionBatch leaves original strokes untouched on hwr-failed");
+        checkEq(pageObjects.size(), 2, "original page objects preserved");
     }
 }
