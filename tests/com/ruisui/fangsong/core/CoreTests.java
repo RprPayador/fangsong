@@ -113,6 +113,7 @@ public final class CoreTests {
         testFaultLogPolicy();
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
+        testMarkerFilterScaleAndGlyphAspect();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -6039,7 +6040,7 @@ public final class CoreTests {
         check(!degOk[6] && !degOk[7] && !degOk[8],
                 "guard degenerate: out-of-range or inverted stroke indices rejected safely");
 
-        // 4. Pass 1 extreme aspect ratios (narrow < 0.35f, wide > 2.8f) vs in-band neighbors.
+        // 4. Pass 1 aspect ratios (narrow < 0.35f rejected; wide/flat boxes accepted within size band).
         List<List<Geom.Point>> aspectPts = new ArrayList<List<Geom.Point>>();
         // char 0: normal 60x60 (aspect 1.0)
         aspectPts.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
@@ -6047,9 +6048,9 @@ public final class CoreTests {
         aspectPts.add(Arrays.asList(new Geom.Point(100, 100), new Geom.Point(120, 160)));
         // char 2: just-acceptable narrow 22x60 (aspect 0.367 >= 0.35)
         aspectPts.add(Arrays.asList(new Geom.Point(200, 100), new Geom.Point(222, 160)));
-        // char 3: too wide 60x20 (aspect 3.0 > 2.8)
+        // char 3: wide/flat 60x20 (aspect 3.0, e.g. flat 二/一)
         aspectPts.add(Arrays.asList(new Geom.Point(300, 120), new Geom.Point(360, 140)));
-        // char 4: just-acceptable wide 60x22 (aspect 2.727 <= 2.8)
+        // char 4: wide/flat 60x22 (aspect 2.727)
         aspectPts.add(Arrays.asList(new Geom.Point(400, 120), new Geom.Point(460, 142)));
         // char 5: normal 60x60 (aspect 1.0)
         aspectPts.add(Arrays.asList(new Geom.Point(500, 100), new Geom.Point(560, 160)));
@@ -6058,8 +6059,8 @@ public final class CoreTests {
         check(aspectOk[0] && aspectOk[5], "guard pass1: normal square glyphs accepted");
         check(!aspectOk[1], "guard pass1: narrow aspect 0.333 (< 0.35) rejected");
         check(aspectOk[2], "guard pass1: narrow aspect 0.367 (>= 0.35) accepted");
-        check(!aspectOk[3], "guard pass1: wide aspect 3.0 (> 2.8) rejected");
-        check(aspectOk[4], "guard pass1: wide aspect 2.727 (<= 2.8) accepted");
+        check(aspectOk[3], "guard pass1: wide/flat aspect 3.0 accepted");
+        check(aspectOk[4], "guard pass1: wide/flat aspect 2.727 accepted");
 
         // 5. Pass 2 horizontal overlap threshold (MAX_OVERLAP_RATIO = 0.30f).
         // 5a: Overlap > 30% (19 / 60 = 0.3167) rejects both overlapping chars, keeps third.
@@ -10814,5 +10815,307 @@ public final class CoreTests {
                 && (roomyAnchor.centerY - 180f) >= roomyMinDist - 0.01f
                 && (460f - roomyAnchor.centerY) >= roomyMinDist - 0.01f,
                 "bidirectional overlap: out-of-order roomy sandwich shifts upward cleanly into gap");
+    }
+
+    private static Stroke closedRectStroke(String id, float left, float top, float right, float bottom) {
+        return new Stroke(id, Arrays.asList(
+                new Geom.Point(left, top),
+                new Geom.Point(right, top),
+                new Geom.Point(right, bottom),
+                new Geom.Point(left, bottom),
+                new Geom.Point(left + 2f, top + 2f)), 0xFF111111);
+    }
+
+    private static List<Stroke> makeCharBox(String prefix, float x0, float y0, float w, float h) {
+        ArrayList<Stroke> out = new ArrayList<Stroke>();
+        out.add(line(prefix + "h1", x0, y0 + 10f, x0 + w, y0 + 10f, 0xFF111111));
+        out.add(line(prefix + "v1", x0 + w * 0.5f, y0, x0 + w * 0.5f, y0 + h, 0xFF111111));
+        out.add(line(prefix + "h2", x0, y0 + h - 10f, x0 + w, y0 + h - 10f, 0xFF111111));
+        return out;
+    }
+
+    private static void checkAllNonAnnotation(List<Stroke> strokes, String label) {
+        List<List<Geom.Point>> pts = pointsOf(strokes);
+        for (int i = 0; i < pts.size(); i++) {
+            check(!MarkerFilter.isAnnotation(pts.get(i), pts),
+                    label + ": stroke " + i + " (" + strokes.get(i).id + ") kept as ink");
+        }
+    }
+
+    private static void testMarkerFilterScaleAndGlyphAspect() {
+        // 1. TextRunGuard: natural handwritten "一" (aspect 6.0 and 12.0) and flat "二" (aspect 3.2)
+        // must pass, while narrow half-glyph splits (< 0.35) and overly wide lines (> MAX_WIDTH_RATIO)
+        // remain rejected.
+        List<List<Geom.Point>> guardPts = new ArrayList<List<Geom.Point>>();
+        // Char 0: normal CJK (~60x66)
+        guardPts.add(line("g0a", 100, 100, 160, 100, 0xFF111111).pts);
+        guardPts.add(line("g0b", 130, 100, 130, 166, 0xFF111111).pts);
+        // Char 1: natural slanted "一" (60x10 -> aspect 6.0)
+        guardPts.add(line("g1a", 190, 138, 250, 128, 0xFF111111).pts);
+        // Char 2: flat "二" (64x20 -> aspect 3.2)
+        guardPts.add(line("g2a", 285, 122, 338, 122, 0xFF111111).pts);
+        guardPts.add(line("g2b", 280, 142, 344, 142, 0xFF111111).pts);
+        // Char 3: flatter "一" (60x5 -> aspect 12.0)
+        guardPts.add(line("g3a", 370, 135, 430, 130, 0xFF111111).pts);
+        // Char 4: normal CJK (~60x66)
+        guardPts.add(line("g4a", 460, 100, 520, 100, 0xFF111111).pts);
+        guardPts.add(line("g4b", 490, 100, 490, 166, 0xFF111111).pts);
+        // Char 5: narrow half-glyph split (18x66 -> aspect 0.27 < 0.35)
+        guardPts.add(line("g5a", 550, 100, 568, 100, 0xFF111111).pts);
+        guardPts.add(line("g5b", 558, 100, 558, 166, 0xFF111111).pts);
+        // Char 6: overly wide line (180x8 -> > medianSize * MAX_WIDTH_RATIO)
+        guardPts.add(line("g6a", 600, 134, 780, 126, 0xFF111111).pts);
+
+        int[] gStart = new int[]{0, 2, 3, 5, 6, 8, 10};
+        int[] gEnd = new int[]{1, 2, 4, 5, 7, 9, 10};
+        boolean[] gOk = TextRunGuard.acceptable(guardPts, gStart, gEnd, 0, 6);
+        check(gOk[0] && gOk[4], "aspect guard: normal CJK glyphs accepted");
+        check(gOk[1], "aspect guard: natural slanted 一 (aspect 6.0) accepted");
+        check(gOk[2], "aspect guard: flat 二 (aspect 3.2) accepted");
+        check(gOk[3], "aspect guard: very flat 一 (aspect 12.0) accepted");
+        check(!gOk[5], "aspect guard: narrow half-width split (< 0.35) still rejected");
+        check(!gOk[6], "aspect guard: overly wide line (> MAX_WIDTH_RATIO) still rejected");
+
+        // 2. Selection conversion & OcrTextAligner.spatialFallback with "工一二工":
+        // "一" has aspect ~6.0 (60x10), "二" has aspect ~3.2 (64x20).
+        List<Stroke> flatLine = new ArrayList<Stroke>();
+        flatLine.addAll(makeCharBox("fl0", 100f, 100f, 60f, 66f)); // 0..2
+        flatLine.add(line("fl1_yi", 190f, 138f, 250f, 128f, 0xFF111111)); // 3 (60x10, aspect 6.0)
+        flatLine.add(line("fl2_er1", 285f, 122f, 338f, 122f, 0xFF111111)); // 4
+        flatLine.add(line("fl2_er2", 280f, 142f, 344f, 142f, 0xFF111111)); // 5 (64x20, aspect 3.2)
+        flatLine.addAll(makeCharBox("fl3", 374f, 100f, 60f, 66f)); // 6..8
+
+        Fixture selFlat = new Fixture(flatLine);
+        selFlat.recText = "工一二工";
+        selFlat.recStart = new int[]{0, 3, 4, 6};
+        selFlat.recEnd = new int[]{2, 3, 5, 8};
+        Converter.SelectionOutcome<Stroke> selOut = selFlat.runSelection(false, true);
+        check(selOut.outcome.converted && "text".equals(selOut.mode),
+                "selection conversion: line containing 一 and 二 converts");
+        checkEq(selOut.outcome.removed, flatLine.size(),
+                "selection conversion: all strokes incl. 一 and 二 replaced");
+        check(selOut.kept.isEmpty(),
+                "selection conversion: no handwritten 一/二 left behind");
+
+        // OcrTextAligner.spatialFallback path with the same "工一二工" line.
+        List<List<Geom.Point>> flatPts = pointsOf(flatLine);
+        LineImage flatImg = OcrLineRenderer.render(flatPts);
+        check(flatImg != null, "spatialFallback flat glyphs: line renders");
+        Geom.Box[] flatCharBoxes = new Geom.Box[]{
+                new Geom.Box(100f, 100f, 160f, 166f),
+                new Geom.Box(190f, 128f, 250f, 138f),
+                new Geom.Box(280f, 122f, 344f, 142f),
+                new Geom.Box(374f, 100f, 434f, 166f)
+        };
+        int flatSteps = Math.max(8, OcrPreprocessor.paddedWidth(
+                OcrPreprocessor.resizedWidth(flatImg.width, flatImg.height)) / 8);
+        float[] fcc = new float[4];
+        float[] fcm = new float[4];
+        float[] fcs = new float[4];
+        float[] fce = new float[4];
+        for (int i = 0; i < 4; i++) {
+            fcc[i] = 0.96f;
+            fcm[i] = 0.88f;
+            float cx = flatImg.projectX(flatCharBoxes[i].centerX());
+            int step = Math.max(0, Math.min(flatSteps - 1, (int) Math.floor(cx * flatSteps)));
+            fcs[i] = step / (float) flatSteps;
+            fce[i] = (step + 1f) / (float) flatSteps;
+        }
+        OcrResult flatOcr = new OcrResult("工一二工", 0.96f, fcc, fcm, fcs, fce);
+        String badHwrText = "abcdefghij";
+        int[] badStart = new int[badHwrText.length()];
+        int[] badEnd = new int[badHwrText.length()];
+        for (int i = 0; i < badHwrText.length(); i++) {
+            badStart[i] = i % flatLine.size();
+            badEnd[i] = i % flatLine.size();
+        }
+        OcrTextAligner.Result fbRes = OcrTextAligner.align(
+                hwr(badHwrText, badStart, badEnd), flatPts, OcrResponse.ok(flatOcr), flatImg);
+        check(fbRes.applied && fbRes.fallbackAttempted && fbRes.fallbackAccepted,
+                "spatialFallback: 一 and 二 pass TextRunGuard and align");
+        checkEq(fbRes.fallbackCategory, "accepted",
+                "spatialFallback: fallback category is accepted for 工一二工");
+        checkEq(fbRes.recognition.text, "工一二工",
+                "spatialFallback: aligned text preserves 工一二工");
+
+        // 3. MarkerFilter positive cases: single-char long bottom horizontals (上/土/旦/主/立),
+        // vertical-crossing horizontals (井/开/共), and single-stroke closed frames (日/田/回/国).
+        List<Stroke> shang = Arrays.asList(
+                line("shang_v", 130, 100, 130, 160, 0xFF111111),
+                line("shang_h1", 130, 128, 158, 128, 0xFF111111),
+                line("shang_h2", 90, 160, 180, 160, 0xFF111111));
+        checkAllNonAnnotation(shang, "MarkerFilter 上");
+
+        List<Stroke> tu = Arrays.asList(
+                line("tu_h1", 112, 125, 152, 125, 0xFF111111),
+                line("tu_v", 132, 100, 132, 160, 0xFF111111),
+                line("tu_h2", 90, 160, 180, 160, 0xFF111111));
+        checkAllNonAnnotation(tu, "MarkerFilter 土");
+
+        List<Stroke> dan = Arrays.asList(
+                line("dan_l", 112, 100, 112, 134, 0xFF111111),
+                line("dan_t", 112, 100, 152, 100, 0xFF111111),
+                line("dan_r", 152, 100, 152, 134, 0xFF111111),
+                line("dan_m", 114, 117, 150, 117, 0xFF111111),
+                line("dan_b", 112, 134, 152, 134, 0xFF111111),
+                line("dan_base", 90, 160, 180, 160, 0xFF111111));
+        checkAllNonAnnotation(dan, "MarkerFilter 旦");
+
+        List<Stroke> zhu = Arrays.asList(
+                line("zhu_dot", 130, 96, 136, 106, 0xFF111111),
+                line("zhu_h1", 110, 116, 156, 116, 0xFF111111),
+                line("zhu_h2", 114, 136, 152, 136, 0xFF111111),
+                line("zhu_v", 133, 116, 133, 162, 0xFF111111),
+                line("zhu_h3", 90, 162, 180, 162, 0xFF111111));
+        checkAllNonAnnotation(zhu, "MarkerFilter 主");
+
+        List<Stroke> li = Arrays.asList(
+                line("li_dot", 130, 98, 136, 108, 0xFF111111),
+                line("li_h1", 108, 116, 158, 116, 0xFF111111),
+                line("li_l", 116, 124, 124, 148, 0xFF111111),
+                line("li_r", 148, 122, 140, 150, 0xFF111111),
+                line("li_h2", 90, 164, 180, 164, 0xFF111111));
+        checkAllNonAnnotation(li, "MarkerFilter 立");
+
+        List<Stroke> jing = Arrays.asList(
+                line("jing_h1", 104, 118, 162, 118, 0xFF111111),
+                line("jing_h2", 90, 144, 180, 144, 0xFF111111),
+                line("jing_v1", 120, 100, 120, 166, 0xFF111111),
+                line("jing_v2", 148, 100, 148, 166, 0xFF111111));
+        checkAllNonAnnotation(jing, "MarkerFilter 井");
+
+        List<Stroke> kai = Arrays.asList(
+                line("kai_h1", 108, 110, 158, 110, 0xFF111111),
+                line("kai_h2", 90, 138, 180, 138, 0xFF111111),
+                line("kai_v1", 120, 110, 118, 166, 0xFF111111),
+                line("kai_v2", 148, 110, 148, 166, 0xFF111111));
+        checkAllNonAnnotation(kai, "MarkerFilter 开");
+
+        List<Stroke> gong = Arrays.asList(
+                line("gong_h1", 108, 116, 158, 116, 0xFF111111),
+                line("gong_v1", 120, 100, 120, 140, 0xFF111111),
+                line("gong_v2", 148, 100, 148, 140, 0xFF111111),
+                line("gong_h2", 90, 140, 180, 140, 0xFF111111),
+                line("gong_bl", 122, 148, 108, 166, 0xFF111111),
+                line("gong_br", 146, 148, 162, 166, 0xFF111111));
+        checkAllNonAnnotation(gong, "MarkerFilter 共");
+
+        List<Stroke> ri = Arrays.asList(
+                closedRectStroke("ri_box", 100, 100, 150, 170),
+                line("ri_mid", 108, 135, 142, 135, 0xFF111111));
+        checkAllNonAnnotation(ri, "MarkerFilter 日");
+
+        List<Stroke> tian = Arrays.asList(
+                closedRectStroke("tian_box", 100, 100, 170, 170),
+                line("tian_h", 110, 135, 160, 135, 0xFF111111),
+                line("tian_v", 135, 110, 135, 160, 0xFF111111));
+        checkAllNonAnnotation(tian, "MarkerFilter 田");
+
+        List<Stroke> hui = Arrays.asList(
+                closedRectStroke("hui_outer", 100, 100, 170, 170),
+                closedRectStroke("hui_inner", 118, 118, 152, 152));
+        checkAllNonAnnotation(hui, "MarkerFilter 回");
+
+        List<Stroke> guo = Arrays.asList(
+                closedRectStroke("guo_box", 100, 100, 176, 176),
+                line("guo_h1", 118, 118, 158, 118, 0xFF111111),
+                line("guo_h2", 122, 138, 154, 138, 0xFF111111),
+                line("guo_v", 138, 118, 138, 158, 0xFF111111),
+                line("guo_h3", 114, 158, 162, 158, 0xFF111111),
+                line("guo_dot", 150, 144, 156, 152, 0xFF111111));
+        checkAllNonAnnotation(guo, "MarkerFilter 国");
+
+        // Converter.convertLine must pass all strokes of 土/旦/井/田/国 to recognizer with no residual ink.
+        List<List<Stroke>> singleCharGroups = Arrays.asList(tu, dan, jing, tian, guo);
+        String[] singleCharTexts = new String[]{"土", "旦", "井", "田", "国"};
+        for (int i = 0; i < singleCharGroups.size(); i++) {
+            List<Stroke> chStrokes = singleCharGroups.get(i);
+            Fixture cf = new Fixture(chStrokes, 0, chStrokes.size() - 1);
+            cf.recText = singleCharTexts[i];
+            Converter.Outcome co = cf.run();
+            check(co.converted && !co.failed,
+                    "convertLine " + singleCharTexts[i] + ": converts cleanly");
+            checkEq(co.removed, chStrokes.size(),
+                    "convertLine " + singleCharTexts[i] + ": removes all strokes (no residual ink)");
+            check(cf.calls.contains("recognize:" + chStrokes.size()),
+                    "convertLine " + singleCharTexts[i] + ": all strokes passed to recognizer");
+        }
+
+        // 4. MarkerFilter negative regressions: multi-char underline, strikethrough, circle, scribble.
+        // (a) 2-char underline
+        List<Stroke> twoCharUnderline = new ArrayList<Stroke>();
+        twoCharUnderline.addAll(makeCharBox("u0", 100f, 100f, 60f, 70f));
+        twoCharUnderline.addAll(makeCharBox("u1", 190f, 100f, 60f, 70f));
+        Stroke underline2 = line("underline2", 90f, 198f, 260f, 198f, 0xFF111111);
+        twoCharUnderline.add(underline2);
+        List<List<Geom.Point>> ul2Pts = pointsOf(twoCharUnderline);
+        check(MarkerFilter.isAnnotation(underline2.pts, ul2Pts),
+                "MarkerFilter: 2-char underline detected as annotation");
+        for (int i = 0; i < twoCharUnderline.size() - 1; i++) {
+            check(!MarkerFilter.isAnnotation(ul2Pts.get(i), ul2Pts),
+                    "MarkerFilter: 2-char underline keeps text stroke " + i);
+        }
+        Fixture ulFix = new Fixture(twoCharUnderline, 0, 2, 3, 5);
+        ulFix.recText = "工工";
+        Converter.Outcome ulOut = ulFix.run();
+        check(ulOut.converted && ulOut.removed == 6,
+                "convertLine underline: converts text strokes only");
+        check(ulFix.page.objects.contains(underline2),
+                "convertLine underline: preserves underline annotation ink");
+
+        // (b) 3-char strikethrough
+        List<Stroke> threeCharStrike = new ArrayList<Stroke>();
+        threeCharStrike.addAll(makeCharBox("s0", 100f, 100f, 60f, 70f));
+        threeCharStrike.addAll(makeCharBox("s1", 190f, 100f, 60f, 70f));
+        threeCharStrike.addAll(makeCharBox("s2", 280f, 100f, 60f, 70f));
+        Stroke strike3 = line("strike3", 85f, 135f, 355f, 135f, 0xFF111111);
+        threeCharStrike.add(strike3);
+        List<List<Geom.Point>> st3Pts = pointsOf(threeCharStrike);
+        check(MarkerFilter.isAnnotation(strike3.pts, st3Pts),
+                "MarkerFilter: 3-char strikethrough detected as annotation");
+        for (int i = 0; i < threeCharStrike.size() - 1; i++) {
+            check(!MarkerFilter.isAnnotation(st3Pts.get(i), st3Pts),
+                    "MarkerFilter: 3-char strikethrough keeps text stroke " + i);
+        }
+        Fixture stFix = new Fixture(threeCharStrike, 0, 2, 3, 5, 6, 8);
+        stFix.recText = "工工工";
+        Converter.Outcome stOut = stFix.run();
+        check(stOut.converted && stOut.removed == 9,
+                "convertLine strikethrough: converts text strokes only");
+        check(stFix.page.objects.contains(strike3),
+                "convertLine strikethrough: preserves strikethrough annotation ink");
+
+        // (c) 2-char circle
+        List<Stroke> twoCharCircle = new ArrayList<Stroke>();
+        twoCharCircle.addAll(makeCharBox("c0", 100f, 100f, 60f, 70f));
+        twoCharCircle.addAll(makeCharBox("c1", 190f, 100f, 60f, 70f));
+        Stroke circle2 = closedRectStroke("circle2", 85f, 85f, 265f, 185f);
+        twoCharCircle.add(circle2);
+        List<List<Geom.Point>> cir2Pts = pointsOf(twoCharCircle);
+        check(MarkerFilter.isAnnotation(circle2.pts, cir2Pts),
+                "MarkerFilter: 2-char circle detected as annotation");
+        for (int i = 0; i < twoCharCircle.size() - 1; i++) {
+            check(!MarkerFilter.isAnnotation(cir2Pts.get(i), cir2Pts),
+                    "MarkerFilter: 2-char circle keeps text stroke " + i);
+        }
+        Fixture cirFix = new Fixture(twoCharCircle, 0, 2, 3, 5);
+        cirFix.recText = "工工";
+        Converter.Outcome cirOut = cirFix.run();
+        check(cirOut.converted && cirOut.removed == 6,
+                "convertLine circle: converts text strokes only");
+        check(cirFix.page.objects.contains(circle2),
+                "convertLine circle: preserves circle annotation ink");
+
+        // (d) High-reversal scribble stroke
+        List<Geom.Point> scribble = Arrays.asList(
+                new Geom.Point(100, 120), new Geom.Point(200, 125),
+                new Geom.Point(100, 130), new Geom.Point(200, 135),
+                new Geom.Point(100, 140), new Geom.Point(200, 145),
+                new Geom.Point(100, 150), new Geom.Point(200, 155));
+        List<List<Geom.Point>> scribbleGroup = new ArrayList<List<Geom.Point>>();
+        scribbleGroup.add(scribble);
+        scribbleGroup.add(line("sc_ref", 110, 110, 170, 165, 0xFF111111).pts);
+        check(MarkerFilter.isAnnotation(scribble, scribbleGroup),
+                "MarkerFilter: high-reversal scribble detected as annotation");
     }
 }
