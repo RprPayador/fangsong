@@ -48,6 +48,7 @@ import com.ruisui.fangsong.core.ToolbarThemeSpec;
 import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.Geom;
 import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
+import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.BrushProfile;
 import com.ruisui.fangsong.core.FormulaTracer;
 import com.ruisui.fangsong.core.SelectionBatch;
@@ -193,6 +194,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static volatile Bitmap toolbarIconDarkBitmap;
     static final ToolbarThemeSpec.IconLoadGate toolbarIconLoadGate =
             new ToolbarThemeSpec.IconLoadGate();
+    static final FaultLogPolicy toolbarIconDecodeLog = new FaultLogPolicy();
+    static final FaultLogPolicy toolbarPresenterLog = new FaultLogPolicy();
+    static final FaultLogPolicy selectionTypeProbeLog = new FaultLogPolicy();
+    static final FaultLogPolicy toolbarLayoutLog = new FaultLogPolicy();
+    static final FaultLogPolicy toolbarRefreshLog = new FaultLogPolicy();
     static final String TOOLBAR_ENTRY_TAG = "fangsong_selection_entry";
     static final String TOOLBAR_MAIN_TAG = "fangsong_entry_main";
     static final String TOOLBAR_DETAIL_TAG = "fangsong_entry_detail";
@@ -317,7 +323,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeStream(in, null, opts);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (toolbarIconDecodeLog.shouldLog()) {
+                log("toolbar: icon decode failed asset=" + assetPath
+                        + " err=" + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + toolbarIconDecodeLog.occurrences());
+            }
             return null;
         } finally {
             if (in != null) try { in.close(); } catch (Throwable ignored) {}
@@ -2184,7 +2195,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
                 fallbackToolbarPresenterRef = ref;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (toolbarPresenterLog.shouldLog()) {
+                log("toolbar: presenter capture failed err="
+                        + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + toolbarPresenterLog.occurrences());
+            }
+        }
     }
 
     private static Object resolveActiveToolbarPresenterLocked() {
@@ -2217,7 +2234,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (info == null) return;
             int type = XposedHelpers.getIntField(info, "type");
             if (type != nativeSelectionType) updateNativeSelectionType(type);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (selectionTypeProbeLog.shouldLog()) {
+                log("selection: native-tool probe failed err="
+                        + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + selectionTypeProbeLog.occurrences());
+            }
+        }
     }
 
     /** Hooks the ordering owner so the entry joins the real toolbar chain. */
@@ -2540,7 +2563,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     try {
                         invokePublicNoArg(manager, "updateGapMargin");
                     } catch (Throwable t) {
-                        logT("toolbar rechain updateGapMargin", t);
+                        if (toolbarLayoutLog.shouldLog()) {
+                            logT("toolbar rechain updateGapMargin", t);
+                        }
                     }
                 }
                 Boolean containerDark = detectDarkToolbarFromContainer(container);
@@ -2775,7 +2800,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 try {
                     invokePublicNoArg(manager, "updateGapMargin");
                 } catch (Throwable t) {
-                    logT("toolbar updateGapMargin", t);
+                    if (toolbarLayoutLog.shouldLog()) {
+                        logT("toolbar updateGapMargin", t);
+                    }
                 }
             }
         }
@@ -3406,7 +3433,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 });
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (toolbarRefreshLog.shouldLog()) {
+                log("toolbar: button refresh dispatch failed err="
+                        + FaultLogPolicy.safeExceptionName(t)
+                        + " count=" + toolbarRefreshLog.occurrences());
+            }
+        }
     }
 
     private static void updateToolbarButtonTextsLocked() {
@@ -3427,7 +3460,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 View detailV = entry.findViewWithTag(TOOLBAR_DETAIL_TAG);
                 applyToolbarEntryStyle(mainV instanceof TextView ? (TextView) mainV : null,
                         detailV instanceof TextView ? (TextView) detailV : null);
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (toolbarRefreshLog.shouldLog()) {
+                    log("toolbar: button style refresh failed err="
+                            + FaultLogPolicy.safeExceptionName(t)
+                            + " count=" + toolbarRefreshLog.occurrences());
+                }
+            }
         }
     }
 
@@ -3436,6 +3475,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean changed = !next.equals(selectionMode);
         boolean wasArea = SelectionMode.isAreaMode(selectionMode);
         boolean nowArea = SelectionMode.isAreaMode(next);
+        boolean restoreAuto = false;
         if (nowArea && !wasArea) {
             // Remember the user's auto preference so turning the switch off
             // restores exactly the previous behaviour instead of enabling auto.
@@ -3444,13 +3484,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } else if (wasArea && !nowArea) {
             // Cold start in area mode never saw the transition, so fall back to
             // the persisted auto preference rather than the process default.
-            if (!autoRestoreCaptured) {
-                if (appCtx != null) {
-                    try {
-                        autoEnabledBeforeArea = appCtx
-                                .getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                                .getBoolean("auto", autoEnabledBeforeArea);
-                    } catch (Throwable ignored) {}
+            if (autoRestoreCaptured) {
+                restoreAuto = true;
+            } else if (appCtx != null) {
+                try {
+                    autoEnabledBeforeArea = appCtx
+                            .getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                            .getBoolean("auto", autoEnabled);
+                    restoreAuto = true;
+                } catch (Throwable t) {
+                    log("selection: prefs read auto failed err="
+                            + FaultLogPolicy.safeExceptionName(t)
+                            + "; keeping auto=" + autoEnabled);
                 }
             }
         }
@@ -3460,7 +3505,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
         saveStringLocked("selectionMode", selectionMode);
         if (nowArea) warmOcrForAreaLocked();
         if (!nowArea && wasArea) {
-            autoEnabled = autoEnabledBeforeArea;
+            if (restoreAuto) {
+                autoEnabled = autoEnabledBeforeArea;
+            }
             autoRestoreCaptured = false;
         }
         cancelPendingSelectionLocked();
@@ -3645,11 +3692,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (SamsungBridge.isStroke(o)) strokeCount++;
         }
         List<?> live = null;
+        boolean liveReadFailed = false;
+        String liveReadError = "";
         if (pageObj != null) {
             try {
                 Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);
                 if (v instanceof List) live = (List<?>) v;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                liveReadFailed = true;
+                liveReadError = FaultLogPolicy.safeExceptionName(t);
+                log("selection: getObjectList failed err=" + liveReadError);
+            }
         }
         SelectionBinding.Result binding = SelectionBinding.resolve(
                 selected, live, SELECTION_KEY_OF);
@@ -3669,11 +3722,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean sameActive = trackedActive || liveSameSpreadPage;
         SelectionPolicy.Observation obs = new SelectionPolicy.Observation(
                 mode, typeName, pageNorm.distinctCount, selected.size(), strokeCount,
-                sameActive, allLive, distinct);
+                sameActive, allLive, distinct, liveReadFailed);
         String rejected = SelectionPolicy.check(obs);
         if (rejected != null) {
-            String extra = "contains-non-stroke".equals(rejected)
-                    ? " nonStrokeClasses=" + nonStrokeClassSummary(selected) : "";
+            String extra = "";
+            if ("contains-non-stroke".equals(rejected)) {
+                extra = " nonStrokeClasses=" + nonStrokeClassSummary(selected);
+            } else if ("page-object-list-failed".equals(rejected)) {
+                extra = " err=" + liveReadError;
+            }
             log("selection: action rejected reason=" + rejected + " mode=" + mode
                     + " type=" + typeName + " pages=" + pages.size()
                     + " pagesDistinct=" + pageNorm.distinctCount
@@ -3866,11 +3923,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
         // a numbered CJK line, not an expression. HME must not rewrite it.
         if (mathContext) {
             String reading = "";
+            boolean hwrFailed = false;
+            String hwrError = "";
             try {
                 Converter.Recognition r = recognizeStrokes(new ArrayList<Object>(all));
                 if (r != null && r.text != null) reading = r.text;
-            } catch (Throwable ignored) {
-                reading = "";
+            } catch (Throwable t) {
+                hwrFailed = true;
+                hwrError = FaultLogPolicy.safeExceptionName(t);
+            }
+            if (hwrFailed) {
+                selectionGroupHasMath = false;
+                selectionGroupIsMath = false;
+                selectionGroupIsText = false;
+                log("selection: group hwr failed err=" + hwrError
+                        + " objects=" + points.size()
+                        + " rows=" + rows
+                        + " bound=" + probe.boundCount);
+                return SelectionBatch.Plan.failure("hwr-failed");
             }
             boolean textDominant = SelectionMath.textDominantReading(
                     reading, points, probe.protect);
@@ -4461,14 +4531,31 @@ public class FangSongModule implements IXposedHookLoadPackage {
             out.end = new int[len];
             Method gs = res.getClass().getMethod("getStartStrokeIndex", int.class);
             Method ge = res.getClass().getMethod("getEndStrokeIndex", int.class);
-            StringBuilder map = new StringBuilder();
+            int startIndexFailures = 0;
+            int endIndexFailures = 0;
+            String firstIndexErr = null;
             for (int i = 0; i < len; i++) {
                 int s = -1, e = -1;
-                try { s = (Integer) gs.invoke(res, i); } catch (Throwable ignored) {}
-                try { e = (Integer) ge.invoke(res, i); } catch (Throwable ignored) {}
+                try {
+                    s = (Integer) gs.invoke(res, i);
+                } catch (Throwable t) {
+                    startIndexFailures++;
+                    if (firstIndexErr == null) firstIndexErr = FaultLogPolicy.safeExceptionName(t);
+                }
+                try {
+                    e = (Integer) ge.invoke(res, i);
+                } catch (Throwable t) {
+                    endIndexFailures++;
+                    if (firstIndexErr == null) firstIndexErr = FaultLogPolicy.safeExceptionName(t);
+                }
                 out.start[i] = s;
                 out.end[i] = e;
-                map.append(i).append(":").append(out.text.charAt(i)).append("=").append(s).append("-").append(e).append(" ");
+            }
+            if (startIndexFailures > 0 || endIndexFailures > 0) {
+                log("recog: stroke-index reflection failed startErr=" + startIndexFailures
+                        + " endErr=" + endIndexFailures
+                        + " chars=" + len
+                        + " err=" + firstIndexErr);
             }
             log("recog: added=" + added + " textLen=" + out.text.length()
                     + " mappedChars=" + len);

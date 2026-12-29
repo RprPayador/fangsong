@@ -107,6 +107,8 @@ public final class CoreTests {
         testGlyphStreamReader();
         testGlyphLruCache();
         testGlyphPrewarmCoordinator();
+        testFaultLogPolicy();
+        testSelectionFailureStateDistinction();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -10013,5 +10015,115 @@ public final class CoreTests {
         checkEq(BrushProfile.dominantPenName(Arrays.asList(
                 "Pencil", "BrushPen", "Calligraphy")),
                 "Calligraphy", "dominantPenName: all counts equal keeps last candidate");
+    }
+
+    private static void testFaultLogPolicy() {
+        // 1. First log, periodic backoff, and upper-limit protection.
+        FaultLogPolicy policy = new FaultLogPolicy(4, 3);
+        checkEq(policy.occurrences(), 0, "fault log initial occurrences");
+        checkEq(policy.loggedCount(), 0, "fault log initial logged");
+        check(!policy.isLimitReached(), "fault log initial not at limit");
+
+        check(policy.shouldLog(), "fault log emits on first occurrence");
+        checkEq(policy.occurrences(), 1, "fault log occurrences=1");
+        checkEq(policy.loggedCount(), 1, "fault log logged=1");
+
+        check(!policy.shouldLog(), "fault log suppresses occurrence 2");
+        check(!policy.shouldLog(), "fault log suppresses occurrence 3");
+        check(policy.shouldLog(), "fault log emits on interval occurrence 4");
+        checkEq(policy.loggedCount(), 2, "fault log logged=2");
+
+        check(!policy.shouldLog(), "fault log suppresses occurrence 5");
+        check(!policy.shouldLog(), "fault log suppresses occurrence 6");
+        check(!policy.shouldLog(), "fault log suppresses occurrence 7");
+        check(policy.shouldLog(), "fault log emits on interval occurrence 8 (reaches cap)");
+        checkEq(policy.loggedCount(), 3, "fault log logged=3");
+        check(policy.isLimitReached(), "fault log reached maxLogs cap");
+
+        for (int i = 0; i < 100; i++) {
+            check(!policy.shouldLog(), "fault log stays silent after cap (" + i + ")");
+        }
+        checkEq(policy.loggedCount(), 3, "fault log loggedCount remains capped");
+        checkEq(policy.occurrences(), 108, "fault log still tracks total occurrences");
+
+        // 2. Non-positive constructor bounds clamp safely to 1.
+        FaultLogPolicy clamped = new FaultLogPolicy(0, 0);
+        check(clamped.shouldLog(), "clamped policy emits once");
+        check(!clamped.shouldLog(), "clamped policy stops at maxLogs=1");
+        check(clamped.isLimitReached(), "clamped policy reaches limit after 1");
+
+        // 3. Exception name sanitization and root-cause extraction.
+        checkEq(FaultLogPolicy.safeExceptionName(null), "unknown", "safeExceptionName null");
+        checkEq(FaultLogPolicy.safeExceptionName(new IllegalStateException("user secret 汉字")),
+                "IllegalStateException", "safeExceptionName strips message and user text");
+        checkEq(FaultLogPolicy.safeExceptionName(new IllegalStateException("msg"), 10),
+                "IllegalSta", "safeExceptionName truncates to maxLen");
+
+        Exception leaf = new IllegalArgumentException("bad");
+        Exception mid = new RuntimeException("wrap", leaf);
+        Exception top = new Exception("outer", mid);
+        checkEq(FaultLogPolicy.safeRootCauseName(top, 36), "IllegalArgumentException",
+                "safeRootCauseName unwraps nested cause");
+        checkEq(FaultLogPolicy.safeRootCauseName(null, 36), "unknown",
+                "safeRootCauseName handles null");
+        checkEq(FaultLogPolicy.safeRootCauseName(leaf, 8), "IllegalA",
+                "safeRootCauseName enforces maxLen");
+    }
+
+    private static void testSelectionFailureStateDistinction() {
+        // 1. SelectionPolicy distinguishes getObjectList reflection failure from
+        //    object-not-on-live-page and page-not-active.
+        SelectionPolicy.Observation liveReadFail = new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE, 1, 2, 2,
+                false, false, 0, true);
+        checkEq(SelectionPolicy.check(liveReadFail), "page-object-list-failed",
+                "SelectionPolicy reports page-object-list-failed when getObjectList throws");
+
+        SelectionPolicy.Observation notLive = new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE, 1, 2, 2,
+                true, false, 0, false);
+        checkEq(SelectionPolicy.check(notLive), "object-not-on-live-page",
+                "SelectionPolicy still reports object-not-on-live-page when live list succeeded");
+
+        SelectionPolicy.Observation valid = new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE, 1, 2, 2,
+                true, true, 2, false);
+        checkEq(SelectionPolicy.check(valid), null,
+                "SelectionPolicy accepts valid selection when liveListReadFailed=false");
+
+        // 2. SelectionBatch aborts cleanly without touching the page when planGroup
+        //    reports an explicit HWR failure instead of treating it as empty text.
+        final ArrayList<String> pageObjects = new ArrayList<String>(Arrays.asList("s1", "s2"));
+        final int[] mutCount = new int[]{0};
+        Replacement.PageOps<String> pageOps = new Replacement.PageOps<String>() {
+            @Override public boolean append(String obj) {
+                mutCount[0]++;
+                return pageObjects.add(obj);
+            }
+            @Override public boolean remove(String obj) {
+                mutCount[0]++;
+                return pageObjects.remove(obj);
+            }
+        };
+        SelectionBatch.Planner<String> failingHwrPlanner = new SelectionBatch.Planner<String>() {
+            @Override public SelectionBatch.Plan<String> planGroup(List<String> selected) {
+                return SelectionBatch.Plan.failure("hwr-failed");
+            }
+            @Override public SelectionBatch.Plan<String> planLine(List<String> line) {
+                throw new AssertionError("planLine must not run after group hwr-failed");
+            }
+        };
+        Geom.BoxOf<String> boxOf = new Geom.BoxOf<String>() {
+            @Override public Geom.Box boxOf(String o) {
+                return new Geom.Box(0f, 0f, 50f, 50f);
+            }
+        };
+        SelectionBatch.Result<String> res = SelectionBatch.convert(
+                new ArrayList<String>(pageObjects), failingHwrPlanner, boxOf, pageOps, null);
+        check(!res.ok, "SelectionBatch fails when group HWR fails");
+        checkEq(res.error, "group-not-convertible:hwr-failed",
+                "SelectionBatch propagates explicit group hwr-failed reason");
+        checkEq(mutCount[0], 0, "SelectionBatch leaves original strokes untouched on hwr-failed");
+        checkEq(pageObjects.size(), 2, "original page objects preserved");
     }
 }
