@@ -115,6 +115,7 @@ public final class CoreTests {
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
         testMarkerFilterScaleAndGlyphAspect();
+        testSpatialGroupsLeadingDotGuard();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -11250,5 +11251,170 @@ public final class CoreTests {
         scribbleGroup.add(line("sc_ref", 110, 110, 170, 165, 0xFF111111).pts);
         check(MarkerFilter.isAnnotation(scribble, scribbleGroup),
                 "MarkerFilter: high-reversal scribble detected as annotation");
+    }
+
+    private static List<Geom.Point> strokeFromBox(Geom.Box box) {
+        return Arrays.asList(
+                new Geom.Point(box.left, box.top),
+                new Geom.Point(box.right, box.bottom));
+    }
+
+    private static void testSpatialGroupsLeadingDotGuard() {
+        Geom.BoxOf<Geom.Box> idBox = new Geom.BoxOf<Geom.Box>() {
+            public Geom.Box boxOf(Geom.Box item) { return item; }
+        };
+
+        // 1. 文/亠：顶笔短点接长横画，应保持 1 组。
+        List<Geom.Box> wenTop = Arrays.asList(
+                new Geom.Box(144, 100, 156, 118),
+                new Geom.Box(100, 128, 200, 134));
+        checkEq(Geom.splitSpatialGroups(wenTop, idBox).size(), 1,
+                "行首点起笔：文/亠 顶笔接横画应保持 1 组");
+
+        List<Geom.Box> wenFull = Arrays.asList(
+                new Geom.Box(144, 100, 156, 118),
+                new Geom.Box(100, 128, 200, 134),
+                new Geom.Box(115, 136, 175, 198),
+                new Geom.Box(120, 140, 195, 198));
+        checkEq(Geom.splitSpatialGroups(wenFull, idBox).size(), 1,
+                "行首点起笔：完整汉字 文 应保持 1 组");
+
+        // 2. 字/宀：顶笔短点接左点（水平负重叠）与横钩，应保持 1 组。
+        List<Geom.Box> ziRoof = Arrays.asList(
+                new Geom.Box(145, 100, 155, 115),
+                new Geom.Box(102, 120, 112, 142),
+                new Geom.Box(108, 118, 198, 138));
+        checkEq(Geom.splitSpatialGroups(ziRoof, idBox).size(), 1,
+                "行首点起笔：字/宀 顶笔接左点与横钩应保持 1 组");
+
+        List<Geom.Box> ziFull = Arrays.asList(
+                new Geom.Box(145, 100, 155, 115),
+                new Geom.Box(102, 120, 112, 142),
+                new Geom.Box(108, 118, 198, 138),
+                new Geom.Box(122, 146, 178, 156),
+                new Geom.Box(148, 154, 156, 198),
+                new Geom.Box(112, 168, 188, 176));
+        checkEq(Geom.splitSpatialGroups(ziFull, idBox).size(), 1,
+                "行首点起笔：完整汉字 字 应保持 1 组");
+
+        // 3. 法/氵：第一点接第二点与第三笔提画，以及完整 法 字，均应保持 1 组。
+        List<Geom.Box> waterRadical = Arrays.asList(
+                new Geom.Box(105, 105, 120, 118),
+                new Geom.Box(100, 138, 115, 150),
+                new Geom.Box(102, 165, 125, 195));
+        checkEq(Geom.splitSpatialGroups(waterRadical, idBox).size(), 1,
+                "行首点起笔：氵 三笔单独书写应保持 1 组");
+
+        List<Geom.Box> faFull = Arrays.asList(
+                new Geom.Box(105, 105, 120, 118),
+                new Geom.Box(100, 138, 115, 150),
+                new Geom.Box(102, 165, 125, 195),
+                new Geom.Box(135, 122, 192, 130),
+                new Geom.Box(160, 102, 168, 152),
+                new Geom.Box(130, 150, 198, 158),
+                new Geom.Box(136, 158, 190, 194));
+        checkEq(Geom.splitSpatialGroups(faFull, idBox).size(), 1,
+                "行首点起笔：完整汉字 法 应保持 1 组");
+
+        // 4. 广 与多点起笔字（兴、学）连续三点起笔应保持 1 组。
+        List<Geom.Box> guangChar = Arrays.asList(
+                new Geom.Box(146, 100, 156, 116),
+                new Geom.Box(104, 122, 198, 130),
+                new Geom.Box(104, 128, 118, 198));
+        checkEq(Geom.splitSpatialGroups(guangChar, idBox).size(), 1,
+                "行首点起笔：广 字应保持 1 组");
+
+        List<Geom.Box> xingChar = Arrays.asList(
+                new Geom.Box(110, 102, 122, 118),
+                new Geom.Box(144, 100, 156, 116),
+                new Geom.Box(178, 102, 192, 120),
+                new Geom.Box(100, 132, 200, 140),
+                new Geom.Box(115, 156, 142, 196),
+                new Geom.Box(158, 156, 188, 196));
+        checkEq(Geom.splitSpatialGroups(xingChar, idBox).size(), 1,
+                "多点起笔：兴 连续三点起笔应保持 1 组");
+
+        List<Geom.Box> xueChar = Arrays.asList(
+                new Geom.Box(112, 100, 124, 114),
+                new Geom.Box(144, 100, 156, 114),
+                new Geom.Box(176, 102, 190, 118),
+                new Geom.Box(102, 122, 112, 140),
+                new Geom.Box(108, 120, 198, 138),
+                new Geom.Box(122, 146, 178, 156),
+                new Geom.Box(148, 154, 156, 198),
+                new Geom.Box(110, 168, 190, 176));
+        checkEq(Geom.splitSpatialGroups(xueChar, idBox).size(), 1,
+                "多点起笔：学 连续三点与宝盖起笔应保持 1 组");
+
+        // 5. 小字号正常手写（40px 字高）：单行点起笔不误拆，两行正常切分为 2 组。
+        List<Geom.Box> smallRow1 = Arrays.asList(
+                new Geom.Box(117, 100, 123, 107),
+                new Geom.Box(100, 111, 140, 114),
+                new Geom.Box(105, 114, 132, 140),
+                new Geom.Box(108, 114, 138, 140),
+                new Geom.Box(152, 102, 188, 108),
+                new Geom.Box(168, 104, 172, 138),
+                new Geom.Box(150, 134, 190, 140));
+        checkEq(Geom.splitSpatialGroups(smallRow1, idBox).size(), 1,
+                "小字号手写（40px）：行首点起笔单行不应误拆");
+
+        List<Geom.Box> smallTwoRows = new ArrayList<Geom.Box>(smallRow1);
+        // 第二行位于 y = 175..215（行距 35px），同样以点起笔汉字开头。
+        smallTwoRows.add(new Geom.Box(117, 175, 123, 182));
+        smallTwoRows.add(new Geom.Box(101, 184, 105, 193));
+        smallTwoRows.add(new Geom.Box(103, 183, 139, 191));
+        smallTwoRows.add(new Geom.Box(110, 195, 135, 215));
+        smallTwoRows.add(new Geom.Box(152, 177, 188, 183));
+        smallTwoRows.add(new Geom.Box(150, 209, 190, 215));
+        List<List<Geom.Box>> smallSplit = Geom.splitSpatialGroups(smallTwoRows, idBox);
+        checkEq(smallSplit.size(), 2, "小字号手写（40px）：两行应正常切分为 2 组");
+        if (smallSplit.size() == 2) {
+            checkEq(smallSplit.get(0).size(), 7, "小字号手写（40px）：第 1 行笔画数正确");
+            checkEq(smallSplit.get(1).size(), 6, "小字号手写（40px）：第 2 行笔画数正确");
+        }
+
+        // 6. 两行均以点起笔汉字开头：标准行距 80px 与紧凑行距 55px 均准确拆分为 2 组。
+        List<Geom.Box> twoDotRowsGap80 = new ArrayList<Geom.Box>(wenFull);
+        twoDotRowsGap80.add(new Geom.Box(105, 278, 120, 291));
+        twoDotRowsGap80.add(new Geom.Box(100, 311, 115, 323));
+        twoDotRowsGap80.add(new Geom.Box(102, 338, 125, 368));
+        twoDotRowsGap80.add(new Geom.Box(135, 295, 192, 303));
+        twoDotRowsGap80.add(new Geom.Box(160, 278, 168, 325));
+        twoDotRowsGap80.add(new Geom.Box(130, 323, 198, 331));
+        List<List<Geom.Box>> splitGap80 = Geom.splitSpatialGroups(twoDotRowsGap80, idBox);
+        checkEq(splitGap80.size(), 2, "双行点起笔（标准行距 80px）：应拆分为 2 组");
+        if (splitGap80.size() == 2) {
+            checkEq(splitGap80.get(0).size(), 4, "双行点起笔（标准行距 80px）：第 1 行笔画数正确");
+            checkEq(splitGap80.get(1).size(), 6, "双行点起笔（标准行距 80px）：第 2 行笔画数正确");
+        }
+
+        List<Geom.Box> twoDotRowsGap55 = new ArrayList<Geom.Box>(wenFull);
+        // 第 1 行 bottom = 198，第 2 行 top = 253（行距 55px）。
+        twoDotRowsGap55.add(new Geom.Box(145, 253, 155, 268));
+        twoDotRowsGap55.add(new Geom.Box(102, 273, 112, 295));
+        twoDotRowsGap55.add(new Geom.Box(108, 271, 198, 291));
+        twoDotRowsGap55.add(new Geom.Box(122, 299, 178, 309));
+        twoDotRowsGap55.add(new Geom.Box(148, 307, 156, 351));
+        List<List<Geom.Box>> splitGap55 = Geom.splitSpatialGroups(twoDotRowsGap55, idBox);
+        checkEq(splitGap55.size(), 2, "双行点起笔（紧凑行距 55px）：应拆分为 2 组");
+        if (splitGap55.size() == 2) {
+            checkEq(splitGap55.get(0).size(), 4, "双行点起笔（紧凑行距 55px）：第 1 行笔画数正确");
+            checkEq(splitGap55.get(1).size(), 5, "双行点起笔（紧凑行距 55px）：第 2 行笔画数正确");
+        }
+
+        // 7. 链路集成验证：SelectionMath.spatialRows 与 OcrPrefetchPlanner.plan 对行首点起笔单行返回 1 行。
+        List<List<Geom.Point>> leadingDotLineStrokes = new ArrayList<List<Geom.Point>>();
+        for (Geom.Box b : faFull) {
+            leadingDotLineStrokes.add(strokeFromBox(b));
+        }
+        // 在同一行右侧续写一个常规汉字，模拟真实词语（如“法制”）。
+        leadingDotLineStrokes.add(strokeFromBox(new Geom.Box(220, 110, 300, 118)));
+        leadingDotLineStrokes.add(strokeFromBox(new Geom.Box(256, 102, 264, 196)));
+        leadingDotLineStrokes.add(strokeFromBox(new Geom.Box(222, 150, 298, 158)));
+        checkEq(SelectionMath.spatialRows(leadingDotLineStrokes), 1,
+                "SelectionMath.spatialRows：行首点起笔单行应返回 1 行");
+        List<LineImage> prefetched = OcrPrefetchPlanner.plan(leadingDotLineStrokes);
+        checkEq(prefetched.size(), 1,
+                "OcrPrefetchPlanner.plan：行首点起笔单行应生成 1 张预取行图");
     }
 }

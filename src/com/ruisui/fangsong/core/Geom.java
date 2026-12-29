@@ -229,39 +229,79 @@ public final class Geom {
     public static <T> List<List<T>> splitSpatialGroups(List<T> items, BoxOf<T> boxOf, float minGap) {
         ArrayList<List<T>> groups = new ArrayList<List<T>>();
         if (items == null || items.isEmpty() || boxOf == null) return groups;
-        ArrayList<T> current = new ArrayList<T>();
-        ArrayList<Float> centers = new ArrayList<Float>(); // sorted, for local median
-        ArrayList<Float> sizes = new ArrayList<Float>();   // sorted, max(w,h)
-        ArrayList<Box> recent = new ArrayList<Box>();
-        Box lineBounds = null;
+        // 线性预扫描整批有效包围盒，提取非短点笔画上四分位数作为稳健批次尺度先验。
+        ArrayList<T> validItems = new ArrayList<T>(items.size());
+        ArrayList<Box> validBoxes = new ArrayList<Box>(items.size());
+        ArrayList<Float> allSizes = new ArrayList<Float>(items.size());
+        ArrayList<Float> nonDotSizes = new ArrayList<Float>(items.size());
         for (T item : items) {
             Box b = boxOf.boxOf(item);
             if (b == null || !validBox(b)) continue;
+            validItems.add(item);
+            validBoxes.add(b);
+            float sz = Math.max(b.width(), b.height());
+            allSizes.add(sz);
+            if (sz > MIN_CELL) nonDotSizes.add(sz);
+        }
+        if (validItems.isEmpty()) return groups;
+        ArrayList<Float> scaleSource = nonDotSizes.isEmpty() ? allSizes : nonDotSizes;
+        Collections.sort(scaleSource);
+        float batchScale = Math.max(MIN_CELL, sortedPercentile(scaleSource, 0.75f, MIN_CELL));
+        float safeMinGap = (finite(minGap) && minGap > 0f) ? minGap : 0f;
+
+        ArrayList<T> current = new ArrayList<T>();
+        ArrayList<Float> centers = new ArrayList<Float>(); // 已排序，用于局部中心中位数
+        ArrayList<Float> sizes = new ArrayList<Float>();   // 已排序，记录 max(w, h)
+        ArrayList<Box> recent = new ArrayList<Box>();
+        Box lineBounds = null;
+        for (int i = 0; i < validItems.size(); i++) {
+            T item = validItems.get(i);
+            Box b = validBoxes.get(i);
             if (!current.isEmpty() && lineBounds != null) {
                 float lineCy = sortedMedian(centers, b.centerY());
                 float lineSize = Math.max(MIN_CELL, sortedMedian(sizes, MIN_CELL));
+                float bSize = Math.max(b.width(), b.height());
+                // 行首冷启动窗口（含三点/四点起笔字）融合批次尺度先验与受控的当前笔画尺寸，
+                // 避免首笔短点将有效尺度锚定在 18f，同时防止长页超高分式拉大后续行尺度。
+                boolean coldStart = current.size() <= 3
+                        || (current.size() <= 5 && lineSize <= MIN_CELL * 1.5f);
+                float effectiveScale = lineSize;
+                if (coldStart) {
+                    float priorFloor = Math.max(MIN_CELL, batchScale * 0.80f);
+                    float cappedBSize = Math.min(bSize, Math.max(batchScale * 1.25f, lineSize * 2.0f));
+                    effectiveScale = Math.max(effectiveScale, Math.max(priorFloor, cappedBSize));
+                }
                 float dy = b.centerY() - lineCy;
-                float absDy = Math.abs(dy);
-                float coreTop = lineCy - lineSize * 0.5f;
-                float coreBottom = lineCy + lineSize * 0.5f;
+                float coreTop = lineCy - effectiveScale * 0.5f;
+                float coreBottom = lineCy + effectiveScale * 0.5f;
                 float topGap = b.top - lineBounds.bottom;
                 float bottomGap = lineBounds.top - b.bottom;
                 float coreGap = b.top - coreBottom;
                 float coreAboveGap = coreTop - b.bottom;
-                boolean local = hasLocalContinuity(b, recent, lineSize, minGap);
-                boolean below = dy > lineSize * 0.90f;
-                boolean above = -dy > lineSize * 0.90f;
-                boolean startsLeft = b.centerX() < lineBounds.right - lineSize * 0.50f;
-                boolean farBelow = b.top > coreBottom + Math.max(minGap, lineSize * 0.55f);
-                boolean farAbove = b.bottom < coreTop - Math.max(minGap, lineSize * 0.55f);
-                boolean deepGap = topGap > Math.max(minGap, lineSize * 0.75f);
-                boolean deepAboveGap = bottomGap > Math.max(minGap, lineSize * 0.75f);
+                boolean local = hasLocalContinuity(b, recent, effectiveScale, safeMinGap);
+                boolean below = dy > effectiveScale * 0.90f;
+                boolean above = -dy > effectiveScale * 0.90f;
+                // 回车判定要求当前行已具备有效水平跨度并产生真实垂直核心间隙，
+                // 防止行首窄点在字内左移（如 宀、氵）时被误判为回到左边界。
+                float carriageMinGap = Math.min(CARRIAGE_RETURN_MIN_GAP, safeMinGap * 0.30f);
+                boolean hasLineSpan = lineBounds.width() >= effectiveScale * 1.10f;
+                boolean startsLeft = hasLineSpan
+                        && b.centerX() < lineBounds.right - effectiveScale * 0.50f;
+                boolean carriageReturn = startsLeft
+                        && ((below && coreGap >= carriageMinGap)
+                                || (above && coreAboveGap >= carriageMinGap));
+                boolean farBelow = b.top > coreBottom + Math.max(safeMinGap, effectiveScale * 0.55f);
+                boolean farAbove = b.bottom < coreTop - Math.max(safeMinGap, effectiveScale * 0.55f);
+                boolean deepGap = topGap > Math.max(safeMinGap, effectiveScale * 0.75f);
+                boolean deepAboveGap = bottomGap > Math.max(safeMinGap, effectiveScale * 0.75f);
                 float combinedHeight = Math.max(b.bottom, lineBounds.bottom)
                         - Math.min(b.top, lineBounds.top);
-                boolean coreSeparated = combinedHeight > lineSize * 1.45f
-                        && ((below && coreGap > lineSize * 0.50f)
-                                || (above && coreAboveGap > lineSize * 0.50f));
-                boolean newLine = !local && ((absDy > lineSize * 0.90f && startsLeft)
+                // 叠加与 minGap 挂钩的最小物理间隙下限，防止 5~20px 字内间隙触发误拆。
+                float minCoreGap = Math.max(effectiveScale * 0.50f, safeMinGap * 0.30f);
+                boolean coreSeparated = combinedHeight > effectiveScale * 1.45f
+                        && ((below && coreGap > minCoreGap)
+                                || (above && coreAboveGap > minCoreGap));
+                boolean newLine = !local && (carriageReturn
                         || coreSeparated || farBelow || farAbove || deepGap || deepAboveGap);
                 if (newLine) {
                     groups.add(current);
@@ -284,19 +324,32 @@ public final class Geom {
         return groups;
     }
 
-    private static boolean hasLocalContinuity(Box b, List<Box> recent, float lineSize, float minGap) {
-        float maxGap = Math.min(minGap * 0.60f, lineSize * 0.40f);
-        float maxUnionHeight = lineSize * 1.50f;
+    private static boolean hasLocalContinuity(Box b, List<Box> recent, float effectiveScale, float minGap) {
+        float maxGap = Math.min(minGap * 0.60f, effectiveScale * 0.40f);
+        float maxUnionHeight = effectiveScale * 1.50f;
+        // 允许有限的水平邻近容差（轻微负重叠），保护水平略微错位的字内点画与主笔画。
+        float maxHorizGap = effectiveScale * 0.35f;
         for (int i = recent.size() - 1; i >= 0; i--) {
             Box r = recent.get(i);
             float hOverlap = Math.min(b.right, r.right) - Math.max(b.left, r.left);
-            if (hOverlap <= 0f) continue;
+            if (hOverlap < -maxHorizGap) continue;
             float vGap = Math.max(b.top - r.bottom, r.top - b.bottom);
-            if (vGap <= 0f) return true;
+            if (hOverlap > 0f && vGap <= 0f) return true;
             float unionHeight = Math.max(b.bottom, r.bottom) - Math.min(b.top, r.top);
             if (vGap <= maxGap && unionHeight <= maxUnionHeight) return true;
         }
         return false;
+    }
+
+    private static float sortedPercentile(ArrayList<Float> sorted, float p, float fallback) {
+        if (sorted == null || sorted.isEmpty()) return fallback;
+        int n = sorted.size();
+        if (n == 1) return sorted.get(0);
+        float pos = Math.max(0f, Math.min(1f, p)) * (n - 1);
+        int lo = (int) Math.floor(pos);
+        int hi = Math.min(n - 1, lo + 1);
+        float frac = pos - lo;
+        return sorted.get(lo) * (1f - frac) + sorted.get(hi) * frac;
     }
 
     private static void insertSorted(ArrayList<Float> list, float v) {
