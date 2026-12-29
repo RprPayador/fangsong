@@ -34,6 +34,7 @@ import java.lang.ref.WeakReference;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -139,6 +140,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean mixedEnabled = false;
     static boolean formulaEnabled = false;
     static boolean settingsLoaded = false;
+    private static SharedPreferences.Editor pendingPrefsEditor = null;
     static boolean modifying = false;
     static boolean reg = false;
     static boolean envFailureLogged = false;
@@ -1497,10 +1499,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveAutoLocked(boolean value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putBoolean("auto", value).commit();
-            if (ok) log("setting saved: auto=" + value);
-            else log("setting save failed: auto=" + value);
+            if (pendingPrefsEditor != null) {
+                pendingPrefsEditor.putBoolean("auto", value);
+                return;
+            }
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean("auto", value).apply();
+            log("setting queued: auto=" + value);
         } catch (Throwable t) {
             logT("setting save auto", t);
         }
@@ -1509,9 +1514,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveStringLocked(String key, String value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putString(key, value).commit();
-            log("setting saved: " + key + "=" + value + " ok=" + ok);
+            if (pendingPrefsEditor != null) {
+                pendingPrefsEditor.putString(key, value);
+                return;
+            }
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putString(key, value).apply();
+            log("setting queued: " + key + "=" + value);
         } catch (Throwable t) {
             logT("setting save " + key, t);
         }
@@ -1520,9 +1529,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void saveBoolLocked(String key, boolean value) {
         if (appCtx == null) return;
         try {
-            boolean ok = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
-                    .edit().putBoolean(key, value).commit();
-            log("setting saved: " + key + "=" + value + " ok=" + ok);
+            if (pendingPrefsEditor != null) {
+                pendingPrefsEditor.putBoolean(key, value);
+                return;
+            }
+            appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE)
+                    .edit().putBoolean(key, value).apply();
+            log("setting queued: " + key + "=" + value);
         } catch (Throwable t) {
             logT("setting save " + key, t);
         }
@@ -2917,7 +2930,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 refreshToolbarButtonsLocked();
                 return;
             }
-            saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
             applyConversionSettingsLocked("master");
             if (action == ToolbarEntryModel.Action.OPEN_DETAILS) {
                 showDetailPanelLocked(entry);
@@ -2956,20 +2968,41 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void applyConversionSettingsLocked(String reason) {
         boolean allowed = conversionSettings.conversionAllowed();
         selectionMode = allowed ? conversionSettings.selectionModeKey() : SelectionMode.OFF;
-        saveStringLocked("selectionMode", selectionMode);
         autoEnabled = conversionSettings.runtimeAutoEnabled();
         formulaEnabled = conversionSettings.runtimeFormulaEnabled();
         if (allowed) {
             autoEnabledBeforeArea = autoEnabled;
             autoRestoreCaptured = true;
         }
-        // Persist the user's desired preferences, never the master-off runtime
-        // gate, so a restart with master off cannot erase auto/formula choices.
-        saveAutoLocked(conversionSettings.auto);
-        saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);
-        saveBoolLocked(ConversionSettings.KEY_SELECTION, conversionSettings.selection);
-        saveStringLocked(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred);
-        saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
+        SharedPreferences.Editor batchEditor = null;
+        if (appCtx != null) {
+            try {
+                batchEditor = appCtx.getSharedPreferences("fangsong", Context.MODE_PRIVATE).edit();
+            } catch (Throwable t) {
+                logT("settings batch open", t);
+            }
+        }
+        SharedPreferences.Editor prevEditor = pendingPrefsEditor;
+        if (batchEditor != null) pendingPrefsEditor = batchEditor;
+        try {
+            saveStringLocked("selectionMode", selectionMode);
+            // Persist the user's desired preferences, never the master-off runtime
+            // gate, so a restart with master off cannot erase auto/formula choices.
+            saveAutoLocked(conversionSettings.auto);
+            saveBoolLocked(ConversionSettings.KEY_FORMULA, conversionSettings.formula);
+            saveBoolLocked(ConversionSettings.KEY_SELECTION, conversionSettings.selection);
+            saveStringLocked(ConversionSettings.KEY_PREFERRED, conversionSettings.preferred);
+            saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
+        } finally {
+            pendingPrefsEditor = prevEditor;
+            if (batchEditor != null) {
+                try {
+                    batchEditor.apply();
+                } catch (Throwable t) {
+                    logT("settings batch apply", t);
+                }
+            }
+        }
         if ((allowed && conversionSettings.selection) || "panel-preferred".equals(reason)) {
             applyPreferredSelectionToolLocked();
         }

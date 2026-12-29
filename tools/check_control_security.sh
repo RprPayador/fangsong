@@ -1345,5 +1345,26 @@ on_draw_body = module[on_draw_idx:on_draw_end]
 assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body, \
     "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry (source/static only)")
+# Batch async SharedPreferences.Editor.apply() regression checks.
+save_auto_body = norm(method_body(module, r"private static void saveAutoLocked\(boolean value\)"))
+save_str_body = norm(method_body(module, r"private static void saveStringLocked\(String key, String value\)"))
+save_bool_body = norm(method_body(module, r"private static void saveBoolLocked\(String key, boolean value\)"))
+for name, body in (("saveAutoLocked", save_auto_body),
+                   ("saveStringLocked", save_str_body),
+                   ("saveBoolLocked", save_bool_body)):
+    assert ".commit(" not in body, \
+        "prefs async: " + name + " must not call blocking .commit()"
+    assert ".apply()" in body, \
+        "prefs async: " + name + " must use asynchronous .apply()"
+    assert "pendingPrefsEditor" in body, \
+        "prefs async: " + name + " must write into pendingPrefsEditor when batching"
+assert "pendingPrefsEditor" in apply_body and "finally" in apply_body and ".apply()" in apply_body, \
+    "prefs async: applyConversionSettingsLocked must batch writes via pendingPrefsEditor and apply() in finally"
+master_click_body = norm(method_body(module, r"private static void onToolbarMasterClick\(View clickedView\)"))
+assert "saveBoolLocked(ConversionSettings.KEY_ENABLED" not in master_click_body, \
+    "prefs async: onToolbarMasterClick must not write KEY_ENABLED redundantly before applyConversionSettingsLocked"
+assert 'applyConversionSettingsLocked("master")' in master_click_body, \
+    "prefs async: onToolbarMasterClick must persist settings via applyConversionSettingsLocked"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, batch_async_prefs_apply (source/static only)")
 PY
