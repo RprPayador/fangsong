@@ -4324,6 +4324,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return sb.length() == 0 ? "error" : sb.toString();
     }
 
+    private static byte[] extractFormulaMask(Bitmap bitmap, int bw, int bh) {
+        int[] pixels = new int[bw * bh];
+        bitmap.getPixels(pixels, 0, bw, 0, 0, bw, bh);
+        byte[] mask = new byte[bw * bh];
+        int ink = 0;
+        for (int i = 0; i < pixels.length; i++) {
+            if ((pixels[i] >>> 24) >= 32) {
+                mask[i] = 1;
+                ink++;
+            }
+        }
+        if (ink == 0) throw new IllegalStateException("formula bitmap has no ink");
+        return mask;
+    }
+
     private static List<Object> buildFormulaObjectsLocked(String latex, Geom.Box box, int color)
             throws Exception {
         // Use Samsung's actual LaTeX renderer for the visual result. Its
@@ -4356,20 +4371,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         com.ruisui.fangsong.core.FormulaPlacement.MAX_HEIGHT);
             }
             if (target == null) throw new IllegalStateException("unsafe formula placement");
-            int[] pixels = new int[bw * bh];
-            bitmap.getPixels(pixels, 0, bw, 0, 0, bw, bh);
-            byte[] mask = new byte[bw * bh];
-            int ink = 0;
-            for (int i = 0; i < pixels.length; i++) {
-                if ((pixels[i] >>> 24) >= 32) {
-                    mask[i] = 1;
-                    ink++;
-                }
+            byte[] mask = extractFormulaMask(bitmap, bw, bh);
+            if (!bitmap.isRecycled()) {
+                bitmap.recycle();
             }
-            if (ink == 0) throw new IllegalStateException("formula bitmap has no ink");
+            bitmap = null;
             float penSize = FormulaTracer.clampPenSize(lastFormulaPenSize);
             List<StrokeSpec> specs = FormulaTracer.toStrokeSpecs(
                     FormulaTracer.traceMask(mask, bw, bh), bw, bh, target, color, penSize);
+            mask = null;
             ArrayList<Object> out = new ArrayList<Object>(specs.size());
             int points = 0;
             for (StrokeSpec spec : specs) {
@@ -4388,7 +4398,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     + " bitmap=" + bw + "x" + bh);
             return out;
         } finally {
-            try { bitmap.recycle(); } catch (Throwable ignored) {}
+            if (bitmap != null && !bitmap.isRecycled()) {
+                try { bitmap.recycle(); } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -4403,6 +4415,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         Class<?> rendererClass = Class.forName(
                 "com.samsung.android.sdk.pen.recogengine.hme.SpenHmeRenderer", false, hostCl);
         Object renderer = null;
+        Bitmap bitmap = null;
+        boolean handedOff = false;
         try {
             // Height-driven font size: the renderer lays out LaTeX at a fixed
             // font size, so using the ink width made long formulas explode
@@ -4419,7 +4433,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 throw new IllegalStateException("unsafe formula layout " + s);
             }
             int pad = 8;
-            Bitmap bitmap = Bitmap.createBitmap(s.getWidth() + pad * 2,
+            bitmap = Bitmap.createBitmap(s.getWidth() + pad * 2,
                     s.getHeight() + pad * 2, Bitmap.Config.ARGB_8888);
             Object ok = rendererClass.getMethod("render", Bitmap.class, PointF.class, float.class)
                     .invoke(renderer, bitmap, new PointF(pad, pad), 1f);
@@ -4433,8 +4447,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             log("formula: rendered " + bitmap.getWidth() + "x" + bitmap.getHeight()
                     + " opaque=" + drawn + " font=" + fontSize);
+            handedOff = true;
             return bitmap;
         } finally {
+            if (!handedOff && bitmap != null && !bitmap.isRecycled()) {
+                try { bitmap.recycle(); } catch (Throwable ignored) {}
+            }
             if (renderer != null) {
                 try { rendererClass.getMethod("close").invoke(renderer); } catch (Throwable ignored) {}
             }
