@@ -9,11 +9,13 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Log;
 import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.LineImage;
 import com.ruisui.fangsong.core.OcrClient;
 import com.ruisui.fangsong.core.OcrClientBuffer;
+import com.ruisui.fangsong.core.OcrConnectionState;
 import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrResponse;
 import com.ruisui.fangsong.core.OcrResult;
@@ -50,8 +52,8 @@ final class OcrRemoteClient implements OcrClient {
     private final Context appCtx;
     private final Object lock = new Object();
     private final OcrClientBuffer buffer = new OcrClientBuffer();
-    private final OcrClientBuffer.SessionGuard<OcrConnection, IBinder, IBinder.DeathRecipient>
-            sessionGuard = new OcrClientBuffer.SessionGuard<OcrConnection, IBinder, IBinder.DeathRecipient>();
+    private final OcrConnectionState<OcrConnection, IBinder, IBinder.DeathRecipient>
+            connectionState = new OcrConnectionState<OcrConnection, IBinder, IBinder.DeathRecipient>();
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
     private final ThreadPoolExecutor worker;
 
@@ -76,24 +78,38 @@ final class OcrRemoteClient implements OcrClient {
         }
     }
 
-    /** Starts an explicit bind if not already bound; never blocks. */
+    /** 发起或按超时策略恢复跨进程绑定；所有系统绑定/解绑调用均在锁外执行且永不阻塞主线程。 */
     void ensureBound() {
+        if (appCtx == null) return;
+        final long nowMs = SystemClock.elapsedRealtime();
+        final OcrConnection candidate;
+        final OcrConnectionState.BindPlan<OcrConnection> plan;
         synchronized (lock) {
-            if (sessionGuard.isBindingOrBound()) return;
-            if (appCtx == null) return;
-            Intent intent = new Intent();
-            intent.setComponent(new ComponentName(
-                    OcrProtocol.MODULE_PACKAGE, OcrProtocol.SERVICE_CLASS));
-            OcrConnection conn = new OcrConnection();
-            try {
-                boolean ok = appCtx.bindService(intent, conn, Context.BIND_AUTO_CREATE);
-                if (ok) {
-                    sessionGuard.beginBind(conn);
-                } else {
-                    Log.w(TAG, "ocr: bindService returned false");
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "ocr: bindService failed " + t.getClass().getSimpleName());
+            if (!connectionState.shouldStartBind(nowMs)) return;
+            candidate = new OcrConnection();
+            plan = connectionState.requestBind(candidate, nowMs);
+        }
+        if (plan.staleConnectionToUnbind != null) {
+            Log.w(TAG, "ocr: bind timeout after " + OcrProtocol.BIND_TIMEOUT_MS
+                    + "ms; rebinding gen=" + plan.generation);
+            safeUnbind(plan.staleConnectionToUnbind);
+        }
+        if (!plan.shouldBind) return;
+        Intent intent = new Intent();
+        intent.setComponent(new ComponentName(
+                OcrProtocol.MODULE_PACKAGE, OcrProtocol.SERVICE_CLASS));
+        boolean ok = false;
+        try {
+            ok = appCtx.bindService(intent, candidate, Context.BIND_AUTO_CREATE);
+            if (!ok) {
+                Log.w(TAG, "ocr: bindService returned false");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "ocr: bindService failed " + t.getClass().getSimpleName());
+        }
+        if (!ok) {
+            synchronized (lock) {
+                connectionState.onBindFailed(candidate);
             }
         }
     }
@@ -101,7 +117,7 @@ final class OcrRemoteClient implements OcrClient {
     /** Returns true when the :ocr service connection is currently live. */
     boolean isBound() {
         synchronized (lock) {
-            return sessionGuard.isBound();
+            return connectionState.isConnected();
         }
     }
 
@@ -145,14 +161,14 @@ final class OcrRemoteClient implements OcrClient {
     private void drainPrefetch() {
         final IBinder b;
         synchronized (lock) {
-            b = sessionGuard.activeBinder();
+            b = connectionState.activeBinder();
             if (b == null || buffer.pendingPrefetchSize() == 0) return;
         }
         if (!inFlight.compareAndSet(false, true)) return;
         final IBinder target;
         final LineImage image;
         synchronized (lock) {
-            target = sessionGuard.activeBinder();
+            target = connectionState.activeBinder();
             if (target == null) {
                 inFlight.set(false);
                 return;
@@ -192,7 +208,7 @@ final class OcrRemoteClient implements OcrClient {
     void warmUp() {
         ensureBound();
         final IBinder b;
-        synchronized (lock) { b = sessionGuard.activeBinder(); }
+        synchronized (lock) { b = connectionState.activeBinder(); }
         if (b == null) return;
         if (!inFlight.compareAndSet(false, true)) return;
         try {
@@ -220,7 +236,7 @@ final class OcrRemoteClient implements OcrClient {
         ensureBound();
         final boolean mainThread = onMainThread();
         final IBinder b;
-        synchronized (lock) { b = sessionGuard.activeBinder(); }
+        synchronized (lock) { b = connectionState.activeBinder(); }
         if (b == null) {
             if (mainThread) {
                 // Never wait for a cold bind on the main thread: onServiceConnected
@@ -400,49 +416,72 @@ final class OcrRemoteClient implements OcrClient {
     private void handleTransportFailure(IBinder b, Throwable t) {
         boolean dead = t instanceof DeadObjectException || t instanceof RemoteException;
         if (dead) {
-            dropConnection(null, b, t.getClass().getSimpleName());
+            dropConnection(null, b, null, t.getClass().getSimpleName());
         } else {
             Log.w(TAG, "ocr: transport error " + t.getClass().getSimpleName());
         }
     }
 
-    private void dropConnection(OcrConnection expectedConn, IBinder expectedBinder, String reason) {
-        OcrClientBuffer.DropResult<OcrConnection, IBinder, IBinder.DeathRecipient> dropped;
+    private void dropConnection(OcrConnection expectedConn, IBinder expectedBinder,
+                                IBinder.DeathRecipient expectedRecipient, String reason) {
+        OcrConnectionState.DropPlan<OcrConnection, IBinder, IBinder.DeathRecipient> dropped;
         synchronized (lock) {
-            dropped = sessionGuard.drop(expectedConn, expectedBinder, reason);
+            if (expectedConn != null && expectedBinder != null) {
+                dropped = connectionState.dropByDeath(
+                        expectedConn, expectedBinder, expectedRecipient, reason);
+            } else if (expectedConn != null) {
+                dropped = connectionState.dropByConnection(expectedConn, reason);
+            } else if (expectedBinder != null) {
+                dropped = connectionState.dropByBinder(expectedBinder, reason);
+            } else {
+                dropped = null;
+            }
             if (dropped == null) return;
-            clearCache();
+            if (dropped.clearCache) {
+                clearCache();
+            }
         }
         if (dropped.unlinkDeath) {
-            try {
-                dropped.binder.unlinkToDeath(dropped.deathRecipient, 0);
-            } catch (Throwable ignored) {}
+            safeUnlinkDeath(dropped.binder, dropped.deathRecipient);
         }
-        if (dropped.unbind && appCtx != null) {
-            try {
-                appCtx.unbindService(dropped.connection);
-            } catch (Throwable ignored) {}
+        if (dropped.unbind) {
+            safeUnbind(dropped.connection);
         }
         Log.i(TAG, "ocr: connection dropped (" + dropped.reason + " gen=" + dropped.generation + ")");
+    }
+
+    private void safeUnlinkDeath(IBinder binder, IBinder.DeathRecipient recipient) {
+        if (binder == null || recipient == null) return;
+        try {
+            binder.unlinkToDeath(recipient, 0);
+        } catch (Throwable ignored) {}
+    }
+
+    private void safeUnbind(OcrConnection conn) {
+        if (conn == null || appCtx == null) return;
+        try {
+            appCtx.unbindService(conn);
+        } catch (Throwable ignored) {}
     }
 
     private final class OcrConnection implements ServiceConnection {
         @Override public void onServiceConnected(ComponentName name, final IBinder service) {
             if (service == null) {
-                dropConnection(this, null, "null-binder");
+                dropConnection(this, null, null, "null-binder");
                 return;
             }
             final OcrConnection self = this;
             final IBinder.DeathRecipient recipient = new IBinder.DeathRecipient() {
                 @Override public void binderDied() {
-                    dropConnection(self, service, "death");
+                    dropConnection(self, service, this, "death");
                 }
             };
             boolean accepted;
             synchronized (lock) {
-                accepted = sessionGuard.onConnected(this, service, recipient);
+                accepted = connectionState.onConnected(this, service, recipient);
             }
             if (!accepted) {
+                safeUnbind(this);
                 return;
             }
             try {
@@ -450,7 +489,7 @@ final class OcrRemoteClient implements OcrClient {
             } catch (Throwable t) {
                 String linkError = FaultLogPolicy.safeExceptionName(t);
                 Log.w(TAG, "ocr: linkToDeath failed " + linkError);
-                dropConnection(this, service, "link-to-death-failed");
+                dropConnection(this, service, recipient, "link-to-death-failed");
                 return;
             }
             Log.i(TAG, "ocr: service connected");
@@ -459,18 +498,18 @@ final class OcrRemoteClient implements OcrClient {
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
-            dropConnection(this, null, "disconnected");
+            dropConnection(this, null, null, "disconnected");
         }
 
         // Added in later Android releases; declared without @Override so the
         // build still targets the API 23 platform jar. At runtime ART dispatches
         // these interface methods when the binding dies or returns null.
         public void onBindingDied(ComponentName name) {
-            dropConnection(this, null, "binding-died");
+            dropConnection(this, null, null, "binding-died");
         }
 
         public void onNullBinding(ComponentName name) {
-            dropConnection(this, null, "null-binding");
+            dropConnection(this, null, null, "null-binding");
         }
     }
 }

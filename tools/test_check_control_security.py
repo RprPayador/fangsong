@@ -405,6 +405,30 @@ class TestCheckControlSecurity(unittest.TestCase):
             env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)},
         )
 
+    def test_ocr_connection_state_android_import_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/core/OcrConnectionState.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "package com.ruisui.fangsong.core;",
+            "package com.ruisui.fangsong.core;\nimport android.os.SystemClock;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrConnectionState 必须保持纯 Java")
+
+    def test_ocr_ensure_bound_bind_service_inside_lock_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrRemoteClient.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "            plan = connectionState.requestBind(candidate, nowMs);\n        }",
+            "            plan = connectionState.requestBind(candidate, nowMs);\n            appCtx.bindService(null, candidate, 0);\n        }",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"ensureBound 必须在同步锁外调用 bindService")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
