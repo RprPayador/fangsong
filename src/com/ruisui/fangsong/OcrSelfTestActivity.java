@@ -97,11 +97,21 @@ public class OcrSelfTestActivity extends Activity {
             if (warm != null && warm.isOk()) break;
             if (warm != null && warm.status == OcrProtocol.STATUS_UNAVAILABLE
                     && "not-bound".equals(warm.detail)) {
-                try { Thread.sleep(120L); } catch (InterruptedException ignored) {}
+                try {
+                    Thread.sleep(120L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
                 continue;
             }
             if (warm != null && warm.status == OcrProtocol.STATUS_BUSY) {
-                try { Thread.sleep(120L); } catch (InterruptedException ignored) {}
+                try {
+                    Thread.sleep(120L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
                 continue;
             }
             break;
