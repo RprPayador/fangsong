@@ -13,6 +13,7 @@ import android.util.Log;
 import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.LineImage;
 import com.ruisui.fangsong.core.OcrClient;
+import com.ruisui.fangsong.core.OcrClientBuffer;
 import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrResponse;
 import com.ruisui.fangsong.core.OcrResult;
@@ -48,20 +49,11 @@ final class OcrRemoteClient implements OcrClient {
     private static final String TAG = "FangSong";
     private final Context appCtx;
     private final Object lock = new Object();
-    private IBinder binder;
-    private boolean binding;
-    private OcrConnection connection;
+    private final OcrClientBuffer buffer = new OcrClientBuffer();
+    private final OcrClientBuffer.SessionGuard<OcrConnection, IBinder, IBinder.DeathRecipient>
+            sessionGuard = new OcrClientBuffer.SessionGuard<OcrConnection, IBinder, IBinder.DeathRecipient>();
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
     private final ThreadPoolExecutor worker;
-    /** Single-entry prefetch cache: the most recent line image and its result. */
-    private LineImage cachedImage;
-    private OcrResponse cachedResponse;
-    private long cacheStamp;
-    private final IBinder.DeathRecipient deathRecipient = new IBinder.DeathRecipient() {
-        @Override public void binderDied() {
-            dropConnection("death");
-        }
-    };
 
     OcrRemoteClient(Context appCtx) {
         this.appCtx = appCtx.getApplicationContext() != null ? appCtx.getApplicationContext() : appCtx;
@@ -87,7 +79,7 @@ final class OcrRemoteClient implements OcrClient {
     /** Starts an explicit bind if not already bound; never blocks. */
     void ensureBound() {
         synchronized (lock) {
-            if (binding || binder != null) return;
+            if (sessionGuard.isBindingOrBound()) return;
             if (appCtx == null) return;
             Intent intent = new Intent();
             intent.setComponent(new ComponentName(
@@ -96,8 +88,7 @@ final class OcrRemoteClient implements OcrClient {
             try {
                 boolean ok = appCtx.bindService(intent, conn, Context.BIND_AUTO_CREATE);
                 if (ok) {
-                    connection = conn;
-                    binding = true;
+                    sessionGuard.beginBind(conn);
                 } else {
                     Log.w(TAG, "ocr: bindService returned false");
                 }
@@ -110,53 +101,98 @@ final class OcrRemoteClient implements OcrClient {
     /** Returns true when the :ocr service connection is currently live. */
     boolean isBound() {
         synchronized (lock) {
-            return binder != null;
+            return sessionGuard.isBound();
+        }
+    }
+
+    /** Starts a single conversion batch main-thread OCR wait budget window. */
+    void beginMainThreadBatch() {
+        synchronized (lock) {
+            buffer.beginMainThreadBatch();
+        }
+    }
+
+    /** Ends the active conversion batch main-thread OCR wait budget window. */
+    void endMainThreadBatch() {
+        synchronized (lock) {
+            buffer.endMainThreadBatch();
         }
     }
 
     /**
-     * Queues one background recognize for this line image. Called after the
-     * conversion debounce or selection settle starts, so the binder round trip
-     * overlaps the quiet period and the main thread never waits for the model.
-     * Safe to call repeatedly; the queue is one slot.
+     * Stages one line image in the bounded multi-line prefetch queue and
+     * immediately drains through the single background worker when idle and
+     * bound. Safe to call repeatedly during cold bind or warmup; queued items
+     * drain automatically once the service connects and warmup finishes.
      *
-     * @return {@code true} if the recognize job was actually enqueued onto the
-     *         worker, {@code false} if skipped (unbound/cold-binding or busy).
+     * @return {@code true} if the line image was accepted into the prefetch
+     *         queue, {@code false} if skipped (null, already cached, or duplicate).
      */
     boolean prefetch(final LineImage image) {
         if (image == null) return false;
         ensureBound();
+        boolean accepted;
+        synchronized (lock) {
+            accepted = buffer.enqueuePrefetch(image);
+        }
+        if (accepted) {
+            drainPrefetch();
+        }
+        return accepted;
+    }
+
+    /** Drains the next staged prefetch item onto the single worker if idle and bound. */
+    private void drainPrefetch() {
         final IBinder b;
-        synchronized (lock) { b = binder; }
-        if (b == null) return false;
-        if (!inFlight.compareAndSet(false, true)) return false;
+        synchronized (lock) {
+            b = sessionGuard.activeBinder();
+            if (b == null || buffer.pendingPrefetchSize() == 0) return;
+        }
+        if (!inFlight.compareAndSet(false, true)) return;
+        final IBinder target;
+        final LineImage image;
+        synchronized (lock) {
+            target = sessionGuard.activeBinder();
+            if (target == null) {
+                inFlight.set(false);
+                return;
+            }
+            image = buffer.pollPrefetch();
+            if (image == null) {
+                inFlight.set(false);
+                return;
+            }
+        }
         try {
             worker.execute(new Runnable() {
                 @Override public void run() {
                     try {
-                        OcrResponse response = transactRecognize(b, image);
+                        OcrResponse response = transactRecognize(target, image);
                         if (response != null && response.isOk()) storeCache(image, response);
-                        else clearCache();
                     } catch (Throwable t) {
-                        handleTransportFailure(b, t);
-                        clearCache();
+                        handleTransportFailure(target, t);
                     } finally {
+                        synchronized (lock) {
+                            buffer.completeInFlightPrefetch(image);
+                        }
                         inFlight.set(false);
+                        drainPrefetch();
                     }
                 }
             });
-            return true;
         } catch (RejectedExecutionException busy) {
+            synchronized (lock) {
+                buffer.completeInFlightPrefetch(image);
+            }
             inFlight.set(false);
-            return false;
         }
     }
 
-    /** Asynchronous warmup through the single worker; skips if already busy. */
+    /** Asynchronous warmup through the single worker; drains staged prefetches on completion. */
     void warmUp() {
         ensureBound();
         final IBinder b;
-        synchronized (lock) { b = binder; }
+        synchronized (lock) { b = sessionGuard.activeBinder(); }
         if (b == null) return;
         if (!inFlight.compareAndSet(false, true)) return;
         try {
@@ -168,6 +204,7 @@ final class OcrRemoteClient implements OcrClient {
                         handleTransportFailure(b, t);
                     } finally {
                         inFlight.set(false);
+                        drainPrefetch();
                     }
                 }
             });
@@ -176,23 +213,37 @@ final class OcrRemoteClient implements OcrClient {
         }
     }
 
-    @Override public OcrResponse recognize(LineImage image, long timeoutMs) {
+    @Override public OcrResponse recognize(final LineImage image, long timeoutMs) {
         if (image == null) return OcrResponse.failure(OcrProtocol.STATUS_BAD_INPUT, "null-image");
         OcrResponse cached = takeCache(image);
         if (cached != null) return cached;
         ensureBound();
         final boolean mainThread = onMainThread();
         final IBinder b;
-        synchronized (lock) { b = binder; }
+        synchronized (lock) { b = sessionGuard.activeBinder(); }
         if (b == null) {
             if (mainThread) {
                 // Never wait for a cold bind on the main thread: onServiceConnected
                 // is delivered on this very thread, so waiting here can deadlock.
-                // Enqueue the request for the next conversion instead.
+                // Stage the request in the bounded prefetch queue instead.
                 prefetch(image);
                 return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "main-thread-not-ready");
             }
             return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "not-bound");
+        }
+        long waitMs = timeoutMs > 0 ? timeoutMs : OcrProtocol.REQUEST_TIMEOUT_MS;
+        if (mainThread) {
+            synchronized (lock) {
+                waitMs = buffer.allocateMainThreadWaitMs(waitMs);
+            }
+            if (waitMs > OcrProtocol.MAIN_THREAD_WAIT_MS) {
+                waitMs = OcrProtocol.MAIN_THREAD_WAIT_MS;
+            }
+            if (waitMs <= 0L) {
+                // Single-batch main-thread budget exhausted: fast fallback without blocking.
+                return OcrResponse.failure(OcrProtocol.STATUS_TIMEOUT,
+                        "main-thread-budget-exhausted");
+            }
         }
         if (!inFlight.compareAndSet(false, true)) {
             return OcrResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
@@ -205,15 +256,14 @@ final class OcrRemoteClient implements OcrClient {
                     try {
                         OcrResponse response = transactRecognize(target, image);
                         if (response != null && response.isOk()) storeCache(image, response);
-                        else clearCache();
                         return response;
                     } catch (Throwable t) {
                         handleTransportFailure(target, t);
-                        clearCache();
                         return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE,
                                 t.getClass().getSimpleName());
                     } finally {
                         inFlight.set(false);
+                        drainPrefetch();
                     }
                 }
             });
@@ -221,24 +271,24 @@ final class OcrRemoteClient implements OcrClient {
             inFlight.set(false);
             return OcrResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
         }
-        long waitMs = timeoutMs > 0 ? timeoutMs : OcrProtocol.REQUEST_TIMEOUT_MS;
-        if (mainThread && waitMs > OcrProtocol.MAIN_THREAD_WAIT_MS) {
-            // A binder transact on a connected service is served by the :ocr
-            // process and wakes this client's worker, so a short wait is safe;
-            // it is still capped hard to keep the Notes UI responsive.
-            waitMs = OcrProtocol.MAIN_THREAD_WAIT_MS;
-        }
+        final long waitStartNanos = System.nanoTime();
         try {
-            return future.get(waitMs, TimeUnit.MILLISECONDS);
+            OcrResponse res = future.get(waitMs, TimeUnit.MILLISECONDS);
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, 0L);
+            return res;
         } catch (TimeoutException timeout) {
             // Do not clear inFlight here: the binder call is still running and
-            // must not be piled up by another request.
+            // must not be piled up by another request. When it finishes, it will
+            // still store an ok result in the bounded cache for later reuse.
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, waitMs);
             Log.w(TAG, "ocr: request timeout " + waitMs + "ms");
             return OcrResponse.failure(OcrProtocol.STATUS_TIMEOUT, "timeout");
         } catch (InterruptedException ie) {
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, 0L);
             Thread.currentThread().interrupt();
             return OcrResponse.failure(OcrProtocol.STATUS_ERROR, "interrupted");
         } catch (ExecutionException ee) {
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, 0L);
             String cause = FaultLogPolicy.safeRootCauseName(ee.getCause(), 36);
             Log.w(TAG, "ocr: request execution failed cause=" + cause);
             String detail = "execution:" + cause;
@@ -247,47 +297,42 @@ final class OcrRemoteClient implements OcrClient {
         }
     }
 
+    private void consumeMainThreadBudget(long waitStartNanos, long floorMs) {
+        long elapsedMs = Math.max(0L, (System.nanoTime() - waitStartNanos) / 1000000L);
+        long consumed = Math.max(floorMs, elapsedMs);
+        synchronized (lock) {
+            buffer.consumeMainThreadWaitMs(consumed);
+        }
+    }
+
     /** Only successful responses are cached; failures are never sticky. */
     private void storeCache(LineImage image, OcrResponse response) {
         if (image == null || response == null || !response.isOk()) return;
         synchronized (lock) {
-            cachedImage = image;
-            cachedResponse = response;
-            cacheStamp = System.nanoTime();
+            buffer.storeCache(image, response, System.nanoTime());
         }
     }
 
     private void clearCache() {
         synchronized (lock) {
-            cachedImage = null;
-            cachedResponse = null;
+            buffer.clearCache();
         }
     }
 
     /** Returns and consumes the cached response when it belongs to this image. */
     private OcrResponse takeCache(LineImage image) {
+        if (image == null) return null;
         synchronized (lock) {
-            if (cachedImage == null || cachedResponse == null) return null;
-            if (cachedImage.width != image.width || cachedImage.height != image.height
-                    || cachedImage.gray.length != image.gray.length) {
-                return null;
-            }
-            if (!java.util.Arrays.equals(cachedImage.gray, image.gray)) return null;
-            if (!cachedResponse.isOk()) {
-                cachedImage = null;
-                cachedResponse = null;
-                return null;
-            }
-            OcrResponse out = cachedResponse;
-            cachedImage = null;
-            cachedResponse = null;
-            return out;
+            OcrResponse cachedResponse = buffer.takeCache(image);
+            if (cachedResponse == null) return null;
+            if (!cachedResponse.isOk()) return null;
+            return cachedResponse;
         }
     }
 
     long cacheAgeMs() {
         synchronized (lock) {
-            return cachedImage == null ? -1L : (System.nanoTime() - cacheStamp) / 1000000L;
+            return buffer.cacheAgeMs(System.nanoTime());
         }
     }
 
@@ -355,73 +400,77 @@ final class OcrRemoteClient implements OcrClient {
     private void handleTransportFailure(IBinder b, Throwable t) {
         boolean dead = t instanceof DeadObjectException || t instanceof RemoteException;
         if (dead) {
-            dropConnection(t.getClass().getSimpleName());
+            dropConnection(null, b, t.getClass().getSimpleName());
         } else {
             Log.w(TAG, "ocr: transport error " + t.getClass().getSimpleName());
         }
     }
 
-    private void dropConnection(String reason) {
-        IBinder oldBinder;
-        OcrConnection old;
+    private void dropConnection(OcrConnection expectedConn, IBinder expectedBinder, String reason) {
+        OcrClientBuffer.DropResult<OcrConnection, IBinder, IBinder.DeathRecipient> dropped;
         synchronized (lock) {
-            oldBinder = binder;
-            binder = null;
-            binding = false;
-            old = connection;
-            connection = null;
+            dropped = sessionGuard.drop(expectedConn, expectedBinder, reason);
+            if (dropped == null) return;
             clearCache();
         }
-        if (oldBinder != null) {
-            try { oldBinder.unlinkToDeath(deathRecipient, 0); } catch (Throwable ignored) {}
+        if (dropped.unlinkDeath) {
+            try {
+                dropped.binder.unlinkToDeath(dropped.deathRecipient, 0);
+            } catch (Throwable ignored) {}
         }
-        if (old != null && appCtx != null) {
-            try { appCtx.unbindService(old); } catch (Throwable ignored) {}
+        if (dropped.unbind && appCtx != null) {
+            try {
+                appCtx.unbindService(dropped.connection);
+            } catch (Throwable ignored) {}
         }
-        Log.i(TAG, "ocr: connection dropped (" + reason + ")");
+        Log.i(TAG, "ocr: connection dropped (" + dropped.reason + " gen=" + dropped.generation + ")");
     }
 
     private final class OcrConnection implements ServiceConnection {
-        @Override public void onServiceConnected(ComponentName name, IBinder service) {
-            String linkError = null;
-            synchronized (lock) {
-                if (connection != this) return;
-                binding = false;
-                if (service != null) {
-                    try {
-                        service.linkToDeath(deathRecipient, 0);
-                        binder = service;
-                    } catch (Throwable t) {
-                        linkError = FaultLogPolicy.safeExceptionName(t);
-                    }
-                }
-            }
+        @Override public void onServiceConnected(ComponentName name, final IBinder service) {
             if (service == null) {
-                dropConnection("null-binder");
+                dropConnection(this, null, "null-binder");
                 return;
             }
-            if (linkError != null) {
+            final OcrConnection self = this;
+            final IBinder.DeathRecipient recipient = new IBinder.DeathRecipient() {
+                @Override public void binderDied() {
+                    dropConnection(self, service, "death");
+                }
+            };
+            boolean accepted;
+            synchronized (lock) {
+                accepted = sessionGuard.onConnected(this, service, recipient);
+            }
+            if (!accepted) {
+                return;
+            }
+            try {
+                service.linkToDeath(recipient, 0);
+            } catch (Throwable t) {
+                String linkError = FaultLogPolicy.safeExceptionName(t);
                 Log.w(TAG, "ocr: linkToDeath failed " + linkError);
-                dropConnection("link-to-death-failed");
+                dropConnection(this, service, "link-to-death-failed");
                 return;
             }
             Log.i(TAG, "ocr: service connected");
             warmUp();
+            drainPrefetch();
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
-            dropConnection("disconnected");
+            dropConnection(this, null, "disconnected");
         }
 
         // Added in later Android releases; declared without @Override so the
         // build still targets the API 23 platform jar. At runtime ART dispatches
         // these interface methods when the binding dies or returns null.
         public void onBindingDied(ComponentName name) {
-            dropConnection("binding-died");
+            dropConnection(this, null, "binding-died");
         }
 
         public void onNullBinding(ComponentName name) {
-            dropConnection("null-binding");
+            dropConnection(this, null, "null-binding");
         }
     }
 }
