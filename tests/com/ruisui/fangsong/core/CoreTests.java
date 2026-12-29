@@ -110,8 +110,10 @@ public final class CoreTests {
         testGlyphStreamReader();
         testGlyphLruCache();
         testGlyphPrewarmCoordinator();
+        testOcrClientBufferAndSessionGuard();
         testFaultLogPolicy();
         testSelectionFailureStateDistinction();
+        testInlineRewriteAndBidirectionalOverlap();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -10503,6 +10505,200 @@ public final class CoreTests {
                 "unknown dangling native ID still fails closed in isValidForContainer");
     }
 
+    private static LineImage makeTestLineImage(int width, int height, int seed) {
+        byte[] gray = new byte[width * height];
+        for (int i = 0; i < gray.length; i++) {
+            gray[i] = (byte) ((seed * 31 + i * 7) & 0xff);
+        }
+        return new LineImage(width, height, gray, 0f, 0f, 1f, 6f);
+    }
+
+    private static OcrResponse makeTestOcrOk(String text) {
+        int n = text.length();
+        float[] cc = new float[n];
+        float[] cm = new float[n];
+        float[] cs = new float[n];
+        float[] ce = new float[n];
+        for (int i = 0; i < n; i++) {
+            cc[i] = 0.95f;
+            cm[i] = 0.80f;
+            cs[i] = (float) i / Math.max(1, n);
+            ce[i] = (float) (i + 1) / Math.max(1, n);
+        }
+        return OcrResponse.ok(new OcrResult(text, 0.95f, cc, cm, cs, ce));
+    }
+
+    private static void testOcrClientBufferAndSessionGuard() {
+        // 1. Multi-line prefetch queue (4 lines staged during warmup) + multi-entry cache
+        OcrClientBuffer buf = new OcrClientBuffer();
+        LineImage img1 = makeTestLineImage(64, 32, 1);
+        LineImage img2 = makeTestLineImage(64, 32, 2);
+        LineImage img3 = makeTestLineImage(64, 32, 3);
+        LineImage img4 = makeTestLineImage(64, 32, 4);
+        LineImage img5 = makeTestLineImage(64, 32, 5);
+
+        // Simulate 4 lines enqueued while warmUp() occupies the single worker
+        check(buf.enqueuePrefetch(img1), "prefetch queue accepts line 1");
+        check(buf.enqueuePrefetch(img2), "prefetch queue accepts line 2");
+        check(buf.enqueuePrefetch(img3), "prefetch queue accepts line 3");
+        check(buf.enqueuePrefetch(img4), "prefetch queue accepts line 4");
+        checkEq(buf.pendingPrefetchSize(), 4, "prefetch queue holds all 4 lines");
+        // Duplicate image does not grow or evict the queue
+        LineImage img2Clone = makeTestLineImage(64, 32, 2);
+        check(!buf.enqueuePrefetch(img2Clone), "prefetch queue deduplicates identical image");
+        checkEq(buf.pendingPrefetchSize(), 4, "prefetch queue size unchanged after dedup");
+
+        // Drain all 4 lines in FIFO order after warmUp() completes
+        String[] labels = new String[]{"第一行", "第二行", "第三行", "第四行"};
+        LineImage[] expectedOrder = new LineImage[]{img1, img2, img3, img4};
+        for (int i = 0; i < 4; i++) {
+            LineImage polled = buf.pollPrefetch();
+            check(polled == expectedOrder[i], "prefetch drains line " + (i + 1) + " in FIFO order");
+            // Re-submitting the currently in-flight image is deduplicated
+            check(!buf.enqueuePrefetch(expectedOrder[i]), "in-flight prefetch image deduplicated");
+            buf.storeCache(polled, makeTestOcrOk(labels[i]), 1000000L * (i + 1));
+            buf.completeInFlightPrefetch(polled);
+        }
+        checkEq(buf.pendingPrefetchSize(), 0, "prefetch queue drained empty");
+        checkEq(buf.cacheSize(), 4, "cache holds all 4 prefetched results");
+        check(!buf.enqueuePrefetch(img1), "already-cached image skipped by enqueuePrefetch");
+
+        // All 4 lines hit takeCache using fresh LineImage clones (exact byte match)
+        for (int i = 0; i < 4; i++) {
+            LineImage query = makeTestLineImage(64, 32, i + 1);
+            OcrResponse hit = buf.takeCache(query);
+            check(hit != null && hit.isOk(), "takeCache hits line " + (i + 1));
+            checkEq(hit.result.text, labels[i], "takeCache returns exact text for line " + (i + 1));
+            check(buf.takeCache(query) == null, "takeCache consumes entry for line " + (i + 1));
+        }
+        checkEq(buf.cacheSize(), 0, "cache empty after consuming all 4 lines");
+        checkEq(buf.cacheAgeMs(5000000L), -1L, "cacheAgeMs returns -1 when empty");
+
+        // Submitting a 5th distinct image evicts oldest unexecuted queue entry (line 1)
+        check(buf.enqueuePrefetch(img1), "re-enqueue line 1");
+        check(buf.enqueuePrefetch(img2), "re-enqueue line 2");
+        check(buf.enqueuePrefetch(img3), "re-enqueue line 3");
+        check(buf.enqueuePrefetch(img4), "re-enqueue line 4");
+        check(buf.enqueuePrefetch(img5), "enqueue line 5 evicts oldest");
+        checkEq(buf.pendingPrefetchSize(), OcrClientBuffer.MAX_PREFETCH_QUEUE, "queue bounded to 4");
+        LineImage[] afterEvict = new LineImage[]{img2, img3, img4, img5};
+        for (int i = 0; i < 4; i++) {
+            LineImage polled = buf.pollPrefetch();
+            check(polled == afterEvict[i], "bounded queue retains lines 2..5 in order at " + i);
+            buf.completeInFlightPrefetch(polled);
+        }
+
+        // Bounded LRU cache (cap 8) and non-ok rejection
+        buf.storeCache(img1, OcrResponse.failure(OcrProtocol.STATUS_ERROR, "err"), 10L);
+        checkEq(buf.cacheSize(), 0, "non-ok response is never cached");
+        for (int i = 1; i <= 8; i++) {
+            buf.storeCache(makeTestLineImage(48, 24, 100 + i), makeTestOcrOk("字" + i), 1000000L * i);
+        }
+        checkEq(buf.cacheSize(), OcrClientBuffer.MAX_CACHE_ENTRIES, "cache holds up to 8 entries");
+        // Touch entry 1 so entry 2 becomes LRU
+        check(buf.hasCached(makeTestLineImage(48, 24, 101)), "entry 1 present and touched");
+        buf.storeCache(makeTestLineImage(48, 24, 109), makeTestOcrOk("字9"), 9000000L);
+        checkEq(buf.cacheSize(), OcrClientBuffer.MAX_CACHE_ENTRIES, "cache stays bounded at 8");
+        check(buf.takeCache(makeTestLineImage(48, 24, 102)) == null, "LRU entry 2 evicted");
+        OcrResponse hit1 = buf.takeCache(makeTestLineImage(48, 24, 101));
+        OcrResponse hit9 = buf.takeCache(makeTestLineImage(48, 24, 109));
+        check(hit1 != null && "字1".equals(hit1.result.text), "MRU-touched entry 1 retained");
+        check(hit9 != null && "字9".equals(hit9.result.text), "newly stored entry 9 retained");
+        buf.clearCache();
+        checkEq(buf.cacheSize(), 0, "clearCache empties all entries");
+
+        // 2. Main-thread single-batch wait budget (4-line cache miss)
+        buf.beginMainThreadBatch();
+        check(buf.isMainThreadBatchActive(), "main-thread batch active");
+        checkEq(buf.remainingMainThreadWaitMs(), (long) OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "initial batch budget is MAIN_THREAD_WAIT_MS");
+        long totalAllocated = 0L;
+        long w1 = buf.allocateMainThreadWaitMs(OcrProtocol.REQUEST_TIMEOUT_MS);
+        checkEq(w1, (long) OcrProtocol.MAIN_THREAD_WAIT_MS, "line 1 allocated full 200ms");
+        totalAllocated += w1;
+        // Line 1 times out and exhausts the 200ms budget
+        buf.consumeMainThreadWaitMs(w1);
+        for (int line = 2; line <= 4; line++) {
+            long w = buf.allocateMainThreadWaitMs(OcrProtocol.REQUEST_TIMEOUT_MS);
+            checkEq(w, 0L, "line " + line + " gets 0ms wait after budget exhaustion");
+            totalAllocated += w;
+        }
+        check(totalAllocated <= OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "total batch allocated wait strictly <= MAIN_THREAD_WAIT_MS");
+
+        // Partial consumption across 4 lines strictly bounded by 200ms
+        buf.beginMainThreadBatch(500L); // clamped to 200ms
+        checkEq(buf.remainingMainThreadWaitMs(), (long) OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "oversized batch budget clamped to MAIN_THREAD_WAIT_MS");
+        long p1 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p1, 200L, "partial batch line 1 cap 200ms");
+        buf.consumeMainThreadWaitMs(75L);
+        long p2 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p2, 125L, "partial batch line 2 remaining 125ms");
+        buf.consumeMainThreadWaitMs(85L);
+        long p3 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p3, 40L, "partial batch line 3 remaining 40ms");
+        buf.consumeMainThreadWaitMs(40L);
+        long p4 = buf.allocateMainThreadWaitMs(800L);
+        checkEq(p4, 0L, "partial batch line 4 exhausted -> 0ms");
+        buf.endMainThreadBatch();
+        check(!buf.isMainThreadBatchActive(), "main-thread batch ended");
+        checkEq(buf.allocateMainThreadWaitMs(800L), (long) OcrProtocol.MAIN_THREAD_WAIT_MS,
+                "standalone call after batch end capped at MAIN_THREAD_WAIT_MS");
+
+        // 3. Connection generation & identity guard race simulation
+        OcrClientBuffer.SessionGuard<Object, Object, Object> guard =
+                new OcrClientBuffer.SessionGuard<Object, Object, Object>();
+        Object conn1 = new Object();
+        Object binder1 = new Object();
+        Object death1 = new Object();
+        Object conn2 = new Object();
+        Object binder2 = new Object();
+        Object death2 = new Object();
+
+        checkEq(guard.beginBind(conn1), 1L, "generation 1 bind started");
+        check(guard.isBindingOrBound() && !guard.isBound(), "gen 1 binding before connected");
+        check(guard.onConnected(conn1, binder1, death1), "gen 1 connected");
+        check(guard.isBound(), "gen 1 bound");
+
+        // Switch to generation 2 (e.g. gen 1 dropped and immediately rebound)
+        OcrClientBuffer.DropResult<Object, Object, Object> drop1 =
+                guard.drop(conn1, null, "disconnected");
+        check(drop1 != null && drop1.generation == 1L && drop1.unlinkDeath && drop1.unbind,
+                "gen 1 legitimate drop cleans up with unlinkDeath and unbind");
+        checkEq(guard.beginBind(conn2), 2L, "generation 2 bind started");
+        check(!guard.onConnected(conn1, binder1, death1),
+                "stale gen 1 onConnected rejected while gen 2 binding");
+        check(guard.onConnected(conn2, binder2, death2), "gen 2 connected");
+
+        // Delayed generation 1 callbacks must all be rejected; gen 2 remains active
+        check(guard.drop(conn1, null, "disconnected") == null,
+                "stale gen 1 onServiceDisconnected rejected");
+        check(guard.drop(conn1, null, "binding-died") == null,
+                "stale gen 1 onBindingDied rejected");
+        check(guard.drop(conn1, null, "null-binding") == null,
+                "stale gen 1 onNullBinding rejected");
+        check(guard.drop(null, binder1, "DeadObjectException") == null,
+                "stale gen 1 transport failure rejected");
+        check(guard.drop(conn1, binder1, "death") == null,
+                "stale gen 1 binderDied rejected");
+        check(guard.isBound() && guard.activeConnection() == conn2
+                && guard.activeBinder() == binder2 && guard.activeDeathRecipient() == death2
+                && guard.currentGeneration() == 2L,
+                "gen 2 remains intact after all stale gen 1 events");
+
+        // Active generation 2 death event cleans up and marks unlinkToDeath required
+        OcrClientBuffer.DropResult<Object, Object, Object> drop2 =
+                guard.drop(conn2, binder2, "death");
+        check(drop2 != null, "gen 2 binderDied accepted");
+        checkEq(drop2.generation, 2L, "gen 2 drop reports generation 2");
+        check(drop2.connection == conn2 && drop2.binder == binder2
+                && drop2.deathRecipient == death2, "gen 2 drop carries exact handles");
+        check(drop2.unlinkDeath && drop2.unbind, "gen 2 drop marks unlinkToDeath and unbind");
+        check(!guard.isBound() && !guard.isBindingOrBound(), "guard cleared after gen 2 drop");
+        check(guard.drop(conn2, binder2, "death") == null, "duplicate gen 2 drop ignored");
+    }
+
     private static void testFaultLogPolicy() {
         // 1. First log, periodic backoff, and upper-limit protection.
         FaultLogPolicy policy = new FaultLogPolicy(4, 3);
@@ -10611,5 +10807,145 @@ public final class CoreTests {
                 "SelectionBatch propagates explicit group hwr-failed reason");
         checkEq(mutCount[0], 0, "SelectionBatch leaves original strokes untouched on hwr-failed");
         checkEq(pageObjects.size(), 2, "original page objects preserved");
+    }
+
+    private static void testInlineRewriteAndBidirectionalOverlap() {
+        PageTypography.KeyOf<Object> strKey = new PageTypography.KeyOf<Object>() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey(String.valueOf(o), 0);
+            }
+        };
+
+        // 1. Erase head character and rewrite in place at original head X.
+        PageTypography<String> headTypo = new PageTypography<String>();
+        headTypo.ensureGroup(101L);
+        headTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("c0"),
+                        Arrays.asList(strKey.keyOf("c0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("c1"),
+                        Arrays.asList(strKey.keyOf("c1"))),
+                new PageTypography.CharSlot<String>(342f, Arrays.asList("c2"),
+                        Arrays.asList(strKey.keyOf("c2")))));
+        headTypo.onObjectsRemoved(Arrays.asList("c0"), strKey);
+        checkEq(headTypo.lineCount(), 1, "inline head erase: line remains tracked");
+
+        Geom.Box[] headRewrite = new Geom.Box[]{new Geom.Box(102, 255, 198, 355)}; // cx=150, cy=305, em=100
+        Geom.LineAnchor headAnchor = headTypo.resolveAnchor("甲", headRewrite);
+        check(headAnchor != null && Math.abs(headAnchor.em - 100f) < 0.01f
+                && Math.abs(headAnchor.centerY - 300f) < 0.01f
+                && Math.abs(headAnchor.startCenterX - 150f) < 0.01f,
+                "inline head rewrite: reuses line em & centerY and keeps head startCenterX");
+
+        // Recording the rewritten head char restores sorted chars so a new line snaps to 150.
+        headTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("c0_new"),
+                        Arrays.asList(strKey.keyOf("c0_new")))));
+        Geom.LineAnchor nextLineSnap = headTypo.resolveAnchor("新", new Geom.Box[]{
+                new Geom.Box(105, 420, 205, 520)}); // cx=155 near 150
+        check(nextLineSnap != null && Math.abs(nextLineSnap.startCenterX - 150f) < 0.01f,
+                "inline head rewrite: merged chars stay centerX-sorted for left-margin snap");
+
+        // 2. Erase middle character and rewrite in gap with +0.25*em downward Y offset.
+        PageTypography<String> midTypo = new PageTypography<String>();
+        midTypo.ensureGroup(102L);
+        midTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("m0"),
+                        Arrays.asList(strKey.keyOf("m0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("m1"),
+                        Arrays.asList(strKey.keyOf("m1"))),
+                new PageTypography.CharSlot<String>(342f, Arrays.asList("m2"),
+                        Arrays.asList(strKey.keyOf("m2")))));
+        midTypo.onObjectsRemoved(Arrays.asList("m1"), strKey);
+        checkEq(midTypo.lineCount(), 1, "inline mid erase: line remains tracked");
+
+        // Written at cx=240 (slightly left of 150+96=246, still >= 65 from 150 and 342)
+        // and rawCy=325 (+0.25 * em below 300).
+        Geom.Box[] midRewrite = new Geom.Box[]{new Geom.Box(190, 275, 290, 375)};
+        Geom.LineAnchor midAnchor = midTypo.resolveAnchor("乙", midRewrite);
+        float expectedMinCx = 150f + 100f * Geom.CHAR_PITCH_RATIO;
+        check(midAnchor != null && Math.abs(midAnchor.em - 100f) < 0.01f
+                && Math.abs(midAnchor.centerY - 300f) < 0.01f
+                && Math.abs(midAnchor.startCenterX - expectedMinCx) < 0.01f
+                && Math.abs(midAnchor.minCenterX - expectedMinCx) < 0.01f,
+                "inline mid rewrite: snaps to original centerY (+0.25em offset) and respects leftSlot+pitch");
+        Geom.Box[] midCells = Geom.layoutMappedCells("乙", midRewrite, midAnchor);
+        check(midCells != null && Math.abs(midCells[0].centerY() - 300f) < 0.01f
+                && Math.abs(midCells[0].centerX() - expectedMinCx) < 0.01f,
+                "inline mid rewrite: layoutMappedCells places char cleanly back in gap");
+
+        // Writing directly on top of an existing slot (< 0.65*em horizontal distance)
+        // must NOT match inline rewrite and must instead avoid vertical overlap.
+        Geom.Box[] onTopOfSlot = new Geom.Box[]{new Geom.Box(105, 275, 205, 375)}; // cx=155 near 150, cy=325
+        Geom.LineAnchor onTopAnchor = midTypo.resolveAnchor("丙", onTopOfSlot);
+        check(onTopAnchor != null && Math.abs(onTopAnchor.centerY - 300f) >= (100f + onTopAnchor.em) * 0.56f - 0.01f,
+                "inline guard: writing on occupied slot falls through to vertical overlap avoidance");
+
+        // 3. Writing tightly ABOVE an existing line pushes upward to maintain >= 0.56*(r.em+targetEm).
+        PageTypography<String> aboveTypo = new PageTypography<String>();
+        aboveTypo.ensureGroup(103L);
+        aboveTypo.recordLine(100f, 300f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("a0"),
+                        Arrays.asList(strKey.keyOf("a0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("a1"),
+                        Arrays.asList(strKey.keyOf("a1"))),
+                new PageTypography.CharSlot<String>(342f, Arrays.asList("a2"),
+                        Arrays.asList(strKey.keyOf("a2")))));
+        Geom.Box[] tightAbove = new Geom.Box[]{
+                new Geom.Box(100, 175, 200, 275),
+                new Geom.Box(200, 175, 300, 275)}; // rawCy=225 < 300, dist=75 < 112
+        Geom.LineAnchor aboveAnchor = aboveTypo.resolveAnchor("标题", tightAbove);
+        float minAboveDist = (100f + aboveAnchor.em) * 0.56f;
+        check(aboveAnchor != null && aboveAnchor.centerY < 300f
+                && (300f - aboveAnchor.centerY) >= minAboveDist - 0.01f,
+                "bidirectional overlap: tight write above existing line shifts upward safely");
+
+        // 4. Out-of-order recording (lower line first, then upper line) + sandwich insertion.
+        // 4a. Tight sandwich where gap cannot fit a new line -> shifts below lower line without overlapping either.
+        PageTypography<String> sandwichTight = new PageTypography<String>();
+        sandwichTight.ensureGroup(104L);
+        sandwichTight.recordLine(100f, 400f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("lo0"),
+                        Arrays.asList(strKey.keyOf("lo0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("lo1"),
+                        Arrays.asList(strKey.keyOf("lo1")))));
+        sandwichTight.recordLine(100f, 220f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("hi0"),
+                        Arrays.asList(strKey.keyOf("hi0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("hi1"),
+                        Arrays.asList(strKey.keyOf("hi1")))));
+        Geom.Box[] midTight = new Geom.Box[]{
+                new Geom.Box(100, 260, 200, 360),
+                new Geom.Box(200, 260, 300, 360)}; // rawCy=310 between 220 and 400 (gap 180 < 224)
+        Geom.LineAnchor tightAnchor = sandwichTight.resolveAnchor("夹层", midTight);
+        float tightMinDist = (100f + tightAnchor.em) * 0.56f;
+        check(tightAnchor != null
+                && Math.abs(tightAnchor.centerY - 220f) >= tightMinDist - 0.01f
+                && Math.abs(tightAnchor.centerY - 400f) >= tightMinDist - 0.01f,
+                "bidirectional overlap: out-of-order tight sandwich avoids both upper and lower lines");
+
+        // 4b. Spacious sandwich where gap CAN fit a new line, written tightly above lower line ->
+        //     shifts upward cleanly inside the gap without overlapping either line.
+        PageTypography<String> sandwichRoomy = new PageTypography<String>();
+        sandwichRoomy.ensureGroup(105L);
+        sandwichRoomy.recordLine(100f, 460f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("rlo0"),
+                        Arrays.asList(strKey.keyOf("rlo0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("rlo1"),
+                        Arrays.asList(strKey.keyOf("rlo1")))));
+        sandwichRoomy.recordLine(100f, 180f, Arrays.asList(
+                new PageTypography.CharSlot<String>(150f, Arrays.asList("rhi0"),
+                        Arrays.asList(strKey.keyOf("rhi0"))),
+                new PageTypography.CharSlot<String>(246f, Arrays.asList("rhi1"),
+                        Arrays.asList(strKey.keyOf("rhi1")))));
+        Geom.Box[] midRoomy = new Geom.Box[]{
+                new Geom.Box(100, 340, 200, 440),
+                new Geom.Box(200, 340, 300, 440)}; // rawCy=390, 70px above 460 (<112), room above
+        Geom.LineAnchor roomyAnchor = sandwichRoomy.resolveAnchor("插行", midRoomy);
+        float roomyMinDist = (100f + roomyAnchor.em) * 0.56f;
+        check(roomyAnchor != null
+                && roomyAnchor.centerY > 180f && roomyAnchor.centerY < 460f
+                && (roomyAnchor.centerY - 180f) >= roomyMinDist - 0.01f
+                && (460f - roomyAnchor.centerY) >= roomyMinDist - 0.01f,
+                "bidirectional overlap: out-of-order roomy sandwich shifts upward cleanly into gap");
     }
 }

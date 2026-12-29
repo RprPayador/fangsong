@@ -48,8 +48,25 @@ if [ "${1:-}" != "--run" ]; then
     exit 0
 fi
 
+if [[ "$ADB" == */* ]]; then
+    if [ ! -f "$ADB" ] || [ ! -x "$ADB" ]; then
+        echo "adb executable unavailable: $ADB" >&2
+        exit 127
+    fi
+elif ! command -v "$ADB" >/dev/null 2>&1; then
+    echo "adb executable unavailable: $ADB" >&2
+    exit 127
+fi
+
 echo "== launching $ACT"
 "$ADB" shell am start -n "$ACT" >/dev/null
 echo "== capturing FangSong log for 20s (Ctrl-C to stop early)"
-timeout 20 "$ADB" logcat -s FangSong:* || true
+set +e
+timeout 20 "$ADB" logcat -s FangSong:*
+rc=$?
+set -e
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 130 ]; then
+    echo "adb logcat failed with exit code $rc" >&2
+    exit "$rc"
+fi
 echo "== done. Copy the captured lines into evidence/v116/ if the run is accepted."

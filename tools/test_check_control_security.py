@@ -74,6 +74,8 @@ def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
     assets_dir = dest / "assets"
     assets_dir.mkdir()
     shutil.copytree(REPO_ROOT / "assets/icons", assets_dir / "icons")
+    shutil.copy2(REPO_ROOT / "assets/SHA256SUMS", assets_dir / "SHA256SUMS")
+    os.symlink(REPO_ROOT / "assets/glyphs.txt", assets_dir / "glyphs.txt")
     os.symlink(REPO_ROOT / "assets/ocr", assets_dir / "ocr")
 
     tools_dir = dest / "tools"
@@ -196,7 +198,31 @@ class TestCheckControlSecurity(unittest.TestCase):
         )
         self.assertNotEqual(src, mutated)
         target.write_text(mutated, encoding="utf-8")
-        self._assert_rejected(r"storeCache must return early")
+        self._assert_rejected(r"OcrRemoteClient\.storeCache must return early")
+
+    def test_ocr_store_cache_missing_buffer_delegation_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrRemoteClient.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "buffer.storeCache(image, response, System.nanoTime());",
+            "// delegation removed",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrRemoteClient\.storeCache must return early.*delegating to buffer\.storeCache")
+
+    def test_ocr_client_buffer_store_cache_missing_early_return_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/core/OcrClientBuffer.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "if (image == null || response == null || !response.isOk()) return;",
+            "if (image == null || response == null) return;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrClientBuffer\.storeCache must return early")
 
     def test_exported_selftest_activity_rejected(self) -> None:
         target = self.workspace / "AndroidManifest.xml"
