@@ -59,10 +59,34 @@ def sha_zip_entry(zf, entry_name):
             h.update(chunk)
     return h.hexdigest()
 
+_JAVA_BRACE_LEX_RE = re.compile(
+    r"//[^\n]*"
+    r"|/\*.*?\*/"
+    r'|"(?:\\.|[^"\\])*"'
+    r"|'(?:\\.|[^'\\])*'"
+    r"|[{}]",
+    re.S,
+)
+
 def method_body(text, header_pattern):
-    m = re.search(header_pattern + r"[^{]*\{(.*?)\n    \}", text, re.S)
+    m = re.search(header_pattern, text, re.S)
     assert m is not None, "method not found: " + header_pattern
-    return m.group(1)
+    body_start = None
+    depth = 0
+    for tok_match in _JAVA_BRACE_LEX_RE.finditer(text, m.end()):
+        tok = tok_match.group(0)
+        if tok == "{":
+            if body_start is None:
+                body_start = tok_match.end()
+                depth = 1
+            else:
+                depth += 1
+        elif tok == "}":
+            if body_start is not None:
+                depth -= 1
+                if depth == 0:
+                    return text[body_start:tok_match.start()]
+    assert False, "method body end not found: " + header_pattern
 
 # 1. Manifest: signature-level custom permission requested by the module app.
 tree = ET.parse(root / "AndroidManifest.xml")
@@ -142,7 +166,7 @@ assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
 # (host selection observer), HwToolbarOrderManager.buildItemViewByOrder (real
 # toolbar chain entry). No hookAllMethods and no XposedHelpers alias hooks.
 module_code_n = norm(strip_java_comments_and_strings(module))
-assert len(re.findall(r"\bXposedBridge\.hookMethod\s*\(", module_code_n)) == 6, \
+assert len(re.findall(r"\bhookMethod\s*\(", module_code_n)) == 6, \
     "expected six targeted public hooks in FangSongModule.java (page snapshot, append x2, selection tool type, selection observer, toolbar chain entry)"
 assert len(re.findall(r"\bhookAllConstructors\s*\(", module_code_n)) == 1, \
     "only SpenWNote constructors may be hooked for the public listener"
@@ -485,7 +509,7 @@ for java_path in src_files:
             "forbidden Xposed hook API %s in %s" % (forbidden_hook, rel_path)
     assert "XposedBridge.hookAllMethods" not in cleaned_code, \
         "forbidden XposedBridge.hookAllMethods in %s" % rel_path
-    hm_count = len(re.findall(r"\bXposedBridge\.hookMethod\s*\(", cleaned_code))
+    hm_count = len(re.findall(r"\bhookMethod\s*\(", cleaned_code))
     hc_count = len(re.findall(r"\bhookAllConstructors\s*\(", cleaned_code))
     if rel_path != module_rel:
         assert hm_count == 0, "unexpected XposedBridge.hookMethod outside FangSongModule.java: %s (%d)" % (rel_path, hm_count)
@@ -684,9 +708,29 @@ for path in sorted((root / "src").rglob("*.java")):
 code = "\n".join(code_only).replace("详情", "")
 for ch in ("情", "倩", "卢", "玉"):
     assert ch not in code, "no per-character/name hardcoding in src code: " + ch
-for bad in ("java.net", "HttpURLConnection", "Socket", "URLConnection", "INTERNET"):
-    assert bad not in "\n".join(p.read_text(encoding="utf-8") for p in (root / "src").rglob("*.java")), \
-        "v116 OCR must remain offline: " + bad
+OFFLINE_NETWORK_BANNED_TOKENS = (
+    "java.net",
+    "HttpURLConnection",
+    "AsynchronousSocketChannel",
+    "ServerSocketChannel",
+    "SocketChannel",
+    "DatagramChannel",
+    "Socket",
+    "URLConnection",
+    "INTERNET",
+    "javax.net",
+    "android.webkit.WebView",
+    "android.app.DownloadManager",
+    "android.net.http",
+    "okhttp3",
+    "retrofit2",
+)
+for java_path in src_files:
+    rel_path = java_path.relative_to(root)
+    java_text = java_path.read_text(encoding="utf-8")
+    for bad in OFFLINE_NETWORK_BANNED_TOKENS:
+        assert bad not in java_text, \
+            "v116 OCR must remain offline: %s in %s" % (bad, rel_path)
 service_src = read("src/com/ruisui/fangsong/OcrService.java")
 guard_src = read("src/com/ruisui/fangsong/OcrAccessGuard.java")
 policy_src = read("src/com/ruisui/fangsong/core/OcrAccessPolicy.java")
@@ -1547,9 +1591,8 @@ assert "cancelPendingThemeReprobe();" in on_detach_body, \
 assert "detectDarkToolbarFromContainer(" in attach_body \
     and "syncToolbarEntryTheme(" in attach_body, \
     "toolbar theme: attachToolbarEntryToOrder must probe container and sync icon theme on reuse"
-on_draw_idx = module.index("protected void onDraw(Canvas canvas)", module.index("class ConversionIconView"))
-on_draw_end = module.index("\n    }", on_draw_idx)
-on_draw_body = module[on_draw_idx:on_draw_end]
+conversion_icon_view_body = method_body(module, r"class ConversionIconView")
+on_draw_body = method_body(conversion_icon_view_body, r"protected void onDraw\(Canvas canvas\)")
 assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body \
     and "detectDarkToolbarFromContainer(" not in on_draw_body, \
     "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading or container probing"
