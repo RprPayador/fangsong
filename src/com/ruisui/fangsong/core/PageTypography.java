@@ -1,6 +1,8 @@
 package com.ruisui.fangsong.core;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -30,11 +32,13 @@ public final class PageTypography<T> {
     private static final class LineRecord<T> {
         final float em;
         final float centerY;
+        long seq;
         final ArrayList<CharSlot<T>> chars = new ArrayList<CharSlot<T>>();
 
-        LineRecord(float em, float centerY) {
+        LineRecord(float em, float centerY, long seq) {
             this.em = em;
             this.centerY = centerY;
+            this.seq = seq;
         }
 
         float firstCenterX() {
@@ -55,6 +59,7 @@ public final class PageTypography<T> {
     }
 
     private long groupId = 0L;
+    private long recordSeq = 0L;
     private final ArrayList<LineRecord<T>> lines = new ArrayList<LineRecord<T>>();
 
     public void ensureGroup(long newGroupId) {
@@ -83,8 +88,10 @@ public final class PageTypography<T> {
     /**
      * Computes a LineAnchor for a newly written batch of mapped character boxes.
      * - Same-row continuation snaps em, centerY, and seamless horizontal pitch.
+     * - Same-row inline rewrite into an erased head/middle gap reuses em and centerY
+     *   without pushing down to a new line.
      * - New line adopts page body em (while respecting intentional headings),
-     *   snaps close left margins, and prevents vertical overlap with lines above.
+     *   snaps close left margins, and prevents bidirectional vertical overlap.
      */
     public Geom.LineAnchor resolveAnchor(String text, Geom.Box[] charBoxes) {
         if (lines.isEmpty() || text == null || charBoxes == null
@@ -93,6 +100,7 @@ public final class PageTypography<T> {
         }
         ArrayList<Float> sizes = new ArrayList<Float>();
         ArrayList<Float> cys = new ArrayList<Float>();
+        ArrayList<Float> rawCxs = new ArrayList<Float>();
         float firstRawCx = Float.NaN;
         float lastRawCx = Float.NaN;
         for (int i = 0; i < text.length(); i++) {
@@ -102,6 +110,7 @@ public final class PageTypography<T> {
             sizes.add(Math.max(cb.width(), cb.height()));
             cys.add(cb.centerY());
             float cx = cb.centerX();
+            rawCxs.add(cx);
             if (Float.isNaN(firstRawCx)) firstRawCx = cx;
             lastRawCx = cx;
         }
@@ -110,33 +119,77 @@ public final class PageTypography<T> {
         float rawEm = Math.max(Geom.MIN_CELL, Geom.median(sizes, Geom.MIN_CELL));
         float rawCy = Geom.median(cys, 0f);
 
-        // 1. Check same-line continuation to the right of an existing line.
-        LineRecord<T> sameRow = null;
-        float bestDist = Float.MAX_VALUE;
+        // 1. Check same-line match: (a) right-side continuation, or (b) inline rewrite into
+        //    an erased head/middle gap on the same horizontal baseline band.
+        LineRecord<T> sameRowContinue = null;
+        float bestContinueDist = Float.MAX_VALUE;
+        LineRecord<T> sameRowInline = null;
+        float bestInlineDy = Float.MAX_VALUE;
+        float bestInlineDx = Float.MAX_VALUE;
         for (LineRecord<T> r : lines) {
             if (r.chars.isEmpty()) continue;
-            if (Math.abs(rawCy - r.centerY) > r.em * 0.65f) continue;
-            float lastCx = r.lastCenterX();
-            if (firstRawCx < lastCx - r.em * 0.35f) continue;
-            if (firstRawCx > lastCx + r.em * 4.0f) continue;
+            float dy = Math.abs(rawCy - r.centerY);
+            if (dy > r.em * 0.65f) continue;
             float minR = charCount <= 2 ? 0.40f : 0.55f;
             float maxR = charCount <= 2 ? 2.00f : 1.75f;
             if (rawEm < r.em * minR || rawEm > r.em * maxR) continue;
-            float dist = Math.abs(firstRawCx - lastCx);
-            if (dist < bestDist) {
-                bestDist = dist;
-                sameRow = r;
+            float lastCx = r.lastCenterX();
+            if (firstRawCx >= lastCx - r.em * 0.35f) {
+                if (firstRawCx > lastCx + r.em * 4.0f) continue;
+                float dist = Math.abs(firstRawCx - lastCx);
+                if (dist < bestContinueDist) {
+                    bestContinueDist = dist;
+                    sameRowContinue = r;
+                }
+            } else {
+                float firstCx = r.firstCenterX();
+                if (lastRawCx < firstCx - r.em * 4.0f) continue;
+                float minSlotGap = r.em * 0.65f;
+                boolean clearOfAllSlots = true;
+                float nearestDx = Float.MAX_VALUE;
+                for (int ci = 0; ci < rawCxs.size() && clearOfAllSlots; ci++) {
+                    float cx = rawCxs.get(ci);
+                    for (int si = 0; si < r.chars.size(); si++) {
+                        float dx = Math.abs(cx - r.chars.get(si).centerX);
+                        if (dx < minSlotGap) {
+                            clearOfAllSlots = false;
+                            break;
+                        }
+                        if (dx < nearestDx) nearestDx = dx;
+                    }
+                }
+                if (!clearOfAllSlots) continue;
+                if (dy < bestInlineDy || (dy == bestInlineDy && nearestDx < bestInlineDx)) {
+                    bestInlineDy = dy;
+                    bestInlineDx = nearestDx;
+                    sameRowInline = r;
+                }
             }
         }
-        if (sameRow != null) {
-            float em = sameRow.em;
+        if (sameRowContinue != null) {
+            float em = sameRowContinue.em;
             float pitch = em * Geom.CHAR_PITCH_RATIO;
-            float lastCx = sameRow.lastCenterX();
+            float lastCx = sameRowContinue.lastCenterX();
             float gap = firstRawCx - lastCx;
             float startCx = gap <= em * Geom.RUN_BREAK_RATIO
                     ? lastCx + pitch
                     : Math.max(firstRawCx, lastCx + em * Geom.SPACE_GAP_RATIO);
-            return new Geom.LineAnchor(em, sameRow.centerY, startCx, lastCx + pitch);
+            return new Geom.LineAnchor(em, sameRowContinue.centerY, startCx, lastCx + pitch);
+        }
+        if (sameRowInline != null) {
+            float em = sameRowInline.em;
+            float pitch = em * Geom.CHAR_PITCH_RATIO;
+            CharSlot<T> leftSlot = null;
+            for (int si = 0; si < sameRowInline.chars.size(); si++) {
+                CharSlot<T> slot = sameRowInline.chars.get(si);
+                if (slot.centerX < firstRawCx
+                        && (leftSlot == null || slot.centerX > leftSlot.centerX)) {
+                    leftSlot = slot;
+                }
+            }
+            float minCx = leftSlot != null ? leftSlot.centerX + pitch : Float.NaN;
+            float startCx = leftSlot != null ? Math.max(firstRawCx, minCx) : firstRawCx;
+            return new Geom.LineAnchor(em, sameRowInline.centerY, startCx, minCx);
         }
 
         // 2. New line on the same page: unify body em within tolerance.
@@ -166,25 +219,75 @@ public final class PageTypography<T> {
             startCx = nearestAbove.firstCenterX();
         }
 
-        // 4. Prevent vertical overlap with a line directly above.
+        // 4. Prevent vertical overlap with any horizontally overlapping line (bidirectional).
         float targetCy = rawCy;
         float xLo = (Geom.finite(startCx) ? startCx : firstRawCx) - targetEm * 0.5f;
         float xHi = Math.max(lastRawCx, xLo + charCount * targetEm * Geom.CHAR_PITCH_RATIO)
                 + targetEm * 0.5f;
+        ArrayList<LineRecord<T>> overlapping = new ArrayList<LineRecord<T>>();
         for (LineRecord<T> r : lines) {
             if (r.chars.isEmpty()) continue;
-            if (r.centerY >= targetCy) continue;
             float rLo = r.firstCenterX() - r.em * 0.5f;
             float rHi = r.lastCenterX() + r.em * 0.5f;
-            boolean xOverlap = xLo <= rHi && xHi >= rLo;
-            if (!xOverlap) continue;
-            float minCenterDist = (r.em + targetEm) * 0.56f;
-            if (targetCy - r.centerY < minCenterDist) {
-                targetCy = r.centerY + (r.em + targetEm) * 0.58f;
+            if (xLo <= rHi && xHi >= rLo) {
+                overlapping.add(r);
+            }
+        }
+        if (!overlapping.isEmpty() && hasVerticalConflict(overlapping, targetEm, targetCy)) {
+            float upwardCandidate = Float.NaN;
+            for (LineRecord<T> r : overlapping) {
+                float minCenterDist = (r.em + targetEm) * 0.56f;
+                if (rawCy < r.centerY && r.centerY - rawCy < minCenterDist) {
+                    upwardCandidate = r.centerY - (r.em + targetEm) * 0.58f;
+                    break;
+                }
+            }
+            if (Geom.finite(upwardCandidate)
+                    && !hasVerticalConflict(overlapping, targetEm, upwardCandidate)) {
+                targetCy = upwardCandidate;
+            } else {
+                float downCy = rawCy;
+                for (int pass = 0; pass <= overlapping.size(); pass++) {
+                    boolean moved = false;
+                    for (LineRecord<T> r : overlapping) {
+                        float minCenterDist = (r.em + targetEm) * 0.56f;
+                        if (Math.abs(downCy - r.centerY) < minCenterDist) {
+                            float nextCy = r.centerY + (r.em + targetEm) * 0.58f;
+                            if (nextCy > downCy) {
+                                downCy = nextCy;
+                                moved = true;
+                            }
+                        }
+                    }
+                    if (!moved) break;
+                }
+                targetCy = downCy;
             }
         }
 
         return new Geom.LineAnchor(targetEm, targetCy, startCx, Float.NaN);
+    }
+
+    private static <T> boolean hasVerticalConflict(
+            List<LineRecord<T>> overlapping, float targetEm, float cy) {
+        for (int i = 0; i < overlapping.size(); i++) {
+            LineRecord<T> r = overlapping.get(i);
+            float minCenterDist = (r.em + targetEm) * 0.56f;
+            if (Math.abs(cy - r.centerY) < minCenterDist) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static <T> void insertSortedChars(
+            ArrayList<CharSlot<T>> target, List<CharSlot<T>> slots) {
+        target.addAll(slots);
+        Collections.sort(target, new Comparator<CharSlot<T>>() {
+            @Override public int compare(CharSlot<T> a, CharSlot<T> b) {
+                return Float.compare(a.centerX, b.centerX);
+            }
+        });
     }
 
     /** Records a committed line's per-character cells and created stroke objects. */
@@ -197,14 +300,32 @@ public final class PageTypography<T> {
             if (!r.chars.isEmpty()
                     && Math.abs(r.centerY - centerY) <= 1.5f
                     && Math.abs(r.em - em) <= 1.5f) {
-                r.chars.addAll(charSlots);
+                insertSortedChars(r.chars, charSlots);
+                r.seq = ++recordSeq;
                 return;
             }
         }
-        LineRecord<T> rec = new LineRecord<T>(em, centerY);
-        rec.chars.addAll(charSlots);
-        lines.add(rec);
-        while (lines.size() > MAX_LINES) lines.remove(0);
+        LineRecord<T> rec = new LineRecord<T>(em, centerY, ++recordSeq);
+        insertSortedChars(rec.chars, charSlots);
+        int insertAt = lines.size();
+        for (int i = 0; i < lines.size(); i++) {
+            if (centerY < lines.get(i).centerY) {
+                insertAt = i;
+                break;
+            }
+        }
+        lines.add(insertAt, rec);
+        while (lines.size() > MAX_LINES) {
+            int oldestIdx = 0;
+            long oldestSeq = lines.get(0).seq;
+            for (int i = 1; i < lines.size(); i++) {
+                if (lines.get(i).seq < oldestSeq) {
+                    oldestSeq = lines.get(i).seq;
+                    oldestIdx = i;
+                }
+            }
+            lines.remove(oldestIdx);
+        }
     }
 
     /** Removes erased objects from stored character slots and drops empty lines. */
