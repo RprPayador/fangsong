@@ -895,6 +895,17 @@ assert "container.removeView(entry);" in attach_body and \
 assert 'logT("toolbar updateGapMargin"' in attach_body and \
        'logT("toolbar rechain updateGapMargin"' in attach_body, \
     "toolbar logging: updateGapMargin failures must be logged, not silently swallowed"
+assert "replacedStale" not in attach_body, \
+    "toolbar chain refresh: attachToolbarEntryToOrder must not gate updateGapMargin on replacedStale"
+writeback_idx = attach_body.index('XposedHelpers.setObjectField(manager, "mChainViewIds", extended);')
+post_writeback = attach_body[writeback_idx:]
+assert re.search(
+    r"if\s*\(\s*container\.isAttachedToWindow\(\)\s*\)\s*\{[^{}]*?"
+    r"try\s*\{\s*invokePublicNoArg\(manager,\s*\"updateGapMargin\"\);\s*\}",
+    post_writeback,
+    re.S,
+) is not None, \
+    "toolbar chain refresh: attached ConstraintLayout new-entry path must call updateGapMargin after mChainViewIds writeback"
 remove_ids_start = module.index("private static int[] removeOldToolbarIds(")
 remove_ids_end = module.index("private static int toolbarIndex(", remove_ids_start)
 remove_ids_body = module[remove_ids_start:remove_ids_end]

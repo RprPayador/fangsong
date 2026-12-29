@@ -2738,7 +2738,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
         });
         // Commit phase: drop stale entries only after the replacement view and
         // chain are fully prepared, then add and write back with rollback.
-        boolean replacedStale = false;
         for (int i = container.getChildCount() - 1; i >= 0; i--) {
             View child = container.getChildAt(i);
             if (child != null && TOOLBAR_ENTRY_TAG.equals(child.getTag())) {
@@ -2753,7 +2752,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 }
                 container.removeViewAt(i);
-                replacedStale = true;
             }
         }
         container.addView(entry, lp);
@@ -2769,9 +2767,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 logT("toolbar chain writeback", t);
                 return;
             }
-            if (replacedStale && container.isAttachedToWindow()) {
-                // Re-apply ConstraintSet chain if replacing an entry on an
-                // already-laid-out toolbar outside Notes' initItemLayout flow.
+            if (container.isAttachedToWindow()) {
+                // Re-apply ConstraintSet chain whenever adding an entry to an
+                // already-attached toolbar (including host rebuilds that cleared
+                // stale views before buildItemViewByOrder).
                 try {
                     invokePublicNoArg(manager, "updateGapMargin");
                 } catch (Throwable t) {
