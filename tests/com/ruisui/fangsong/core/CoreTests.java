@@ -65,6 +65,7 @@ public final class CoreTests {
         testOcrShapeContractV117();
         testOcrBoundsAndOverflowHardening();
         testFormulaTracerV118();
+        testFormulaTracerOptimizationRegressions();
         testSelectionModeAndPolicyV118();
         testSelectionBatchV118();
         testSelectionMathV118();
@@ -4780,6 +4781,130 @@ public final class CoreTests {
                     0, 4f);
             check(false, "v118 trace: degenerate target rejected");
         } catch (IllegalArgumentException expected) { passed++; }
+    }
+
+    private static void testFormulaTracerOptimizationRegressions() {
+        // 1) Input mask must remain completely unmodified (read-only), including non-0/1 values.
+        int mw = 48, mh = 36;
+        byte[] rawMask = maskOf(mw, mh);
+        fillRect(rawMask, mw, mh, 6, 8, 40, 12);
+        fillRect(rawMask, mw, mh, 20, 4, 24, 30);
+        for (int i = 0; i < rawMask.length; i++) {
+            if (rawMask[i] != 0) {
+                rawMask[i] = (byte) ((i % 3 == 0) ? -1 : ((i % 3 == 1) ? 7 : 1));
+            }
+        }
+        byte[] snapshot = rawMask.clone();
+        List<List<Geom.Point>> rawLines = FormulaTracer.traceMask(rawMask, mw, mh);
+        check(!rawLines.isEmpty(), "tracer opt: non-binary mask produces polylines");
+        check(Arrays.equals(rawMask, snapshot), "tracer opt: input mask is strictly read-only");
+
+        // 2) Bounding-box thinning on a large blank-margin canvas must match a tight canvas
+        //    shifted by the exact (offX, offY) offset.
+        int tw = 44, th = 32;
+        byte[] tight = maskOf(tw, th);
+        fillRect(tight, tw, th, 4, 4, 38, 8);
+        fillRect(tight, tw, th, 4, 8, 8, 26);
+        for (int k = 0; k < 16; k++) {
+            fillRect(tight, tw, th, 14 + k, 12 + k / 2, 16 + k, 14 + k / 2);
+        }
+        int lw = 320, lh = 180;
+        int offX = 140, offY = 74;
+        byte[] padded = maskOf(lw, lh);
+        for (int y = 0; y < th; y++) {
+            for (int x = 0; x < tw; x++) {
+                padded[(y + offY) * lw + (x + offX)] = tight[y * tw + x];
+            }
+        }
+        List<List<Geom.Point>> tightLines = FormulaTracer.traceMask(tight, tw, th);
+        List<List<Geom.Point>> paddedLines = FormulaTracer.traceMask(padded, lw, lh);
+        checkEq(paddedLines.size(), tightLines.size(),
+                "tracer opt: large-margin bbox thinning yields identical stroke count");
+        for (int i = 0; i < tightLines.size(); i++) {
+            List<Geom.Point> a = tightLines.get(i);
+            List<Geom.Point> b = paddedLines.get(i);
+            checkEq(b.size(), a.size(), "tracer opt: shifted polyline point count matches");
+            for (int j = 0; j < a.size(); j++) {
+                check(Math.abs((b.get(j).x - offX) - a.get(j).x) < 0.001f
+                        && Math.abs((b.get(j).y - offY) - a.get(j).y) < 0.001f,
+                        "tracer opt: shifted polyline coordinates match exactly");
+            }
+        }
+
+        // 3) Closed loop (all degree-2 pixels) is extracted intact as a single closed polyline.
+        int cw = 40, ch = 34;
+        byte[] loop = maskOf(cw, ch);
+        for (int x = 10; x <= 28; x++) {
+            loop[8 * cw + x] = 1;
+            loop[24 * cw + x] = 1;
+        }
+        for (int y = 8; y <= 24; y++) {
+            loop[y * cw + 10] = 1;
+            loop[y * cw + 28] = 1;
+        }
+        List<List<Geom.Point>> loopLines = FormulaTracer.traceMask(loop, cw, ch);
+        checkEq(loopLines.size(), 1, "tracer opt: closed degree-2 loop yields one polyline");
+        List<Geom.Point> lp = loopLines.get(0);
+        check(lp.size() >= 4, "tracer opt: closed loop retains corner vertices");
+        Geom.Point first = lp.get(0);
+        Geom.Point last = lp.get(lp.size() - 1);
+        check(Math.abs(first.x - last.x) < 0.001f && Math.abs(first.y - last.y) < 0.001f,
+                "tracer opt: closed loop ends at its starting vertex");
+        Geom.Box loopBox = boxOfPoints(loopLines);
+        check(Math.abs(loopBox.left - 10.5f) < 0.1f && Math.abs(loopBox.right - 28.5f) < 0.1f
+                && Math.abs(loopBox.top - 8.5f) < 0.1f && Math.abs(loopBox.bottom - 24.5f) < 0.1f,
+                "tracer opt: closed loop spans full rectangle");
+
+        // 4) Junction / crossing node (degree > 2): 1px '+' cross has a degree-4 center
+        //    and must yield all 4 branches without dropping any edge.
+        int xw = 41, xh = 41;
+        byte[] cross = maskOf(xw, xh);
+        for (int x = 5; x <= 35; x++) cross[20 * xw + x] = 1;
+        for (int y = 5; y <= 35; y++) cross[y * xw + 20] = 1;
+        List<List<Geom.Point>> crossLines = FormulaTracer.traceMask(cross, xw, xh);
+        checkEq(crossLines.size(), 4, "tracer opt: degree-4 cross yields 4 branches");
+        Geom.Box crossBox = boxOfPoints(crossLines);
+        check(Math.abs(crossBox.left - 5.5f) < 0.1f && Math.abs(crossBox.right - 35.5f) < 0.1f
+                && Math.abs(crossBox.top - 5.5f) < 0.1f && Math.abs(crossBox.bottom - 35.5f) < 0.1f,
+                "tracer opt: cross branches cover full horizontal and vertical extents");
+
+        // 5) Isolated single dot (degree 0) coexisting with a line segment.
+        int dw = 36, dh = 24;
+        byte[] dotAndBar = maskOf(dw, dh);
+        for (int x = 4; x <= 18; x++) dotAndBar[12 * dw + x] = 1;
+        dotAndBar[6 * dw + 28] = 1; // isolated single pixel (degree 0)
+        List<List<Geom.Point>> dbLines = FormulaTracer.traceMask(dotAndBar, dw, dh);
+        checkEq(dbLines.size(), 2, "tracer opt: bar plus isolated dot yields 2 polylines");
+        boolean foundDot = false;
+        boolean foundBar = false;
+        for (List<Geom.Point> line : dbLines) {
+            if (line.size() == 1
+                    && Math.abs(line.get(0).x - 28.5f) < 0.01f
+                    && Math.abs(line.get(0).y - 6.5f) < 0.01f) {
+                foundDot = true;
+            } else if (line.size() >= 2) {
+                Geom.Box bb = boxOfPoints(Arrays.asList(line));
+                if (bb.left <= 5f && bb.right >= 18f) foundBar = true;
+            }
+        }
+        check(foundDot && foundBar, "tracer opt: both isolated dot and bar preserved");
+        List<StrokeSpec> dbSpecs = FormulaTracer.toStrokeSpecs(dbLines, dw, dh,
+                new Geom.Box(0f, 0f, 36f, 24f), 0xFF000000, 4f);
+        checkEq(dbSpecs.size(), 2, "tracer opt: isolated dot and bar both map to StrokeSpecs");
+
+        // 6) Tiny masks (w < 3 || h < 3) and border-touching pixels must not go out of bounds.
+        List<List<Geom.Point>> m2x2 = FormulaTracer.traceMask(new byte[]{1, 1, 0, 1}, 2, 2);
+        check(!m2x2.isEmpty(), "tracer opt: 2x2 mask traces safely");
+        List<List<Geom.Point>> m1x3 = FormulaTracer.traceMask(new byte[]{1, 1, 1}, 1, 3);
+        checkEq(m1x3.size(), 1, "tracer opt: 1x3 vertical mask traces safely");
+        List<List<Geom.Point>> m3x1 = FormulaTracer.traceMask(new byte[]{1, 1, 1}, 3, 1);
+        checkEq(m3x1.size(), 1, "tracer opt: 3x1 horizontal mask traces safely");
+        byte[] borderOnly = maskOf(10, 10);
+        borderOnly[0] = 1;
+        borderOnly[9] = 1;
+        borderOnly[9 * 10 + 9] = 1;
+        List<List<Geom.Point>> borderLines = FormulaTracer.traceMask(borderOnly, 10, 10);
+        checkEq(borderLines.size(), 3, "tracer opt: border-touching isolated pixels trace safely");
     }
 
     private static void testSelectionModeAndPolicyV118() {
