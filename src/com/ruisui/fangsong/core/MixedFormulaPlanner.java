@@ -191,7 +191,7 @@ public final class MixedFormulaPlanner {
     private static boolean hasMathTextEvidence(String segText) {
         if (segText == null || segText.length() == 0) return false;
         boolean hasAlnum = false;
-        boolean hasAsciiOp = false;
+        boolean hasOperandOp = false;
         boolean hasExplicitMath = false;
         for (int i = 0; i < segText.length(); i++) {
             char c = segText.charAt(i);
@@ -199,18 +199,19 @@ public final class MixedFormulaPlanner {
                     || (c >= '0' && c <= '9')) {
                 hasAlnum = true;
             } else if ("=+-*/^_<>|".indexOf(c) >= 0) {
-                hasAsciiOp = true;
-            } else if (c == '{' || c == '}' || c == '\\'
-                    || c == '\u00d7' || c == '\u00f7' || c == '\u221a'
-                    || c == '\u2211' || c == '\u222b' || c == '\u2264'
-                    || c == '\u2265' || c == '\u2260' || c == '\u00b1'
-                    || c == '\u2192' || c == '\u2248' || c == '\u221e'
-                    || c == '\u2202') {
+                hasOperandOp = true;
+            } else if (c == '{' || c == '}' || c == '\\') {
                 hasExplicitMath = true;
+            } else if (isUnicodeMathSymbol(c)) {
+                if (isStrongUnicodeMathSymbol(c)) {
+                    hasExplicitMath = true;
+                } else {
+                    hasOperandOp = true;
+                }
             }
         }
         if (hasExplicitMath) return true;
-        if (hasAsciiOp && hasAlnum) return true;
+        if (hasOperandOp && hasAlnum) return true;
         return hasFunctionParens(segText);
     }
 
@@ -339,6 +340,38 @@ public final class MixedFormulaPlanner {
         return false;
     }
 
+    /**
+     * 强数学结构与微积分 Unicode 符号：无需额外操作数即可作为显式公式证据。
+     */
+    private static boolean isStrongUnicodeMathSymbol(char c) {
+        return c == '\u221a' // √
+                || c == '\u2211' // ∑
+                || c == '\u222b' // ∫
+                || c == '\u221e' // ∞
+                || c == '\u2202'; // ∂
+    }
+
+    /**
+     * 二元或常见于中文正文的 Unicode 数学连接符：需与字母数字操作数共存才认定为公式证据。
+     */
+    private static boolean isOperandUnicodeMathOperator(char c) {
+        return c == '\u00d7' // ×
+                || c == '\u00f7' // ÷
+                || c == '\u2264' // ≤
+                || c == '\u2265' // ≥
+                || c == '\u2260' // ≠
+                || c == '\u00b1' // ±
+                || c == '\u2192' // →
+                || c == '\u2248'; // ≈
+    }
+
+    /**
+     * 统一判定 13 个受支持的 Unicode 数学符号，供 classify 与 hasMathTextEvidence 共享。
+     */
+    static boolean isUnicodeMathSymbol(char c) {
+        return isStrongUnicodeMathSymbol(c) || isOperandUnicodeMathOperator(c);
+    }
+
     /** 0 = whitespace, 1 = CJK, 2 = formula char, 3 = other visible text. */
     private static int classify(char ch, boolean formulaSegmentsAllowed) {
         if (Character.isWhitespace(ch)) return 0;
@@ -350,6 +383,7 @@ public final class MixedFormulaPlanner {
         }
         if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
                 || (ch >= '0' && ch <= '9')) return 2;
+        if (isUnicodeMathSymbol(ch)) return 2;
         return "+-*/=^_{}()[]|<>.,;:!?'\\\"%&$#~".indexOf(ch) >= 0 ? 2 : 3;
     }
 
