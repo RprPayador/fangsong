@@ -144,12 +144,14 @@ final class SamsungBridge {
         if (!GlyphRenderer.FIXED_PEN_NAME.equals(spec.penName)) {
             throw new IllegalArgumentException("generated strokes must use InkPen2");
         }
+        // StrokeSpec 仅一次性消费，直接传递数组避免进入宿主构造器前的冗余克隆。
         return newStroke(spec.penName, spec.color, spec.penSize,
-                spec.xs, spec.ys, spec.pressures, spec.timestamps);
+                spec.xs, spec.ys, spec.pressures, spec.timestamps, false);
     }
 
     private static Object newStroke(String penName, int color, float penSize,
-            float[] xs, float[] ys, float[] pressures, int[] timestamps) throws Exception {
+            float[] xs, float[] ys, float[] pressures, int[] timestamps,
+            boolean cloneArrays) throws Exception {
         if (strokeClass == null) throw new IllegalStateException("bridge not initialized");
         if (penName == null) penName = GlyphRenderer.FIXED_PEN_NAME;
         PointF[] pts = new PointF[xs.length];
@@ -157,7 +159,9 @@ final class SamsungBridge {
         Constructor<?> ctor = strokeConstructor != null
                 ? strokeConstructor
                 : strokeClass.getConstructor(String.class, PointF[].class, float[].class, int[].class);
-        Object stroke = ctor.newInstance(penName, pts, pressures.clone(), timestamps.clone());
+        float[] passedPressures = cloneArrays ? pressures.clone() : pressures;
+        int[] passedTimestamps = cloneArrays ? timestamps.clone() : timestamps;
+        Object stroke = ctor.newInstance(penName, pts, passedPressures, passedTimestamps);
         Method setColor = strokeSetColorMethod != null
                 ? strokeSetColorMethod : strokeClass.getMethod("setColor", int.class);
         setColor.invoke(stroke, color);
@@ -250,7 +254,8 @@ final class SamsungBridge {
         }
 
         Object build() throws Exception {
-            return newStroke(penName, color, penSize, xs, ys, pressures, timestamps);
+            // 撤销快照可能被多次还原，必须保留数组克隆隔离保护。
+            return newStroke(penName, color, penSize, xs, ys, pressures, timestamps, true);
         }
     }
 }

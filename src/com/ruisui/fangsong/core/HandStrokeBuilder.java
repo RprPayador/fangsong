@@ -38,7 +38,7 @@ public final class HandStrokeBuilder {
     }
 
     public static List<Geom.Point> chaikin(List<Geom.Point> src) {
-        ArrayList<Geom.Point> out = new ArrayList<Geom.Point>();
+        ArrayList<Geom.Point> out = new ArrayList<Geom.Point>(Math.max(2, src.size() * 2));
         out.add(src.get(0));
         for (int i = 0; i + 1 < src.size(); i++) {
             Geom.Point a = src.get(i);
@@ -51,7 +51,8 @@ public final class HandStrokeBuilder {
     }
 
     public static List<Geom.Point> catmull(List<Geom.Point> src) {
-        ArrayList<Geom.Point> out = new ArrayList<Geom.Point>();
+        int expected = Math.max(1, (src.size() - 1) * 10 + 1);
+        ArrayList<Geom.Point> out = new ArrayList<Geom.Point>(expected);
         for (int i = 0; i + 1 < src.size(); i++) {
             Geom.Point p0 = src.get(Math.max(0, i - 1));
             Geom.Point p1 = src.get(i);
@@ -75,13 +76,16 @@ public final class HandStrokeBuilder {
     }
 
     public static List<Geom.Point> densify(List<Geom.Point> src) {
-        ArrayList<Geom.Point> out = new ArrayList<Geom.Point>();
         if (src == null || src.size() < 2) return src == null
                 ? new ArrayList<Geom.Point>() : new ArrayList<Geom.Point>(src);
+        int initialCapacity = Math.min(MAX_POINTS, Math.max(src.size() * 2, 16));
+        ArrayList<Geom.Point> out = new ArrayList<Geom.Point>(initialCapacity);
         for (int i = 0; i + 1 < src.size(); i++) {
             Geom.Point a = src.get(i);
             Geom.Point b = src.get(i + 1);
-            float distance = (float) Math.hypot(b.x - a.x, b.y - a.y);
+            float dx = b.x - a.x;
+            float dy = b.y - a.y;
+            float distance = (float) Math.sqrt(dx * dx + dy * dy);
             int pieces = Math.max(1, (int) Math.ceil(distance / DENSIFY_SPACING));
             // Never truncate a logical stroke: a partial path followed by a
             // jump to the last point is exactly the artificial break this
@@ -89,7 +93,7 @@ public final class HandStrokeBuilder {
             if (out.size() + pieces > MAX_POINTS) return new ArrayList<Geom.Point>();
             for (int j = 0; j < pieces; j++) {
                 float t = j / (float) pieces;
-                out.add(new Geom.Point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+                out.add(new Geom.Point(a.x + dx * t, a.y + dy * t));
             }
         }
         Geom.Point last = src.get(src.size() - 1);
@@ -112,6 +116,13 @@ public final class HandStrokeBuilder {
      */
     public static StrokeSpec build(List<Geom.Point> placed, Geom.Box cell, int color,
             InkStyle inkStyle, HandStyle handStyle, float userPenSize) {
+        return build(placed, cell, color, inkStyle, handStyle, userPenSize, null);
+    }
+
+    /** Builds a glyph stroke with the source Samsung pen's calibrated weight. */
+    public static StrokeSpec build(List<Geom.Point> placed, Geom.Box cell, int color,
+            InkStyle inkStyle, HandStyle handStyle, float userPenSize,
+            BrushProfile brushProfile) {
         if (placed == null || placed.size() < 2 || cell == null || !Geom.validBox(cell)) return null;
         InkStyle ink = inkStyle == null ? InkStyle.STANDARD : inkStyle;
         HandStyle hand = handStyle == null ? HandStyle.REGULAR : handStyle;
@@ -152,36 +163,23 @@ public final class HandStrokeBuilder {
         // the curve while keeping the tapered ends so the stroke stays continuous.
         smoothPressure(pres);
         limitSlew(pres, 0.05f);
+        // 构造 StrokeSpec 前原地应用笔刷压力缩放与限幅，避免二次分配与数组克隆。
+        if (brushProfile != null && Geom.finite(brushProfile.pressureScale)
+                && brushProfile.pressureScale != 1f) {
+            float scale = brushProfile.pressureScale;
+            for (int k = 0; k < n; k++) {
+                pres[k] = Math.max(0.35f, Math.min(1.35f, pres[k] * scale));
+            }
+        }
         float basePen = (Geom.finite(userPenSize) && userPenSize > 0f)
                 ? Math.max(MIN_MATCHED_PEN_SIZE, Math.min(MAX_MATCHED_PEN_SIZE, userPenSize))
                 : basePenSize(cell);
         float penSize = ink.penSize(basePen, xs[n - 1] - xs[0], ys[n - 1] - ys[0]);
         try {
-            return new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, penSize,
+            return StrokeSpec.wrapOwned(GlyphRenderer.FIXED_PEN_NAME, color, penSize,
                     xs, ys, pres, ts);
         } catch (IllegalArgumentException e) {
             return null;
-        }
-    }
-
-    /** Builds a glyph stroke with the source Samsung pen's calibrated weight. */
-    public static StrokeSpec build(List<Geom.Point> placed, Geom.Box cell, int color,
-            InkStyle inkStyle, HandStyle handStyle, float userPenSize,
-            BrushProfile brushProfile) {
-        StrokeSpec base = build(placed, cell, color, inkStyle, handStyle, userPenSize);
-        if (base == null || brushProfile == null
-                || !Geom.finite(brushProfile.pressureScale)
-                || brushProfile.pressureScale == 1f) return base;
-        float[] pressures = base.pressures.clone();
-        for (int i = 0; i < pressures.length; i++) {
-            pressures[i] = Math.max(0.35f, Math.min(1.35f,
-                    pressures[i] * brushProfile.pressureScale));
-        }
-        try {
-            return new StrokeSpec(base.penName, base.color, base.penSize, base.xs.clone(),
-                    base.ys.clone(), pressures, base.timestamps.clone());
-        } catch (IllegalArgumentException e) {
-            return base;
         }
     }
 
@@ -281,7 +279,7 @@ public final class HandStrokeBuilder {
                 ? Math.max(MIN_MATCHED_PEN_SIZE, Math.min(MAX_MATCHED_PEN_SIZE, userPenSize))
                 : basePenSize(cell);
         try {
-            return new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, basePen,
+            return StrokeSpec.wrapOwned(GlyphRenderer.FIXED_PEN_NAME, color, basePen,
                     xs, ys, pres, ts);
         } catch (IllegalArgumentException e) {
             return null;
@@ -294,12 +292,14 @@ public final class HandStrokeBuilder {
         return 1f + (raw - 1f) * PRESSURE_CONTRAST;
     }
 
-    /** 3-tap smoothing that keeps the first/last samples (entry/exit taper). */
+    /** 基于标量滑动窗口的原地 3-tap 平滑，保持首尾采样点不变。 */
     static void smoothPressure(float[] pres) {
         if (pres == null || pres.length < 3) return;
-        float[] copy = pres.clone();
+        float prev = pres[0];
         for (int k = 1; k < pres.length - 1; k++) {
-            pres[k] = (copy[k - 1] + 2f * copy[k] + copy[k + 1]) / 4f;
+            float curr = pres[k];
+            pres[k] = (prev + 2f * curr + pres[k + 1]) / 4f;
+            prev = curr;
         }
     }
 
