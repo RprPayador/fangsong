@@ -1435,6 +1435,47 @@ assert "isHorizontalToolbarAnchor(" in show_panel_body \
     and "horizontalToolbar)" in show_panel_body, \
     "popup refactor: showDetailPanelLocked must pass toolbar orientation to PanelLayout.position"
 
+# Real-time popup anchor layout tracking, repositioning, and in-place toolbar size sync.
+assert "import android." not in panel_layout_src, \
+    "popup reposition: PanelLayout must stay pure Java with zero Android dependencies"
+for token in ("class Placement", "clampSize(", "hasGeometryChanged(", "resolvePlacement("):
+    assert token in panel_layout_src, "popup reposition: PanelLayout missing " + token
+assert "needsSizeUpdate(" in layout_spec_src, \
+    "toolbar size sync: ToolbarLayoutSpec missing needsSizeUpdate"
+assert "OnLayoutChangeListener" in show_panel_body \
+    and "addOnLayoutChangeListener(" in show_panel_body \
+    and "scheduleDetailPopupRepositionLocked()" in show_panel_body, \
+    "popup reposition: showDetailPanelLocked must register OnLayoutChangeListener and schedule reposition"
+detach_anchor_body = norm(method_body(module, r"private static void detachDetailPopupAnchorListenerLocked\(\)"))
+assert "cancelPendingDetailPopupRepositionLocked()" in detach_anchor_body \
+    and "removeOnLayoutChangeListener(" in detach_anchor_body \
+    and "removeOnAttachStateChangeListener(" in detach_anchor_body, \
+    "popup reposition: detachDetailPopupAnchorListenerLocked must cancel pending reposition and unregister both listeners"
+reposition_body = norm(method_body(module, r"private static void repositionDetailPanelLocked\(\)"))
+for token in ("isValidPopupAnchor(", "getWindowVisibleDisplayFrame(",
+              "getLocationOnScreen(", "isHorizontalToolbarAnchor(",
+              "PanelLayout.position(", "PanelLayout.hasGeometryChanged(",
+              "popup.update(", "dismissDetailPanelLocked()"):
+    assert token in reposition_body, \
+        "popup reposition: repositionDetailPanelLocked missing " + token
+assert "repositionDetailPanelLocked()" in refresh_panel_body \
+    and "isValidPopupAnchor(" in refresh_panel_body, \
+    "popup reposition: refreshPanelLocked must validate anchor and reposition open popup"
+sync_size_body = norm(method_body(module, r"private static boolean syncToolbarEntrySize\(View entry, ViewGroup container\)"))
+for token in ("findNativeToolbarSiblingSize(", "ToolbarLayoutSpec.resolveEntrySizePx(",
+              "ToolbarLayoutSpec.needsSizeUpdate(", "requestLayout()"):
+    assert token in sync_size_body, \
+        "toolbar size sync: syncToolbarEntrySize missing " + token
+assert "removeView" not in sync_size_body and "postDelayed" not in sync_size_body, \
+    "toolbar size sync: syncToolbarEntrySize must update LayoutParams in-place without removeView/postDelayed"
+assert attach_body.count("syncToolbarEntrySize(") >= 2 \
+    and attach_body.index("syncToolbarEntrySize(") < attach_body.index("container.removeViewAt("), \
+    "toolbar size sync: attachToolbarEntryToOrder must sync entry size in both reuse and re-chain branches"
+on_config_body_sync = norm(method_body(module, r"@Override protected void onConfigurationChanged\(Configuration newConfig\)"))
+assert "syncToolbarEntrySize(" in on_config_body_sync \
+    and "scheduleDetailPopupRepositionIfShowing()" in on_config_body_sync, \
+    "popup reposition: ConversionIconView.onConfigurationChanged must sync entry size and schedule popup reposition"
+
 # OCR bounds, overflow, IPC busy-check ordering, and inference output cap hardening.
 assert "public static final int MAX_TIME_STEPS = 4096;" in protocol_src, \
     "ocr hardening: OcrProtocol must define shared MAX_TIME_STEPS = 4096"
@@ -1663,5 +1704,5 @@ with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
     assert missing_res.returncode == 127 and missing_res.stderr.strip(), \
         f"device_selftest.sh --run must exit 127 when ADB is missing, got {missing_res.returncode}"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening (source/static only)")
 PY

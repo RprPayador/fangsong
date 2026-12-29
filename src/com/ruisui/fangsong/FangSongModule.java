@@ -412,6 +412,46 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static void scheduleDetailPopupRepositionIfShowing() {
+        synchronized (lock) {
+            PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+            if (popup != null && popup.isShowing()) {
+                scheduleDetailPopupRepositionLocked();
+            }
+        }
+    }
+
+    /**
+     * Syncs an existing toolbar entry's LayoutParams width/height in-place to match
+     * adjacent native toolbar buttons or current display density without removing
+     * or recreating the view.
+     */
+    private static boolean syncToolbarEntrySize(View entry, ViewGroup container) {
+        if (entry == null) return false;
+        ViewGroup.LayoutParams lp = entry.getLayoutParams();
+        if (lp == null) return false;
+        ViewGroup parent = container;
+        if (parent == null && entry.getParent() instanceof ViewGroup) {
+            parent = (ViewGroup) entry.getParent();
+        }
+        int[] siblingSize = findNativeToolbarSiblingSize(parent);
+        Context ctx = parent != null ? parent.getContext() : entry.getContext();
+        float density = (ctx != null && ctx.getResources() != null)
+                ? ctx.getResources().getDisplayMetrics().density
+                : ToolbarLayoutSpec.DEFAULT_DENSITY;
+        int[] targetSize = ToolbarLayoutSpec.resolveEntrySizePx(
+                0, 0, siblingSize[0], siblingSize[1], density);
+        if (!ToolbarLayoutSpec.needsSizeUpdate(
+                lp.width, lp.height, targetSize[0], targetSize[1])) {
+            return false;
+        }
+        lp.width = targetSize[0];
+        lp.height = targetSize[1];
+        entry.setLayoutParams(lp);
+        entry.requestLayout();
+        return true;
+    }
+
     /** Syncs toolbar entry icon theme in-place and triggers cooldown-gated icon recovery. */
     private static void syncToolbarEntryTheme(View entry, ViewGroup container, Boolean detectedDark) {
         if (entry == null) return;
@@ -552,6 +592,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 lastNightMask = currentNightMask;
                 nativeDarkToolbar = null;
             }
+            View entry = resolveToolbarEntryView(this);
+            if (entry != null) {
+                ViewGroup toolbarContainer = entry.getParent() instanceof ViewGroup
+                        ? (ViewGroup) entry.getParent() : null;
+                syncToolbarEntrySize(entry, toolbarContainer);
+            }
             ensureToolbarIconBitmapsLoaded(getContext());
             fallbackIcon.setColor(resolveFallbackColor());
             invalidate();
@@ -559,6 +605,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 refreshShowingDetailPanelIfAny();
                 scheduleDeferredThemeReprobe();
             }
+            scheduleDetailPopupRepositionIfShowing();
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -606,6 +653,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static WeakReference<android.widget.PopupWindow> detailPopupRef;
     static WeakReference<View> detailPopupAnchorRef;
     static View.OnAttachStateChangeListener detailPopupAttachListener;
+    static View.OnLayoutChangeListener detailPopupLayoutListener;
+    static Runnable pendingDetailPopupRepositionTask;
+    static int detailPopupLastX = Integer.MIN_VALUE;
+    static int detailPopupLastY = Integer.MIN_VALUE;
+    static int detailPopupLastWidth;
+    static int detailPopupLastHeight;
     static WeakReference<View> activeToolbarEntryRef;
     static long SELECTION_SETTLE_MS = 350L;
     static volatile int nativeSelectionType = -1;
@@ -2592,6 +2645,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (existingCount == 1 && existingEntry != null) {
             int existingId = existingEntry.getId();
             if (verticalList || (existingId > 0 && ToolbarChain.contains(chain, existingId))) {
+                syncToolbarEntrySize(existingEntry, container);
                 Boolean containerDark = detectDarkToolbarFromContainer(container);
                 syncToolbarEntryTheme(existingEntry, container, containerDark);
                 synchronized (lock) {
@@ -2632,6 +2686,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     logT("toolbar rechain writeback", t);
                     return;
                 }
+                syncToolbarEntrySize(existingEntry, container);
                 if (container.isAttachedToWindow()) {
                     try {
                         invokePublicNoArg(manager, "updateGapMargin");
@@ -3235,8 +3290,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
         int wSpec = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST);
         int hSpec = View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST);
         scrollView.measure(wSpec, hSpec);
-        int panelW = Math.max(1, Math.min(scrollView.getMeasuredWidth(), maxW));
-        int panelH = Math.max(1, Math.min(scrollView.getMeasuredHeight(), maxH));
+        int[] clampedSize = PanelLayout.clampSize(
+                scrollView.getMeasuredWidth(), scrollView.getMeasuredHeight(),
+                area.left, area.top, area.right, area.bottom, margin);
+        int panelW = clampedSize[0];
+        int panelH = clampedSize[1];
         int[] loc = new int[2];
         anchor.getLocationOnScreen(loc);
         boolean horizontalToolbar = isHorizontalToolbarAnchor(anchor);
@@ -3281,11 +3339,36 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 }
             };
+            View.OnLayoutChangeListener layoutListener =
+                    new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int left, int top, int right,
+                        int bottom, int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                    if (left == oldLeft && top == oldTop
+                            && right == oldRight && bottom == oldBottom) {
+                        return;
+                    }
+                    synchronized (lock) {
+                        PopupWindow current = detailPopupRef == null ? null : detailPopupRef.get();
+                        if (current == popup) {
+                            scheduleDetailPopupRepositionLocked();
+                        } else if (v == anchoredView) {
+                            try { v.removeOnLayoutChangeListener(this); }
+                            catch (Throwable ignored) {}
+                        }
+                    }
+                }
+            };
             detailPopupRef = new WeakReference<PopupWindow>(popup);
             detailPopupAnchorRef = new WeakReference<View>(anchoredView);
             detailPopupAttachListener = attachListener;
+            detailPopupLayoutListener = layoutListener;
             anchoredView.addOnAttachStateChangeListener(attachListener);
+            anchoredView.addOnLayoutChangeListener(layoutListener);
             popup.showAtLocation(anchoredView, Gravity.NO_GRAVITY, pos[0], pos[1]);
+            detailPopupLastX = pos[0];
+            detailPopupLastY = pos[1];
+            detailPopupLastWidth = panelW;
+            detailPopupLastHeight = panelH;
         } catch (Throwable t) {
             logT("detail panel", t);
             detachDetailPopupAnchorListenerLocked();
@@ -3417,10 +3500,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static void refreshPanelLocked() {
         PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
         if (popup == null || !popup.isShowing()) {
-            toolbarEntryModel.closeDetails();
+            dismissDetailPanelLocked();
             return;
         }
         View anchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
+        if (!isValidPopupAnchor(anchor)) {
+            dismissDetailPanelLocked();
+            return;
+        }
         boolean darkTheme = resolvePanelDarkTheme(anchor);
         ToolbarThemeSpec.Palette palette = ToolbarThemeSpec.palette(darkTheme);
         popup.setBackgroundDrawable(new ColorDrawable(palette.windowBg));
@@ -3480,6 +3567,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
             }
         }
+        repositionDetailPanelLocked();
         log("settings: panel refreshed enabled=" + conversionSettings.enabled
                 + " auto=" + conversionSettings.auto + " formula=" + conversionSettings.formula
                 + " selection=" + conversionSettings.selection
@@ -3487,13 +3575,130 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 + " dark=" + darkTheme);
     }
 
+    private static void cancelPendingDetailPopupRepositionLocked() {
+        if (pendingDetailPopupRepositionTask != null) {
+            if (mainHandler != null) {
+                mainHandler.removeCallbacks(pendingDetailPopupRepositionTask);
+            }
+            pendingDetailPopupRepositionTask = null;
+        }
+    }
+
+    private static void scheduleDetailPopupRepositionLocked() {
+        PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+        if (popup == null || !popup.isShowing()) return;
+        if (pendingDetailPopupRepositionTask != null) return;
+        if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+        final Runnable task = new Runnable() {
+            @Override public void run() {
+                synchronized (lock) {
+                    if (pendingDetailPopupRepositionTask != this) return;
+                    pendingDetailPopupRepositionTask = null;
+                    repositionDetailPanelLocked();
+                }
+            }
+        };
+        pendingDetailPopupRepositionTask = task;
+        try {
+            if (!mainHandler.post(task)) {
+                pendingDetailPopupRepositionTask = null;
+            }
+        } catch (Throwable t) {
+            pendingDetailPopupRepositionTask = null;
+            logT("detail panel reposition schedule", t);
+        }
+    }
+
+    private static void repositionDetailPanelLocked() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            scheduleDetailPopupRepositionLocked();
+            return;
+        }
+        PopupWindow popup = detailPopupRef == null ? null : detailPopupRef.get();
+        if (popup == null || !popup.isShowing()) {
+            dismissDetailPanelLocked();
+            return;
+        }
+        View anchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
+        if (!isValidPopupAnchor(anchor)) {
+            dismissDetailPanelLocked();
+            return;
+        }
+        try {
+            View content = popup.getContentView();
+            if (content == null) {
+                dismissDetailPanelLocked();
+                return;
+            }
+            Context ctx = anchor.getContext();
+            float density = (ctx != null && ctx.getResources() != null)
+                    ? ToolbarLayoutSpec.safeDensity(ctx.getResources().getDisplayMetrics().density)
+                    : ToolbarLayoutSpec.DEFAULT_DENSITY;
+            int margin = Math.round(8f * density);
+            int gap = Math.round(8f * density);
+            Rect area = new Rect();
+            try { anchor.getWindowVisibleDisplayFrame(area); } catch (Throwable ignored) {}
+            if (area.width() <= 0 || area.height() <= 0) {
+                if (ctx != null && ctx.getResources() != null) {
+                    area.set(0, 0, ctx.getResources().getDisplayMetrics().widthPixels,
+                            ctx.getResources().getDisplayMetrics().heightPixels);
+                } else {
+                    dismissDetailPanelLocked();
+                    return;
+                }
+            }
+            int maxW = Math.max(1, area.width() - 2 * margin);
+            int maxH = Math.max(1, area.height() - 2 * margin);
+            int wSpec = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST);
+            int hSpec = View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST);
+            content.measure(wSpec, hSpec);
+            int[] clampedSize = PanelLayout.clampSize(
+                    content.getMeasuredWidth(), content.getMeasuredHeight(),
+                    area.left, area.top, area.right, area.bottom, margin);
+            int panelW = clampedSize[0];
+            int panelH = clampedSize[1];
+            int[] loc = new int[2];
+            anchor.getLocationOnScreen(loc);
+            boolean horizontalToolbar = isHorizontalToolbarAnchor(anchor);
+            int[] pos = PanelLayout.position(loc[0], loc[1],
+                    loc[0] + anchor.getWidth(), loc[1] + anchor.getHeight(),
+                    panelW, panelH, area.left, area.top, area.right, area.bottom,
+                    gap, margin, horizontalToolbar);
+            if (!PanelLayout.hasGeometryChanged(
+                    detailPopupLastX, detailPopupLastY,
+                    detailPopupLastWidth, detailPopupLastHeight,
+                    pos[0], pos[1], panelW, panelH)) {
+                return;
+            }
+            popup.update(pos[0], pos[1], panelW, panelH);
+            detailPopupLastX = pos[0];
+            detailPopupLastY = pos[1];
+            detailPopupLastWidth = panelW;
+            detailPopupLastHeight = panelH;
+        } catch (Throwable t) {
+            logT("detail panel reposition", t);
+            dismissDetailPanelLocked();
+        }
+    }
+
     private static void detachDetailPopupAnchorListenerLocked() {
+        cancelPendingDetailPopupRepositionLocked();
         View prevAnchor = detailPopupAnchorRef == null ? null : detailPopupAnchorRef.get();
-        View.OnAttachStateChangeListener prevListener = detailPopupAttachListener;
+        View.OnAttachStateChangeListener prevAttachListener = detailPopupAttachListener;
+        View.OnLayoutChangeListener prevLayoutListener = detailPopupLayoutListener;
         detailPopupAnchorRef = null;
         detailPopupAttachListener = null;
-        if (prevAnchor != null && prevListener != null) {
-            try { prevAnchor.removeOnAttachStateChangeListener(prevListener); }
+        detailPopupLayoutListener = null;
+        detailPopupLastX = Integer.MIN_VALUE;
+        detailPopupLastY = Integer.MIN_VALUE;
+        detailPopupLastWidth = 0;
+        detailPopupLastHeight = 0;
+        if (prevAnchor != null && prevAttachListener != null) {
+            try { prevAnchor.removeOnAttachStateChangeListener(prevAttachListener); }
+            catch (Throwable ignored) {}
+        }
+        if (prevAnchor != null && prevLayoutListener != null) {
+            try { prevAnchor.removeOnLayoutChangeListener(prevLayoutListener); }
             catch (Throwable ignored) {}
         }
     }

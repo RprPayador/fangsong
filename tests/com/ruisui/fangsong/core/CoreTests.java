@@ -7071,6 +7071,108 @@ public final class CoreTests {
                 100, 50, 900, 700, 16, 16, true);
         checkEq(hOver[0], 116, "horizontal panel: oversized width clamps to areaLeft + margin");
         checkEq(hOver[1], 66, "horizontal panel: oversized height clamps to areaTop + margin");
+
+        testPopupRepositionAndToolbarSizeSync();
+    }
+
+    private static void testPopupRepositionAndToolbarSizeSync() {
+        // ToolbarLayoutSpec.needsSizeUpdate boundary conditions.
+        check(!ToolbarLayoutSpec.needsSizeUpdate(68, 64, 68, 64),
+                "toolbar size sync: identical size needs no update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(68, 64, 60, 64),
+                "toolbar size sync: width-only change triggers update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(68, 64, 68, 56),
+                "toolbar size sync: height-only change triggers update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(68, 64, 102, 96),
+                "toolbar size sync: density/DeX scale change triggers update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(-2, -2, 68, 64),
+                "toolbar size sync: WRAP_CONTENT current size updates to positive target");
+        check(ToolbarLayoutSpec.needsSizeUpdate(-1, 0, 68, 64),
+                "toolbar size sync: MATCH_PARENT/0 current size updates to positive target");
+        check(!ToolbarLayoutSpec.needsSizeUpdate(68, 64, 0, 64),
+                "toolbar size sync: zero target width rejected");
+        check(!ToolbarLayoutSpec.needsSizeUpdate(68, 64, 68, -2),
+                "toolbar size sync: negative target height rejected");
+
+        // PanelLayout.clampSize clamps oversized measured dimensions inside visible area.
+        int[] clampedNormal = PanelLayout.clampSize(520, 400, 0, 0, 1688, 1200, 16);
+        checkEq(clampedNormal[0], 520, "clampSize: normal width preserved");
+        checkEq(clampedNormal[1], 400, "clampSize: normal height preserved");
+
+        int[] clampedSplit = PanelLayout.clampSize(520, 480, 0, 0, 440, 360, 16);
+        checkEq(clampedSplit[0], 408, "clampSize: split-screen shrinks width to area - 2*margin");
+        checkEq(clampedSplit[1], 328, "clampSize: split-screen shrinks height to area - 2*margin");
+
+        int[] clampedTiny = PanelLayout.clampSize(520, 480, 0, 0, 20, 20, 16);
+        checkEq(clampedTiny[0], 1, "clampSize: degenerate area clamps width to >= 1");
+        checkEq(clampedTiny[1], 1, "clampSize: degenerate area clamps height to >= 1");
+
+        // PanelLayout.hasGeometryChanged detects uninitialized, position, and size deltas.
+        check(PanelLayout.hasGeometryChanged(0, 0, 0, 0, 84, 200, 520, 400),
+                "hasGeometryChanged: uninitialized previous size reports changed");
+        check(!PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 200, 520, 400),
+                "hasGeometryChanged: identical rect reports unchanged");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 90, 200, 520, 400),
+                "hasGeometryChanged: x shift reports changed");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 240, 520, 400),
+                "hasGeometryChanged: y shift reports changed");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 200, 408, 400),
+                "hasGeometryChanged: width change reports changed");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 200, 520, 328),
+                "hasGeometryChanged: height change reports changed");
+
+        // PanelLayout.resolvePlacement: initial portrait vertical toolbar -> unchanged check.
+        PanelLayout.Placement initial = PanelLayout.resolvePlacement(
+                0, 200, 68, 312, 520, 400,
+                0, 0, 1200, 1800, 16, 16, false,
+                Integer.MIN_VALUE, Integer.MIN_VALUE, 0, 0);
+        check(initial.changed, "resolvePlacement: initial placement marked changed");
+        checkEq(initial.x, 84, "resolvePlacement: vertical toolbar x right of anchor");
+        checkEq(initial.y, 200, "resolvePlacement: vertical toolbar y aligned to anchor");
+        checkEq(initial.width, 520, "resolvePlacement: initial width");
+        checkEq(initial.height, 400, "resolvePlacement: initial height");
+
+        PanelLayout.Placement same = PanelLayout.resolvePlacement(
+                0, 200, 68, 312, 520, 400,
+                0, 0, 1200, 1800, 16, 16, false,
+                initial.x, initial.y, initial.width, initial.height);
+        check(!same.changed, "resolvePlacement: identical layout pass skips popup.update");
+
+        // Rotation from vertical left toolbar to horizontal top toolbar in landscape.
+        PanelLayout.Placement rotated = PanelLayout.resolvePlacement(
+                800, 0, 868, 64, 520, 400,
+                0, 0, 1800, 1000, 16, 16, true,
+                initial.x, initial.y, initial.width, initial.height);
+        check(rotated.changed, "resolvePlacement: orientation switch marked changed");
+        checkEq(rotated.x, 574, "resolvePlacement: rotated horizontal toolbar centered x");
+        checkEq(rotated.y, 80, "resolvePlacement: rotated horizontal toolbar below anchor");
+        check(PanelLayout.fullyVisible(rotated.x, rotated.y, rotated.width, rotated.height,
+                        0, 0, 1800, 1000, 16),
+                "resolvePlacement: rotated panel stays fully visible");
+
+        // Split-screen shrink: shrinks panel width/height and clamps inside smaller visible frame.
+        PanelLayout.Placement split = PanelLayout.resolvePlacement(
+                100, 50, 168, 114, 520, 480,
+                100, 50, 500, 410, 16, 16, true,
+                rotated.x, rotated.y, rotated.width, rotated.height);
+        check(split.changed, "resolvePlacement: split-screen shrink marked changed");
+        checkEq(split.width, 368, "resolvePlacement: split-screen clamps width to 400 - 32");
+        checkEq(split.height, 328, "resolvePlacement: split-screen clamps height to 360 - 32");
+        check(PanelLayout.fullyVisible(split.x, split.y, split.width, split.height,
+                        100, 50, 500, 410, 16),
+                "resolvePlacement: split-screen panel stays fully visible");
+
+        // Anchor movement in DeX/multi-window without size change still repositions popup.
+        PanelLayout.Placement moved = PanelLayout.resolvePlacement(
+                1620, 360, 1688, 424, 520, 400,
+                0, 0, 1688, 1200, 16, 16, false,
+                initial.x, initial.y, initial.width, initial.height);
+        check(moved.changed, "resolvePlacement: anchor move marked changed");
+        checkEq(moved.x, 1084, "resolvePlacement: right-docked anchor flips panel to left");
+        checkEq(moved.y, 360, "resolvePlacement: right-docked anchor tracks new y");
+        check(PanelLayout.fullyVisible(moved.x, moved.y, moved.width, moved.height,
+                        0, 0, 1688, 1200, 16),
+                "resolvePlacement: moved anchor panel stays fully visible");
     }
 
     private static void testConversionPreferencePersistenceR20() {
