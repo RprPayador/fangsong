@@ -871,9 +871,17 @@ store_cache_body = norm(strip_java_comments(
     method_body(client_src_v117, r"private void storeCache\(LineImage image, OcrResponse response\)")
 ))
 sc_guard = re.search(r"if\s*\([^)]*!\s*response\.isOk\(\)[^)]*\)\s*return\s*;", store_cache_body)
-sc_mutate = re.search(r"\b(?:cachedResponse\s*=\s*response;|buffer\.storeCache\s*\()", store_cache_body)
-assert sc_guard is not None and sc_mutate is not None and sc_guard.start() < sc_mutate.start(), \
-    "v117: storeCache must return early when !response.isOk() before mutating cachedResponse"
+sc_delegate = re.search(r"\bbuffer\.storeCache\s*\(", store_cache_body)
+assert sc_guard is not None and sc_delegate is not None and sc_guard.start() < sc_delegate.start(), \
+    "v117: OcrRemoteClient.storeCache must return early when !response.isOk() before delegating to buffer.storeCache"
+buffer_src_v117 = read("src/com/ruisui/fangsong/core/OcrClientBuffer.java")
+buffer_store_body = norm(strip_java_comments(
+    method_body(buffer_src_v117, r"public synchronized void storeCache\(LineImage image, OcrResponse response, long nowNanos\)")
+))
+buf_sc_guard = re.search(r"if\s*\([^)]*!\s*response\.isOk\(\)[^)]*\)\s*return\s*;", buffer_store_body)
+buf_sc_mutate = re.search(r"\bcache\.put\s*\(", buffer_store_body)
+assert buf_sc_guard is not None and buf_sc_mutate is not None and buf_sc_guard.start() < buf_sc_mutate.start(), \
+    "v117: OcrClientBuffer.storeCache must return early when !response.isOk() before mutating cache"
 assert "clearCache()" in client_n and "if (!cachedResponse.isOk())" in client_n, \
     "v117: failures must never be served from cache"
 pre_src = read("src/com/ruisui/fangsong/core/OcrPreprocessor.java")
