@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Log;
+import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.LineImage;
 import com.ruisui.fangsong.core.OcrClient;
 import com.ruisui.fangsong.core.OcrProtocol;
@@ -238,7 +239,11 @@ final class OcrRemoteClient implements OcrClient {
             Thread.currentThread().interrupt();
             return OcrResponse.failure(OcrProtocol.STATUS_ERROR, "interrupted");
         } catch (ExecutionException ee) {
-            return OcrResponse.failure(OcrProtocol.STATUS_ERROR, "execution");
+            String cause = FaultLogPolicy.safeRootCauseName(ee.getCause(), 36);
+            Log.w(TAG, "ocr: request execution failed cause=" + cause);
+            String detail = "execution:" + cause;
+            if (detail.length() > 48) detail = detail.substring(0, 48);
+            return OcrResponse.failure(OcrProtocol.STATUS_ERROR, detail);
         }
     }
 
@@ -378,16 +383,26 @@ final class OcrRemoteClient implements OcrClient {
 
     private final class OcrConnection implements ServiceConnection {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            String linkError = null;
             synchronized (lock) {
                 if (connection != this) return;
                 binding = false;
-                binder = service;
                 if (service != null) {
-                    try { service.linkToDeath(deathRecipient, 0); } catch (Throwable ignored) {}
+                    try {
+                        service.linkToDeath(deathRecipient, 0);
+                        binder = service;
+                    } catch (Throwable t) {
+                        linkError = FaultLogPolicy.safeExceptionName(t);
+                    }
                 }
             }
             if (service == null) {
                 dropConnection("null-binder");
+                return;
+            }
+            if (linkError != null) {
+                Log.w(TAG, "ocr: linkToDeath failed " + linkError);
+                dropConnection("link-to-death-failed");
                 return;
             }
             Log.i(TAG, "ocr: service connected");
