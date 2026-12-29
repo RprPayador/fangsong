@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 python3 - "$ROOT" <<'PY'
-import hashlib, pathlib, re, subprocess, sys, zipfile
+import hashlib, os, pathlib, re, subprocess, sys, zipfile
 import xml.etree.ElementTree as ET
 
 root = pathlib.Path(sys.argv[1])
@@ -13,11 +13,51 @@ ACTION = "com.ruisui.fangsong.OP"
 NOTES_PACKAGE = "com.samsung.android.app.notes"
 NOTES_HOME = "com.samsung.android.app.notes.memolist.MemoListActivity"
 
+_JAVA_COMMENT_OR_STRING_RE = re.compile(
+    r"//[^\n]*"
+    r"|/\*.*?\*/"
+    r'|"(?:\\.|[^"\\])*"'
+    r"|'(?:\\.|[^'\\])*'",
+    re.S,
+)
+
 def read(path):
     return (root / path).read_text(encoding="utf-8")
 
 def norm(text):
     return re.sub(r"\s+", " ", text)
+
+def strip_java_comments(text):
+    def _repl(match):
+        token = match.group(0)
+        if token.startswith('"') or token.startswith("'"):
+            return token
+        return "\n" * token.count("\n") if "\n" in token else " "
+    return _JAVA_COMMENT_OR_STRING_RE.sub(_repl, text)
+
+def strip_java_comments_and_strings(text):
+    def _repl(match):
+        token = match.group(0)
+        if token.startswith('"'):
+            return '""'
+        if token.startswith("'"):
+            return "''"
+        return "\n" * token.count("\n") if "\n" in token else " "
+    return _JAVA_COMMENT_OR_STRING_RE.sub(_repl, text)
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def sha_zip_entry(zf, entry_name):
+    h = hashlib.sha256()
+    with zf.open(entry_name, "r") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 def method_body(text, header_pattern):
     m = re.search(header_pattern + r"[^{]*\{(.*?)\n    \}", text, re.S)
@@ -100,12 +140,16 @@ assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
 # appendObjectList (precise baseline), WritingToolManager.setSelectionSettingInfo
 # (native tool type tracker), SpenObjectSelectListenerImpl.onObjectSelected
 # (host selection observer), HwToolbarOrderManager.buildItemViewByOrder (real
-# toolbar chain entry). No hookAllMethods.
-assert module_n.count("XposedBridge.hookMethod(") == 6, \
-    "expected six targeted public hooks (page snapshot, append x2, selection tool type, selection observer, toolbar chain entry)"
-assert module_n.count("hookAllConstructors(") == 1, \
+# toolbar chain entry). No hookAllMethods and no XposedHelpers alias hooks.
+module_code_n = norm(strip_java_comments_and_strings(module))
+assert len(re.findall(r"\bXposedBridge\.hookMethod\s*\(", module_code_n)) == 6, \
+    "expected six targeted public hooks in FangSongModule.java (page snapshot, append x2, selection tool type, selection observer, toolbar chain entry)"
+assert len(re.findall(r"\bhookAllConstructors\s*\(", module_code_n)) == 1, \
     "only SpenWNote constructors may be hooked for the public listener"
 assert "hookAllMethods" not in module
+for alias_hook in ("findAndHookMethod", "findAndHookConstructor", "hookAllMethods"):
+    assert not re.search(r"\b" + alias_hook + r"\b", module_code_n), \
+        "forbidden Xposed hook alias in FangSongModule.java: " + alias_hook
 assert 'findClass("com.samsung.android.sdk.pen.worddoc.SpenWNote", cl)' in module_n
 assert 'SpenWNote$ObjectEventListener' in module
 assert 'getMethod("registerObjectEventListener", listenerClass)' in module_n
@@ -419,20 +463,43 @@ assert "fallback.setPackage(ControlProtocol.NOTES_PACKAGE)" in open_body, \
     "fallback must stay package-scoped"
 assert 'Toast.makeText(this, "找不到三星笔记"' in activity
 assert "ComposerActivity" not in activity, "must not open ComposerActivity"
-assert ".memolist.MemoListActivity" not in activity or "NOTES_HOME_ACTIVITY" in activity
+assert ".memolist.MemoListActivity" not in activity, \
+    "ControlActivity must use ControlProtocol.NOTES_HOME_ACTIVITY instead of hardcoding .memolist.MemoListActivity"
 for bad in ("addstroke", "tryconvert", "inktest", "redall"):
     assert bad not in activity, "dangerous op in activity: " + bad
 
-# 8. Existing loop safety boundary remains in src.
-src = "\n".join(p.read_text(encoding="utf-8")
-                for p in sorted((root / "src").rglob("*.java")))
+# 8. Existing loop safety boundary and repo-wide 6-hook / alias redlines across src/**/*.java.
+src_files = sorted((root / "src").rglob("*.java"))
+src = "\n".join(p.read_text(encoding="utf-8") for p in src_files)
 assert "hookAllMethods" not in src
 for bad in ("/dev", "/proc", "/sys", "WPage_", "system/fonts", "init.rc"):
     assert bad not in src, "forbidden system token in src: " + bad
+module_rel = pathlib.Path("src/com/ruisui/fangsong/FangSongModule.java")
+total_hook_methods = 0
+total_hook_ctors = 0
+for java_path in src_files:
+    rel_path = java_path.relative_to(root)
+    cleaned_code = norm(strip_java_comments_and_strings(java_path.read_text(encoding="utf-8")))
+    for forbidden_hook in ("findAndHookMethod", "findAndHookConstructor", "hookAllMethods"):
+        assert not re.search(r"\b" + forbidden_hook + r"\b", cleaned_code), \
+            "forbidden Xposed hook API %s in %s" % (forbidden_hook, rel_path)
+    assert "XposedBridge.hookAllMethods" not in cleaned_code, \
+        "forbidden XposedBridge.hookAllMethods in %s" % rel_path
+    hm_count = len(re.findall(r"\bXposedBridge\.hookMethod\s*\(", cleaned_code))
+    hc_count = len(re.findall(r"\bhookAllConstructors\s*\(", cleaned_code))
+    if rel_path != module_rel:
+        assert hm_count == 0, "unexpected XposedBridge.hookMethod outside FangSongModule.java: %s (%d)" % (rel_path, hm_count)
+        assert hc_count == 0, "unexpected hookAllConstructors outside FangSongModule.java: %s (%d)" % (rel_path, hc_count)
+    total_hook_methods += hm_count
+    total_hook_ctors += hc_count
+assert total_hook_methods == 6, \
+    "repo-wide XposedBridge.hookMethod count must be strictly 6, got %d" % total_hook_methods
+assert total_hook_ctors == 1, \
+    "repo-wide hookAllConstructors count must be strictly 1, got %d" % total_hook_ctors
 
-# 9. Optional APK check: compiled manifest keeps signature protection.
+# 9. Optional APK check: compiled manifest keeps signature protection and single uses-permission.
 apk = root / "build/fangsong-p0.apk"
-aapt = pathlib.Path("/usr/lib/android-sdk/build-tools/29.0.3/aapt")
+aapt = pathlib.Path(os.environ.get("ANDROID_BUILD_TOOLS", "/usr/lib/android-sdk/build-tools/29.0.3")) / "aapt"
 if apk.exists() and aapt.exists():
     out = subprocess.check_output(
         [str(aapt), "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
@@ -442,9 +509,25 @@ if apk.exists() and aapt.exists():
     block = "\n".join(lines[idx:idx + 5])
     assert PERM in block and "protectionLevel" in block and "0x2" in block, \
         "APK manifest protectionLevel is not signature(0x2):\n" + block
-    idx2 = next((i for i, line in enumerate(lines) if "E: uses-permission" in line), -1)
-    assert idx2 >= 0 and PERM in lines[idx2 + 1], "APK manifest missing uses-permission"
-    print("APK manifest: signature permission + uses-permission verified")
+    uses_perm_indices = [
+        i for i, line in enumerate(lines)
+        if line.strip().startswith("E: uses-permission")
+    ]
+    assert len(uses_perm_indices) == 1, \
+        "APK manifest must declare strictly 1 uses-permission, found %d" % len(uses_perm_indices)
+    u_idx = uses_perm_indices[0]
+    u_indent = len(lines[u_idx]) - len(lines[u_idx].lstrip(" "))
+    u_block_lines = []
+    for line in lines[u_idx + 1:]:
+        if not line.strip():
+            continue
+        if (len(line) - len(line.lstrip(" "))) <= u_indent:
+            break
+        u_block_lines.append(line)
+    u_block = "\n".join(u_block_lines)
+    assert ('"%s"' % PERM) in u_block, \
+        "APK manifest sole uses-permission must be %s:\n%s" % (PERM, u_block)
+    print("APK manifest: signature permission + single uses-permission verified")
 
 # 6d. v112: hand-authored stroke-order glyphs and three visual candidates.
 hand_src = read("src/com/ruisui/fangsong/core/HandWrittenGlyphs.java")
@@ -651,12 +734,6 @@ assert "third_party/onnxruntime-android-1.19.2" in build_src
 assert 'lib/arm64-v8a/libonnxruntime.so' in build_src and 'lib/arm64-v8a/libonnxruntime4j_jni.so' in build_src
 assert "classes.jar" in build_src and "sha256sum -c" in build_src
 # Model/dictionary/ORT bytes must be present and match recorded provenance hashes.
-def sha(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 model_path = root / "assets/ocr/ppocrv5_mobile_rec.onnx"
 dict_path = root / "assets/ocr/ppocrv5_dict.txt"
 assert model_path.is_file() and model_path.stat().st_size == 16534782, "PP-OCRv5 ONNX model missing/wrong size"
@@ -672,17 +749,36 @@ assert sha(ort_dir / "jni/arm64-v8a/libonnxruntime4j_jni.so") == "b1cc22660e96a0
 assert (ort_dir / "LICENSE").is_file() and (root / "licenses/Apache-2.0.txt").is_file()
 apk_file = root / "build/fangsong-p0.apk"
 if apk_file.exists():
+    expected_apk_assets = (
+        ("assets/ocr/ppocrv5_mobile_rec.onnx", model_path, "APK missing OCR model"),
+        ("assets/ocr/ppocrv5_dict.txt", dict_path, "APK missing OCR dict"),
+        ("lib/arm64-v8a/libonnxruntime.so", ort_dir / "jni/arm64-v8a/libonnxruntime.so", "APK missing ARM64 ORT"),
+        ("lib/arm64-v8a/libonnxruntime4j_jni.so", ort_dir / "jni/arm64-v8a/libonnxruntime4j_jni.so", "APK missing ARM64 ORT JNI"),
+        ("assets/icons/toolbar_d_light.png", root / "assets/icons/toolbar_d_light.png", "APK missing light icon D"),
+        ("assets/icons/toolbar_d_dark.png", root / "assets/icons/toolbar_d_dark.png", "APK missing dark icon D"),
+    )
     with zipfile.ZipFile(apk_file) as zf:
         names = set(zf.namelist())
-        assert "assets/ocr/ppocrv5_mobile_rec.onnx" in names, "APK missing OCR model"
-        assert "assets/ocr/ppocrv5_dict.txt" in names, "APK missing OCR dict"
-        assert "lib/arm64-v8a/libonnxruntime.so" in names, "APK missing ARM64 ORT"
-        assert "lib/arm64-v8a/libonnxruntime4j_jni.so" in names, "APK missing ARM64 ORT JNI"
-    apk_xml = subprocess.check_output([str(aapt), "dump", "xmltree", str(apk_file), "AndroidManifest.xml"], text=True)
-    assert "0x74" in apk_xml or 'versionCode' in apk_xml
-    assert '":ocr"' in apk_xml and "OcrService" in apk_xml, "APK manifest missing :ocr service"
-    assert 'android:versionName' in apk_xml or "6.0-safety-r24" in apk_xml
-    print("APK OCR contents: model, dict, arm64 ORT and :ocr service verified")
+        for apk_entry, src_path, missing_msg in expected_apk_assets:
+            assert apk_entry in names, missing_msg
+            apk_sha = sha_zip_entry(zf, apk_entry)
+            src_sha = sha(src_path)
+            assert apk_sha == src_sha, \
+                "APK asset SHA-256 mismatch for %s: apk=%s src=%s" % (apk_entry, apk_sha, src_sha)
+    if aapt.exists():
+        apk_xml = subprocess.check_output([str(aapt), "dump", "xmltree", str(apk_file), "AndroidManifest.xml"], text=True)
+        expected_vc = int(manifest.attrib.get(ANDROID + "versionCode", ""))
+        expected_vn = manifest.attrib.get(ANDROID + "versionName", "")
+        m_vc = re.search(r"A:\s+android:versionCode\([^)]*\)=\(type\s+0x[0-9a-fA-F]+\)(0x[0-9a-fA-F]+|\d+)", apk_xml)
+        assert m_vc is not None and int(m_vc.group(1), 0) == expected_vc, \
+            "APK manifest versionCode mismatch: expected %d, got %r" % (expected_vc, m_vc.group(1) if m_vc else None)
+        assert '":ocr"' in apk_xml and "OcrService" in apk_xml, "APK manifest missing :ocr service"
+        m_vn = re.search(r'A:\s+android:versionName\([^)]*\)="([^"]*)"', apk_xml)
+        assert m_vn is not None and m_vn.group(1) == expected_vn, \
+            "APK manifest versionName mismatch: expected %r, got %r" % (expected_vn, m_vn.group(1) if m_vn else None)
+        print("APK OCR contents: model, dict, arm64 ORT, toolbar icons, version and :ocr service verified")
+    else:
+        print("APK OCR contents: model, dict, arm64 ORT and toolbar icons SHA-256 verified (aapt unavailable; xmltree skipped)")
 
 
 # 6h. v116 revision 2: per-character evidence, main-thread safety, pending batch.
@@ -705,7 +801,8 @@ assert "pending batch" in module or "PendingBatch" in module_n
 assert "pending.markPassivePreserved(" in module_n, "passive reads must not clear the batch"
 assert "pageTracker.shouldIgnorePassiveSnapshot(" in module_n, \
     "module must use the tested passive-snapshot guard"
-assert "PendingBatch" in read("src/com/ruisui/fangsong/core/PageTracker.java") or True
+assert "PendingBatch" in tracker_src and "shouldIgnorePassiveSnapshot(PendingBatch" in tracker_n, \
+    "PageTracker must integrate PendingBatch in shouldIgnorePassiveSnapshot"
 batch_src = read("src/com/ruisui/fangsong/core/PendingBatch.java")
 batch_n = norm(batch_src)
 assert "resolveAgainst(" in batch_n and "identityUnusable" in batch_n
@@ -716,9 +813,14 @@ assert "prefetch" in module_n and "scheduleOcrPrefetchLocked(" in module_n
 assert "OcrPrefetchPlanner" in module_n
 selftest_src = read("src/com/ruisui/fangsong/OcrSelfTestActivity.java")
 assert "OcrRemoteClient" in selftest_src and "OcrLineRenderer.render(" in selftest_src
-assert "android:exported=\"false\"" in read("AndroidManifest.xml") or \
-    'android:exported="false"' in read("AndroidManifest.xml"), "self-test activity must not be exported"
-assert 'android:name=".OcrSelfTestActivity"' in read("AndroidManifest.xml")
+selftest_acts = [
+    e for e in manifest.findall(".//activity")
+    if e.attrib.get(ANDROID + "name") == ".OcrSelfTestActivity"
+]
+assert len(selftest_acts) == 1, \
+    "exactly one .OcrSelfTestActivity declaration expected, found %d" % len(selftest_acts)
+assert selftest_acts[0].attrib.get(ANDROID + "exported") == "false", \
+    "self-test activity must explicitly declare android:exported=false"
 # Code (not comments) must not branch on the sample characters.
 align_code = "\n".join(l for l in align_src.splitlines()
                        if not l.strip().startswith("*") and not l.strip().startswith("//")
@@ -749,9 +851,28 @@ align_n = norm(align_src)
 assert "statusReason(response.status, response.detail)" in align_n, \
     "v117: aligner must carry sanitized failure detail into the reason"
 assert "sanitizeDetail(" in align_n and "48" in align_n, "v117: detail sanitized and bounded"
-client_n = norm(read("src/com/ruisui/fangsong/OcrRemoteClient.java"))
-assert "if (!response.isOk()) storeCache" in client_n or "response.isOk()) storeCache(image, response)" in client_n, \
-    "v117: prefetch cache must only store successful responses"
+client_src_v117 = read("src/com/ruisui/fangsong/OcrRemoteClient.java")
+client_n = norm(client_src_v117)
+client_code_n = norm(strip_java_comments(client_src_v117))
+assert not re.search(r"!\s*response\.isOk\(\)\s*\)\s*storeCache\s*\(", client_code_n), \
+    "v117: prefetch/recognize cache must never store failed responses on !response.isOk()"
+store_cache_calls = 0
+for m_sc in re.finditer(r"\bstoreCache\s*\(", client_code_n):
+    prefix = client_code_n[max(0, m_sc.start() - 80):m_sc.start()]
+    if re.search(r"\bvoid\s+$", prefix):
+        continue
+    store_cache_calls += 1
+    assert re.search(r"if\s*\([^;{}]*\bresponse\.isOk\(\)\s*\)\s*$", prefix) is not None \
+        and not re.search(r"!\s*response\.isOk\(\)", prefix), \
+        "v117: every storeCache call must be guarded by positive response.isOk(): %r" % prefix
+assert store_cache_calls >= 2, \
+    "v117: expected storeCache calls in prefetch and recognize, found %d" % store_cache_calls
+store_cache_body = norm(strip_java_comments(
+    method_body(client_src_v117, r"private void storeCache\(LineImage image, OcrResponse response\)")
+))
+sc_guard = re.search(r"if\s*\([^)]*!\s*response\.isOk\(\)[^)]*\)\s*return\s*;", store_cache_body)
+assert sc_guard is not None and sc_guard.start() < store_cache_body.index("cachedResponse = response;"), \
+    "v117: storeCache must return early when !response.isOk() before mutating cachedResponse"
 assert "clearCache()" in client_n and "if (!cachedResponse.isOk())" in client_n, \
     "v117: failures must never be served from cache"
 pre_src = read("src/com/ruisui/fangsong/core/OcrPreprocessor.java")
@@ -870,6 +991,16 @@ assert "scheduleToolbarReattachLocked" not in module, \
     "v132: master click must never schedule delayed remove+readd on ConstraintLayout"
 assert "ToolbarChain.contains(" in module_n, \
     "v132: attachToolbarEntryToOrder must reuse existing chained entry idempotently"
+for click_name, click_sig in (
+    ("onToolbarMasterClick()", r"private static void onToolbarMasterClick\(\)"),
+    ("onToolbarMasterClick(View)", r"private static void onToolbarMasterClick\(View clickedView\)"),
+    ("onToolbarDetailClick()", r"private static void onToolbarDetailClick\(\)"),
+    ("onToolbarDetailClick(View)", r"private static void onToolbarDetailClick\(View clickedView\)"),
+):
+    click_body_code = strip_java_comments_and_strings(method_body(module, click_sig))
+    for forbidden_call in ("removeView", "removeViewAt", "addView", "postDelayed", "attachToolbarEntryToOrder"):
+        assert not re.search(r"\b" + forbidden_call + r"\b", click_body_code), \
+            "v132: %s must not call %s" % (click_name, forbidden_call)
 toolbar_chain_src = read("src/com/ruisui/fangsong/core/ToolbarChain.java")
 assert "MIN_CHAIN_LENGTH = 2" in toolbar_chain_src, \
     "toolbar chain: must enforce minimum chain length of 2"
@@ -880,7 +1011,12 @@ assert "isValidChain(" in toolbar_chain_src and "isValidForContainer(" in toolba
 attach_start = module.index("private static void attachToolbarEntryToOrder(Object manager)")
 attach_end = module.index("private static int[] removeOldToolbarIds(", attach_start)
 attach_body = module[attach_start:attach_end]
+attach_body_code = strip_java_comments_and_strings(attach_body)
 remove_at_idx = attach_body.index("container.removeViewAt(")
+remove_at_code_idx = attach_body_code.index("container.removeViewAt(")
+assert "ToolbarChain.contains(" in attach_body_code \
+    and attach_body_code.index("ToolbarChain.contains(") < remove_at_code_idx, \
+    "v132: ToolbarChain.contains( idempotent reuse branch must precede container.removeViewAt("
 for pre_check in ("everyChildHasId(container)", "nativeToolbarItemLayout()", ".inflate(",
                   "ToolbarChain.isValidForContainer(extended,"):
     check_idx = attach_body.index(pre_check)
@@ -906,13 +1042,26 @@ assert remove_ids_body.index("synchronized (lock)") < remove_ids_body.index("own
 assert "pruneToolbarButtonsLocked()" in module and \
        "ownedToolbarViewIds.retainAll(" in module, \
     "toolbar cleanup: ownedToolbarViewIds must prune dead/detached view IDs with toolbarButtons"
-assert (root / "assets/icons/toolbar_d_light.png").is_file(), "v132: missing light icon D asset"
-assert (root / "assets/icons/toolbar_d_dark.png").is_file(), "v132: missing dark icon D asset"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+TOOLBAR_ICON_HASHES = (
+    ("assets/icons/toolbar_d_light.png", "82723cc8365f6ee96dd5ceae4e415934beb6de962e84a41c9fc889af4ce19c40", "v132: light icon D"),
+    ("assets/icons/toolbar_d_dark.png", "06c3c4dc47ae76d643b072c46455dccebd66c0fad2933e5ceebd358f53091f1a", "v132: dark icon D"),
+)
+for icon_rel, expected_icon_sha, icon_label in TOOLBAR_ICON_HASHES:
+    icon_path = root / icon_rel
+    assert icon_path.is_file(), icon_label + " asset missing"
+    icon_bytes = icon_path.read_bytes()
+    assert icon_bytes[:8] == PNG_MAGIC, icon_label + " PNG magic header invalid"
+    actual_icon_sha = sha(icon_path)
+    assert actual_icon_sha == expected_icon_sha, \
+        "%s SHA-256 mismatch: actual=%s expected=%s" % (icon_label, actual_icon_sha, expected_icon_sha)
 if apk.exists():
     with zipfile.ZipFile(apk) as zf:
         apk_names = set(zf.namelist())
-        assert "assets/icons/toolbar_d_light.png" in apk_names, "APK missing light icon D"
-        assert "assets/icons/toolbar_d_dark.png" in apk_names, "APK missing dark icon D"
+        for icon_rel, expected_icon_sha, icon_label in TOOLBAR_ICON_HASHES:
+            assert icon_rel in apk_names, "APK missing " + icon_label
+            assert sha_zip_entry(zf, icon_rel) == expected_icon_sha, \
+                "APK %s SHA-256 mismatch" % icon_label
 assert "Typeface.DEFAULT_BOLD" in module_n, "v118 r20: labels must be bold"
 assert "setMinimumHeight(" in module_n and "PANEL_ROW_MIN_DP" in module_n, \
     "v118 r20: panel rows need >=48dp touch height"
