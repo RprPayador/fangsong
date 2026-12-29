@@ -2940,6 +2940,49 @@ public final class CoreTests {
         check(!FormulaGate.isUsableLayout(FormulaGate.MAX_BITMAP_EDGE + 1, 40),
                 "v115 gate: oversized layout rejected");
         check(!FormulaGate.isUsableLayout(0, 40), "v115 gate: zero layout rejected");
+
+        // 转义花括号与可选根次回归用例
+        check(FormulaGate.isPlausible("\\frac{\\left\\{a\\right.}{b}", 6),
+                "公式门禁：分式内含 \\left\\{ 与 \\right. 应通过");
+        check(FormulaGate.isPlausible("\\frac{a\\}}{b}", 5),
+                "公式门禁：分式内含转义右花括号 \\} 应通过");
+        check(FormulaGate.isPlausible("\\sqrt{\\left\\{x\\right.}", 5),
+                "公式门禁：根式内含 \\left\\{ 与 \\right. 应通过");
+        check(FormulaGate.isPlausible("\\sqrt[3]{x}", 5),
+                "公式门禁：带可选根次 \\sqrt[3]{x} 应通过");
+        check(FormulaGate.isPlausible("\\sqrt[n+1]{x}", 6),
+                "公式门禁：带表达式根次 \\sqrt[n+1]{x} 应通过");
+        check(!FormulaGate.isPlausible("\\frac{a}{b\\", 5),
+                "公式门禁：分式内悬空反斜杠应拒绝");
+        check(!FormulaGate.isPlausible("\\frac{a\\}{b}", 5),
+                "公式门禁：分式内转义右花括号导致分组未闭合应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[]{x}", 5),
+                "公式门禁：空根次 \\sqrt[]{x} 应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[  ]{x}", 5),
+                "公式门禁：仅空白根次 \\sqrt[  ]{x} 应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[3{x}", 5),
+                "公式门禁：根次方括号未闭合应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[3\\]{x}", 5),
+                "公式门禁：根次内转义右方括号导致未闭合应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[3\\", 5),
+                "公式门禁：根次内悬空反斜杠应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[\\unknown]{x}", 5),
+                "公式门禁：根次内含未知命令应拒绝");
+
+        StringBuilder maxDepth = new StringBuilder();
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) maxDepth.append('{');
+        maxDepth.append('x');
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) maxDepth.append('}');
+        check(FormulaGate.isPlausible(maxDepth.toString(), 4),
+                "公式门禁：达到 MAX_BRACE_DEPTH 的嵌套花括号应通过");
+
+        StringBuilder overDepth = new StringBuilder("\\frac{");
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) overDepth.append('{');
+        overDepth.append('x');
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) overDepth.append('}');
+        overDepth.append("}{b}");
+        check(!FormulaGate.isPlausible(overDepth.toString(), 4),
+                "公式门禁：分式内超过 MAX_BRACE_DEPTH 的嵌套花括号应拒绝");
     }
 
     private static void testSpatialGroupsLongPageV115() {
@@ -3151,6 +3194,97 @@ public final class CoreTests {
         for (int k = 0; k < over; k++) sb.append('a');
         check(MixedFormulaPlanner.plan(sb.toString(), s, e, 2 + over, glyphs, null) == null,
                 "v115 mixed planner: over-limit formula segment rejected");
+
+        // 跨行折返（上一行右侧与下一行左侧，负水平间距 + 垂直分离）不应误合并
+        final List<Geom.Box> wrapBoxes = Arrays.asList(
+                new Geom.Box(100, 100, 180, 150), // 中
+                new Geom.Box(400, 100, 450, 150), // a
+                new Geom.Box(460, 125, 500, 125), // =
+                new Geom.Box(510, 100, 550, 150), // 1
+                new Geom.Box(100, 300, 150, 350), // b
+                new Geom.Box(160, 325, 200, 325), // =
+                new Geom.Box(210, 300, 250, 350)); // 2
+        MixedFormulaPlanner.BoxLookup wrapLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) {
+                return i >= 0 && i < wrapBoxes.size() ? wrapBoxes.get(i) : null;
+            }
+        };
+        List<MixedFormulaPlanner.Segment> wrapSegs = MixedFormulaPlanner.plan(
+                "中a=1 b=2",
+                new int[]{0, 1, 2, 3, -1, 4, 5, 6},
+                new int[]{0, 1, 2, 3, -1, 4, 5, 6},
+                7, glyphs, wrapLookup);
+        check(wrapSegs != null && wrapSegs.size() == 3
+                && wrapSegs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                && wrapSegs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                && wrapSegs.get(1).strokeStart == 1 && wrapSegs.get(1).strokeEnd == 3
+                && wrapSegs.get(2).kind == MixedFormulaPlanner.Kind.FORMULA
+                && wrapSegs.get(2).strokeStart == 4 && wrapSegs.get(2).strokeEnd == 6,
+                "混排规划：跨行折返公式片段不得误合并");
+
+        // 同列跨行（窄笔画负间距较小但垂直分离明显）不应误合并
+        final List<Geom.Box> sameColBoxes = Arrays.asList(
+                new Geom.Box(100, 100, 110, 180), // a=1 合并包围盒窄列上行
+                new Geom.Box(112, 140, 118, 140),
+                new Geom.Box(120, 100, 126, 180),
+                new Geom.Box(100, 220, 110, 300), // b=2 合并包围盒同列下行
+                new Geom.Box(112, 260, 118, 260),
+                new Geom.Box(120, 220, 126, 300));
+        MixedFormulaPlanner.BoxLookup sameColLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) {
+                return i >= 0 && i < sameColBoxes.size() ? sameColBoxes.get(i) : null;
+            }
+        };
+        List<MixedFormulaPlanner.Segment> sameColSegs = MixedFormulaPlanner.plan(
+                "a=1 b=2",
+                new int[]{0, 1, 2, -1, 3, 4, 5},
+                new int[]{0, 1, 2, -1, 3, 4, 5},
+                6, glyphs, sameColLookup);
+        check(sameColSegs != null && sameColSegs.size() == 2
+                && sameColSegs.get(0).strokeStart == 0 && sameColSegs.get(0).strokeEnd == 2
+                && sameColSegs.get(1).strokeStart == 3 && sameColSegs.get(1).strokeEnd == 5,
+                "混排规划：同列跨行公式片段不得误合并");
+
+        // 显式换行分隔（\n 与 \r\n）即使包围盒位于同行也不应合并
+        List<MixedFormulaPlanner.Segment> newlineSegs = MixedFormulaPlanner.plan(
+                "中x=1\ny=2",
+                new int[]{0, 2, 3, 4, -1, 5, 6, 7},
+                new int[]{1, 2, 3, 4, -1, 5, 6, 7},
+                8, glyphs, null);
+        check(newlineSegs != null && newlineSegs.size() == 3
+                && newlineSegs.get(1).strokeStart == 2 && newlineSegs.get(1).strokeEnd == 4
+                && newlineSegs.get(2).strokeStart == 5 && newlineSegs.get(2).strokeEnd == 7,
+                "混排规划：显式换行符 \\n 分隔的公式片段不得合并");
+        List<MixedFormulaPlanner.Segment> crlfSegs = MixedFormulaPlanner.plan(
+                "中x=1\r\ny=2",
+                new int[]{0, 2, 3, 4, -1, -1, 5, 6, 7},
+                new int[]{1, 2, 3, 4, -1, -1, 5, 6, 7},
+                8, glyphs, null);
+        check(crlfSegs != null && crlfSegs.size() == 3
+                && crlfSegs.get(1).strokeStart == 2 && crlfSegs.get(1).strokeEnd == 4
+                && crlfSegs.get(2).strokeStart == 5 && crlfSegs.get(2).strokeEnd == 7,
+                "混排规划：显式换行符 \\r\\n 分隔的公式片段不得合并");
+
+        // 同行轻微负水平重叠（手写倾斜）与扁平符号/上标仍应正常合并
+        final List<Geom.Box> slantBoxes = Arrays.asList(
+                new Geom.Box(100, 100, 180, 200), // 中
+                new Geom.Box(220, 100, 300, 200), // x
+                new Geom.Box(280, 150, 350, 150), // =（与 x 存在 -20px 轻微水平重叠且扁平）
+                new Geom.Box(340, 80, 380, 130)); // 1（轻微上标偏移且与 = 轻微重叠 -10px）
+        MixedFormulaPlanner.BoxLookup slantLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) {
+                return i >= 0 && i < slantBoxes.size() ? slantBoxes.get(i) : null;
+            }
+        };
+        List<MixedFormulaPlanner.Segment> slantSegs = MixedFormulaPlanner.plan(
+                "中x = 1",
+                new int[]{0, 1, -1, 2, -1, 3},
+                new int[]{0, 1, -1, 2, -1, 3},
+                4, glyphs, slantLookup);
+        check(slantSegs != null && slantSegs.size() == 2
+                && slantSegs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                && slantSegs.get(1).strokeStart == 1 && slantSegs.get(1).strokeEnd == 3,
+                "混排规划：同行轻微重叠与扁平符号/上标偏移应正常合并");
     }
 
     private static void testConverterMixedFormulaV115() {
