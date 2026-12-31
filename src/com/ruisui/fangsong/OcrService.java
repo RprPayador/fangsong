@@ -9,8 +9,13 @@ import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.util.Log;
+import com.ruisui.fangsong.core.OcrIdlePolicy;
 import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrResult;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -23,20 +28,44 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * before reading Parcel payloads or triggering lazy model loading. Direct
  * startService() calls are immediately stopped with START_NOT_STICKY so
  * external apps cannot keep ":ocr" alive. One request is processed at a time;
- * a concurrent request gets STATUS_BUSY immediately instead of queueing. No
- * sockets, no network permissions, no off-device recognition requests.
+ * a concurrent request gets STATUS_BUSY immediately instead of queueing.
+ * Idle engine unloading and memory-pressure reclamation execute on a single
+ * background thread so the :ocr main thread is never blocked. No sockets,
+ * no network permissions, no off-device recognition requests.
  */
 public class OcrService extends Service {
     private static final String TAG = "FangSong";
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
     private final AtomicBoolean pendingReclaim = new AtomicBoolean(false);
+    private final OcrIdlePolicy idlePolicy;
+    private final Object scheduleLock = new Object();
     private final OcrBinder binder = new OcrBinder();
+    private ScheduledThreadPoolExecutor lifecycleExecutor;
+    private ScheduledFuture<?> idleUnloadTask;
     private OcrEngine engine;
+
+    public OcrService() {
+        this(OcrIdlePolicy.DEFAULT_IDLE_UNLOAD_MS);
+    }
+
+    OcrService(long idleUnloadMs) {
+        this.idlePolicy = new OcrIdlePolicy(idleUnloadMs);
+    }
 
     @Override public void onCreate() {
         super.onCreate();
         engine = new OcrEngine(this);
-        Log.i(TAG, "ocr-service created (lazy model load)");
+        ScheduledThreadPoolExecutor exec = new ScheduledThreadPoolExecutor(1, new ThreadFactory() {
+            @Override public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "FangSongOcrLifecycle");
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        exec.setRemoveOnCancelPolicy(true);
+        lifecycleExecutor = exec;
+        Log.i(TAG, "ocr-service created (lazy model load, idleUnloadMs="
+                + idlePolicy.getIdleUnloadMs() + ")");
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -51,28 +80,120 @@ public class OcrService extends Service {
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            reclaimEngine("trim:" + level);
+            reclaimEngineAsync("trim:" + level);
         }
     }
 
     @Override public void onLowMemory() {
         super.onLowMemory();
-        reclaimEngine("low-memory");
+        reclaimEngineAsync("low-memory");
     }
 
     @Override public void onDestroy() {
-        pendingReclaim.set(false);
-        if (engine != null) engine.close();
+        idlePolicy.onDestroy();
+        pendingReclaim.set(true);
+        cancelIdleUnload();
+        ScheduledThreadPoolExecutor exec = lifecycleExecutor;
+        if (exec != null) {
+            try {
+                exec.execute(new Runnable() {
+                    @Override public void run() {
+                        closeEngineForDestroy();
+                    }
+                });
+            } catch (Throwable ignored) {
+                closeEngineForDestroy();
+            }
+            exec.shutdown();
+            try {
+                exec.awaitTermination(300L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            lifecycleExecutor = null;
+        } else {
+            closeEngineForDestroy();
+        }
         Log.i(TAG, "ocr-service destroyed");
         super.onDestroy();
     }
 
-    private void reclaimEngine(String reason) {
+    private void closeEngineForDestroy() {
+        pendingReclaim.set(false);
+        idlePolicy.consumePendingReclaim();
+        OcrEngine e = engine;
+        if (e != null) {
+            e.close();
+        }
+    }
+
+    private void onRequestStart() {
+        idlePolicy.onRequestStart();
+        cancelIdleUnload();
+    }
+
+    private void cancelIdleUnload() {
+        synchronized (scheduleLock) {
+            if (idleUnloadTask != null) {
+                idleUnloadTask.cancel(false);
+                idleUnloadTask = null;
+            }
+        }
+    }
+
+    private void scheduleIdleUnload(final long expectedGeneration, long delayMs) {
+        ScheduledThreadPoolExecutor exec = lifecycleExecutor;
+        if (exec == null || exec.isShutdown() || idlePolicy.isDestroyed()) return;
+        synchronized (scheduleLock) {
+            if (idleUnloadTask != null) {
+                idleUnloadTask.cancel(false);
+                idleUnloadTask = null;
+            }
+            if (idlePolicy.isDestroyed() || !idlePolicy.shouldExecuteIdleUnload(expectedGeneration)) {
+                return;
+            }
+            try {
+                idleUnloadTask = exec.schedule(new Runnable() {
+                    @Override public void run() {
+                        executeIdleUnloadOnWorker(expectedGeneration);
+                    }
+                }, delayMs, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void reclaimEngineAsync(final String reason) {
         if (engine == null) return;
         pendingReclaim.set(true);
+        if (!idlePolicy.onMemoryPressure()) return;
+        cancelIdleUnload();
+        submitReclaimTask(reason);
+    }
+
+    private void submitReclaimTask(final String reason) {
+        ScheduledThreadPoolExecutor exec = lifecycleExecutor;
+        if (exec == null || exec.isShutdown()) return;
+        try {
+            exec.execute(new Runnable() {
+                @Override public void run() {
+                    executeReclaimOnWorker(reason);
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void executeReclaimOnWorker(String reason) {
+        if (engine == null) {
+            pendingReclaim.set(false);
+            idlePolicy.consumePendingReclaim();
+            return;
+        }
         if (inFlight.compareAndSet(false, true)) {
             try {
-                if (pendingReclaim.getAndSet(false)) {
+                boolean hadPending = pendingReclaim.getAndSet(false);
+                boolean policyPending = idlePolicy.consumePendingReclaim();
+                if (hadPending || policyPending) {
+                    cancelIdleUnload();
                     engine.close();
                     Log.i(TAG, "ocr-service reclaimed engine (" + reason + ")");
                 }
@@ -84,24 +205,36 @@ public class OcrService extends Service {
         }
     }
 
-    private void finishInFlight() {
+    private void executeIdleUnloadOnWorker(long expectedGeneration) {
+        if (engine == null || !idlePolicy.shouldExecuteIdleUnload(expectedGeneration)) return;
+        if (!inFlight.compareAndSet(false, true)) {
+            return;
+        }
         try {
-            if (pendingReclaim.getAndSet(false) && engine != null) {
+            if (idlePolicy.shouldExecuteIdleUnload(expectedGeneration)) {
+                idlePolicy.onIdleUnloadCompleted(expectedGeneration);
                 engine.close();
-                Log.i(TAG, "ocr-service reclaimed engine (deferred)");
+                Log.i(TAG, "ocr-service unloaded engine (idle-timeout)");
             }
         } finally {
             inFlight.set(false);
         }
-        if (pendingReclaim.get() && inFlight.compareAndSet(false, true)) {
-            try {
-                if (pendingReclaim.getAndSet(false) && engine != null) {
-                    engine.close();
-                    Log.i(TAG, "ocr-service reclaimed engine (deferred)");
-                }
-            } finally {
-                inFlight.set(false);
-            }
+    }
+
+    private void finishInFlight() {
+        OcrIdlePolicy.FinishDecision decision;
+        try {
+            decision = idlePolicy.onRequestFinish();
+        } finally {
+            inFlight.set(false);
+        }
+        if (decision.action == OcrIdlePolicy.FinishAction.RECLAIM_DESTROY) {
+            submitReclaimTask("destroy-deferred");
+        } else if (decision.action == OcrIdlePolicy.FinishAction.RECLAIM_DEFERRED
+                || pendingReclaim.get()) {
+            submitReclaimTask("deferred");
+        } else {
+            scheduleIdleUnload(decision.generation, decision.idleDelayMs);
         }
     }
 
@@ -140,6 +273,7 @@ public class OcrService extends Service {
         }
         long t0 = SystemClock.elapsedRealtime();
         try {
+            onRequestStart();
             engine.ensureLoaded();
             reply.writeInt(OcrProtocol.STATUS_OK);
             reply.writeString("ok");
@@ -179,6 +313,7 @@ public class OcrService extends Service {
         }
         long t0 = SystemClock.elapsedRealtime();
         try {
+            onRequestStart();
             byte[] gray = data.createByteArray();
             if (gray == null || gray.length != declared) {
                 reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
