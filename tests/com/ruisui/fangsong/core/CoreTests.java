@@ -115,6 +115,7 @@ public final class CoreTests {
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
         testMarkerFilterScaleAndGlyphAspect();
+        testSelectionContextReuseAndSplit();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -11250,5 +11251,539 @@ public final class CoreTests {
         scribbleGroup.add(line("sc_ref", 110, 110, 170, 165, 0xFF111111).pts);
         check(MarkerFilter.isAnnotation(scribble, scribbleGroup),
                 "MarkerFilter: high-reversal scribble detected as annotation");
+    }
+
+    private static final class TestCollectingOps implements Replacement.PageOps<Stroke> {
+        final ArrayList<Stroke> added = new ArrayList<Stroke>();
+        final ArrayList<Stroke> removed = new ArrayList<Stroke>();
+        @Override public boolean append(Stroke obj) {
+            if (obj == null) return false;
+            added.add(obj);
+            return true;
+        }
+        @Override public boolean remove(Stroke obj) {
+            if (obj == null) return false;
+            removed.add(obj);
+            return true;
+        }
+    }
+
+    private static FakePage fakePageOf(List<Stroke> strokes) {
+        return new FakePage(strokes.toArray(new Stroke[strokes.size()]));
+    }
+
+    private static void testSelectionContextReuseAndSplit() {
+        // 1. Strong 2D math selection: group precheck + Converter.convertSelectionGroup
+        // must invoke recognizer.recognize exactly ONCE (down from 2) and match baseline output.
+        final List<Stroke> math = nestedLimitStrokes();
+        final int[] mathRecCalls = new int[]{0};
+        final int[] mathPointCalls = new int[]{0};
+        final ArrayList<String> mathDecisions = new ArrayList<String>();
+        final ArrayList<String> mathCjkSplits = new ArrayList<String>();
+        final ArrayList<String> mathFormulaDecisions = new ArrayList<String>();
+        final Converter.StrokeAdapter<Stroke> mathAdapter = new Converter.StrokeAdapter<Stroke>() {
+            @Override public List<Geom.Point> points(Stroke s) {
+                mathPointCalls[0]++;
+                return s.pts;
+            }
+            @Override public int color(Stroke s) { return s.color; }
+        };
+        final Converter.Recognizer<Stroke> mathRecognizer = new Converter.Recognizer<Stroke>() {
+            @Override public Converter.Recognition recognize(List<Stroke> candidates) {
+                mathRecCalls[0]++;
+                return hwr("lim x", new int[]{0, 4}, new int[]{3, 5});
+            }
+        };
+        final Converter.GlyphFactory<Stroke> simpleGlyphFactory = new Converter.GlyphFactory<Stroke>() {
+            @Override public boolean hasGlyph(char ch) { return true; }
+            @Override public List<StrokeSpec> render(char ch, Geom.Box cell, int color) {
+                ArrayList<StrokeSpec> list = new ArrayList<StrokeSpec>();
+                list.add(new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, color, 2f,
+                        new float[]{cell.centerX() - 5f, cell.centerX() + 5f},
+                        new float[]{cell.centerY(), cell.centerY()},
+                        new float[]{0.9f, 0.9f}, new int[]{0, 8}));
+                return list;
+            }
+            @Override public Stroke create(StrokeSpec spec) {
+                List<Geom.Point> pts = new ArrayList<Geom.Point>();
+                for (int i = 0; i < spec.xs.length; i++) {
+                    pts.add(new Geom.Point(spec.xs[i], spec.ys[i]));
+                }
+                return new Stroke("g", pts, spec.color);
+            }
+        };
+        final Converter.FormulaFactory<Stroke> mathFormulaFactory = new Converter.FormulaFactory<Stroke>() {
+            @Override public String recognizeLatex(List<Stroke> strokes) {
+                return "\\lim_{x}";
+            }
+            @Override public List<Stroke> buildObjects(String value, Geom.Box box, int color) {
+                return Arrays.asList(
+                        line("fg1", box.left, box.top, box.right, box.top, color),
+                        line("fg2", box.left, box.bottom, box.right, box.bottom, color));
+            }
+        };
+        final Converter.DecisionSink mathSink = new Converter.DecisionSink() {
+            @Override public void onSelectionDecision(String scope, int cjkChars, int cjkMapped,
+                    boolean textEvidence, boolean singleRowText) {
+                mathDecisions.add(scope + ":" + cjkChars + ":" + cjkMapped + ":" + textEvidence
+                        + ":" + singleRowText);
+            }
+            @Override public void onCjkSplit(int outside, int inside, int mapped) {
+                mathCjkSplits.add(outside + ":" + inside + ":" + mapped);
+            }
+            @Override public void onFormulaDecision(String scope, boolean accepted, String reason) {
+                mathFormulaDecisions.add(scope + ":" + accepted + ":" + reason);
+            }
+        };
+
+        // Simulate FangSongModule.planSelectionGroupFormulaLocked -> Converter.convertSelectionGroup
+        ArrayList<List<Geom.Point>> mathPoints = new ArrayList<List<Geom.Point>>();
+        for (Stroke s : math) mathPoints.add(mathAdapter.points(s));
+        SelectionMath.Structure mathProbe = SelectionMath.analyze(mathPoints);
+        boolean mathCtxFlag = SelectionMath.hasMathContext(mathPoints);
+        check(mathCtxFlag && mathProbe.strong && mathProbe.boundCount >= 2,
+                "context-reuse: nestedLimitStrokes is strong 2D math");
+        Converter.Recognition mathRaw = null;
+        try {
+            mathRaw = mathRecognizer.recognize(math);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        SelectionRecognitionContext<Stroke> mathCtx = new SelectionRecognitionContext<Stroke>(
+                math, mathPoints, mathProbe, Boolean.TRUE, mathRaw, true, null, false);
+        FakePage mathPage = fakePageOf(math);
+        Converter<Stroke> mathConverter = new Converter<Stroke>(
+                mathRecognizer, simpleGlyphFactory, mathPage, mathAdapter, null,
+                mathFormulaFactory, null, true, true);
+        mathConverter.setDecisionSink(mathSink);
+        SelectionRecognitionContext.Slot<Stroke> mathRefinedSlot =
+                new SelectionRecognitionContext.Slot<Stroke>();
+        Converter.SelectionOutcome<Stroke> mathOut =
+                mathConverter.convertSelectionGroup(math, mathCtx, mathRefinedSlot);
+
+        checkEq(mathRecCalls[0], 1,
+                "context-reuse: strong 2D math calls recognizer.recognize exactly once");
+        checkEq(mathPointCalls[0], math.size(),
+                "context-reuse: strong 2D math extracts points once without re-extracting in convertSelectionGroup");
+        check(mathOut != null && "formula".equals(mathOut.mode) && mathOut.outcome.converted,
+                "context-reuse: strong 2D math converts as formula");
+        checkEq(mathOut.outcome.removed, math.size(),
+                "context-reuse: strong 2D math removes all strokes");
+        check(mathOut.kept.isEmpty(),
+                "context-reuse: strong 2D math leaves no kept strokes");
+
+        // Compare against baseline (without context) to confirm identical decision callbacks & result
+        final ArrayList<String> baseDecisions = new ArrayList<String>();
+        final ArrayList<String> baseCjkSplits = new ArrayList<String>();
+        final ArrayList<String> baseFormulaDecisions = new ArrayList<String>();
+        FakePage basePage = fakePageOf(math);
+        Converter<Stroke> baseConverter = new Converter<Stroke>(
+                new Converter.Recognizer<Stroke>() {
+                    @Override public Converter.Recognition recognize(List<Stroke> candidates) {
+                        return hwr("lim x", new int[]{0, 4}, new int[]{3, 5});
+                    }
+                }, simpleGlyphFactory, basePage, new Converter.StrokeAdapter<Stroke>() {
+                    @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                    @Override public int color(Stroke s) { return s.color; }
+                }, null, mathFormulaFactory, null, true, true);
+        baseConverter.setDecisionSink(new Converter.DecisionSink() {
+            @Override public void onSelectionDecision(String scope, int cjkChars, int cjkMapped,
+                    boolean textEvidence, boolean singleRowText) {
+                baseDecisions.add(scope + ":" + cjkChars + ":" + cjkMapped + ":" + textEvidence
+                        + ":" + singleRowText);
+            }
+            @Override public void onCjkSplit(int outside, int inside, int mapped) {
+                baseCjkSplits.add(outside + ":" + inside + ":" + mapped);
+            }
+            @Override public void onFormulaDecision(String scope, boolean accepted, String reason) {
+                baseFormulaDecisions.add(scope + ":" + accepted + ":" + reason);
+            }
+        });
+        Converter.SelectionOutcome<Stroke> baseOut = baseConverter.convertSelectionGroup(math);
+        checkEq(mathOut.outcome.removed, baseOut.outcome.removed,
+                "context-reuse: strong 2D math removed count matches baseline");
+        checkEq(mathOut.outcome.added, baseOut.outcome.added,
+                "context-reuse: strong 2D math added count matches baseline");
+        check(mathDecisions.equals(baseDecisions),
+                "context-reuse: strong 2D math onSelectionDecision matches baseline");
+        check(mathCjkSplits.equals(baseCjkSplits),
+                "context-reuse: strong 2D math onCjkSplit matches baseline");
+        check(mathFormulaDecisions.equals(baseFormulaDecisions),
+                "context-reuse: strong 2D math onFormulaDecision matches baseline");
+
+        // 2. OCR refinement turns a strong-math-geometry selection into single-row CJK text,
+        // causing convertSelectionGroup to return null and SelectionBatch to fall back to planLine.
+        // recognizer.recognize must be called ONCE and textRefiner.refine ONCE.
+        final ArrayList<Stroke> ocrFallbackStrokes = new ArrayList<Stroke>();
+        // 5 horizontal CJK-sized characters + 1 small stacked cluster on the same row.
+        for (int i = 0; i < 5; i++) {
+            float x = 100f + i * 70f;
+            ocrFallbackStrokes.add(line("c" + i + "a", x, 100f, x + 50f, 100f, 0xFF111111));
+            ocrFallbackStrokes.add(line("c" + i + "b", x + 25f, 100f, x + 25f, 160f, 0xFF111111));
+        }
+        // Append a compact stacked fraction-like cluster on the same row band so hasMathContext & strongMath trigger
+        // while SelectionBatch still groups it into 1 spatial row.
+        ocrFallbackStrokes.add(line("m_bar", 470f, 130f, 540f, 130f, 0xFF111111));
+        ocrFallbackStrokes.add(line("m_top", 495f, 100f, 515f, 122f, 0xFF111111));
+        ocrFallbackStrokes.add(line("m_bot", 495f, 138f, 515f, 160f, 0xFF111111));
+
+        final List<List<Geom.Point>> ocrPts = pointsOf(ocrFallbackStrokes);
+        final SelectionMath.Structure ocrProbe = SelectionMath.analyze(ocrPts);
+        check(SelectionMath.hasMathContext(ocrPts) && ocrProbe.strong && ocrProbe.boundCount >= 2,
+                "context-reuse: OCR fallback fixture triggers strong math context");
+
+        final int[] ocrRecCalls = new int[]{0};
+        final int[] ocrRefineCalls = new int[]{0};
+        final Converter.Recognizer<Stroke> ocrRecognizer = new Converter.Recognizer<Stroke>() {
+            @Override public Converter.Recognition recognize(List<Stroke> candidates) {
+                ocrRecCalls[0]++;
+                // Raw HWR returns non-CJK so group precheck proceeds to convertSelectionGroup.
+                return hwr("ab", new int[]{0, 5}, new int[]{4, 9});
+            }
+        };
+        final Converter.TextRefiner<Stroke> ocrRefinerStub = new Converter.TextRefiner<Stroke>() {
+            @Override public Converter.Recognition refine(List<Stroke> strokes,
+                    List<List<Geom.Point>> points, Converter.Recognition hwr) {
+                ocrRefineCalls[0]++;
+                return hwr("一二三四五",
+                        new int[]{0, 2, 4, 6, 8},
+                        new int[]{1, 3, 5, 7, 9});
+            }
+        };
+        final SelectionRecognitionContext.Slot<Stroke> cachedSlot =
+                new SelectionRecognitionContext.Slot<Stroke>();
+        final boolean[] groupIsTextFlag = new boolean[]{false};
+        final ArrayList<String> ocrDecisions = new ArrayList<String>();
+        final FakePage ocrBatchPage = fakePageOf(ocrFallbackStrokes);
+        SelectionBatch.Result<Stroke> ocrBatchRes = SelectionBatch.convert(
+                ocrFallbackStrokes,
+                new SelectionBatch.Planner<Stroke>() {
+                    @Override public SelectionBatch.Plan<Stroke> planGroup(List<Stroke> all)
+                            throws Exception {
+                        ArrayList<List<Geom.Point>> pts = new ArrayList<List<Geom.Point>>();
+                        for (Stroke s : all) pts.add(s.pts);
+                        SelectionMath.Structure probe = SelectionMath.analyze(pts);
+                        boolean mc = SelectionMath.hasMathContext(pts)
+                                && probe.strong && probe.boundCount >= 2;
+                        if (!mc) return null;
+                        Converter.Recognition raw = ocrRecognizer.recognize(all);
+                        SelectionRecognitionContext<Stroke> ctx =
+                                new SelectionRecognitionContext<Stroke>(
+                                        all, pts, probe, Boolean.TRUE, raw, true, null, false);
+                        cachedSlot.value = ctx;
+                        String reading = raw == null || raw.text == null ? "" : raw.text;
+                        if (SelectionMath.textDominantReading(reading, pts, probe.protect)
+                                || SelectionMath.singleRowTextLine(reading, pts)) {
+                            groupIsTextFlag[0] = true;
+                            return null;
+                        }
+                        TestCollectingOps collector = new TestCollectingOps();
+                        Converter<Stroke> conv = new Converter<Stroke>(
+                                ocrRecognizer, simpleGlyphFactory, collector,
+                                new Converter.StrokeAdapter<Stroke>() {
+                                    @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                                    @Override public int color(Stroke s) { return s.color; }
+                                }, null, mathFormulaFactory, null, true, true, null, null,
+                                ocrRefinerStub);
+                        conv.setDecisionSink(new Converter.DecisionSink() {
+                            @Override public void onSelectionDecision(String scope, int cjkChars,
+                                    int cjkMapped, boolean textEvidence, boolean singleRowText) {
+                                ocrDecisions.add(scope + ":" + cjkChars + ":" + cjkMapped);
+                            }
+                        });
+                        SelectionRecognitionContext.Slot<Stroke> outSlot =
+                                new SelectionRecognitionContext.Slot<Stroke>();
+                        Converter.SelectionOutcome<Stroke> sel =
+                                conv.convertSelectionGroup(all, ctx, outSlot);
+                        if (outSlot.value != null) cachedSlot.value = outSlot.value;
+                        if (sel == null) return null;
+                        return SelectionBatch.Plan.success(
+                                sel.outcome.text, collector.removed, collector.added, sel.kept);
+                    }
+
+                    @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                        TestCollectingOps collector = new TestCollectingOps();
+                        Converter<Stroke> conv = new Converter<Stroke>(
+                                ocrRecognizer, simpleGlyphFactory, collector,
+                                new Converter.StrokeAdapter<Stroke>() {
+                                    @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                                    @Override public int color(Stroke s) { return s.color; }
+                                }, null, mathFormulaFactory, null, true, true, null, null,
+                                ocrRefinerStub);
+                        conv.setDecisionSink(new Converter.DecisionSink() {
+                            @Override public void onSelectionDecision(String scope, int cjkChars,
+                                    int cjkMapped, boolean textEvidence, boolean singleRowText) {
+                                ocrDecisions.add(scope + ":" + cjkChars + ":" + cjkMapped);
+                            }
+                        });
+                        Converter.SelectionOutcome<Stroke> sel = conv.convertSelectionLine(
+                                line, false, groupIsTextFlag[0], cachedSlot.value);
+                        if (sel == null || sel.outcome == null || !sel.outcome.converted) {
+                            return SelectionBatch.Plan.failure("not-converted");
+                        }
+                        return SelectionBatch.Plan.success(
+                                sel.outcome.text, collector.removed, collector.added, sel.kept);
+                    }
+                },
+                new Geom.BoxOf<Stroke>() {
+                    @Override public Geom.Box boxOf(Stroke s) { return Geom.bbox(s.pts); }
+                },
+                ocrBatchPage, null);
+
+        check(ocrBatchRes.ok, "context-reuse: OCR-refined single-row fallback succeeds");
+        checkEq(ocrRecCalls[0], 1,
+                "context-reuse: OCR-refined single-row fallback calls recognizer.recognize once");
+        checkEq(ocrRefineCalls[0], 1,
+                "context-reuse: OCR-refined single-row fallback calls textRefiner.refine once");
+        checkEq(ocrBatchRes.removed, 10,
+                "context-reuse: OCR-refined fallback converts the 10 CJK strokes");
+        checkEq(ocrBatchRes.kept, 3,
+                "context-reuse: OCR-refined fallback keeps the 3 protected math strokes");
+        check(ocrDecisions.contains("line:5:5"),
+                "context-reuse: OCR-refined fallback emits expected line decision");
+
+        // 3. Group precheck sees textDominant on raw HWR directly -> caches raw-only context ->
+        // falls back to planLine which reuses raw HWR (0 extra recognize calls) and runs refiner once.
+        final int[] rawFallbackRecCalls = new int[]{0};
+        final int[] rawFallbackRefineCalls = new int[]{0};
+        final SelectionRecognitionContext.Slot<Stroke> rawCachedSlot =
+                new SelectionRecognitionContext.Slot<Stroke>();
+        final Converter.Recognizer<Stroke> rawCjkRecognizer = new Converter.Recognizer<Stroke>() {
+            @Override public Converter.Recognition recognize(List<Stroke> candidates) {
+                rawFallbackRecCalls[0]++;
+                return hwr("一二三四五",
+                        new int[]{0, 2, 4, 6, 8},
+                        new int[]{1, 3, 5, 7, 9});
+            }
+        };
+        final Converter.TextRefiner<Stroke> rawPassThroughRefiner = new Converter.TextRefiner<Stroke>() {
+            @Override public Converter.Recognition refine(List<Stroke> strokes,
+                    List<List<Geom.Point>> points, Converter.Recognition hwr) {
+                rawFallbackRefineCalls[0]++;
+                return hwr;
+            }
+        };
+        FakePage rawFallbackPage = fakePageOf(ocrFallbackStrokes);
+        SelectionBatch.Result<Stroke> rawFallbackRes = SelectionBatch.convert(
+                ocrFallbackStrokes,
+                new SelectionBatch.Planner<Stroke>() {
+                    @Override public SelectionBatch.Plan<Stroke> planGroup(List<Stroke> all)
+                            throws Exception {
+                        ArrayList<List<Geom.Point>> pts = new ArrayList<List<Geom.Point>>();
+                        for (Stroke s : all) pts.add(s.pts);
+                        SelectionMath.Structure probe = SelectionMath.analyze(pts);
+                        Converter.Recognition raw = rawCjkRecognizer.recognize(all);
+                        rawCachedSlot.value = new SelectionRecognitionContext<Stroke>(
+                                all, pts, probe, Boolean.TRUE, raw, true, null, false);
+                        check(SelectionMath.textDominantReading(raw.text, pts, probe.protect)
+                                || SelectionMath.singleRowTextLine(raw.text, pts),
+                                "context-reuse: raw CJK reading triggers group text override");
+                        return null;
+                    }
+
+                    @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                        TestCollectingOps collector = new TestCollectingOps();
+                        Converter<Stroke> conv = new Converter<Stroke>(
+                                rawCjkRecognizer, simpleGlyphFactory, collector,
+                                new Converter.StrokeAdapter<Stroke>() {
+                                    @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                                    @Override public int color(Stroke s) { return s.color; }
+                                }, null, mathFormulaFactory, null, true, true, null, null,
+                                rawPassThroughRefiner);
+                        Converter.SelectionOutcome<Stroke> sel = conv.convertSelectionLine(
+                                line, true, true, rawCachedSlot.value);
+                        return SelectionBatch.Plan.success(
+                                sel.outcome.text, collector.removed, collector.added, sel.kept);
+                    }
+                },
+                new Geom.BoxOf<Stroke>() {
+                    @Override public Geom.Box boxOf(Stroke s) { return Geom.bbox(s.pts); }
+                },
+                rawFallbackPage, null);
+
+        check(rawFallbackRes.ok, "context-reuse: raw group text override fallback succeeds");
+        checkEq(rawFallbackRecCalls[0], 1,
+                "context-reuse: raw group text override calls recognizer.recognize exactly once");
+        checkEq(rawFallbackRefineCalls[0], 1,
+                "context-reuse: raw group text override runs textRefiner.refine once in planLine");
+        checkEq(rawFallbackRes.removed, 10,
+                "context-reuse: raw group text override converts all 10 CJK strokes");
+        checkEq(rawFallbackRes.kept, 3,
+                "context-reuse: raw group text override keeps 3 unmapped strokes");
+
+        // 4. Ordinary single-row CJK text selection (no math context):
+        // group precheck skips HWR and caches geometry-only context; planLine calls HWR once.
+        final ArrayList<Stroke> plainLine = new ArrayList<Stroke>();
+        for (int i = 0; i < 3; i++) {
+            float x = 100f + i * 70f;
+            plainLine.add(line("p" + i + "a", x, 100f, x + 50f, 100f, 0xFF111111));
+            plainLine.add(line("p" + i + "b", x + 25f, 100f, x + 25f, 160f, 0xFF111111));
+        }
+        final int[] plainRecCalls = new int[]{0};
+        final int[] plainAdapterPointCalls = new int[]{0};
+        final SelectionRecognitionContext.Slot<Stroke> plainSlot =
+                new SelectionRecognitionContext.Slot<Stroke>();
+        FakePage plainPage = fakePageOf(plainLine);
+        SelectionBatch.Result<Stroke> plainRes = SelectionBatch.convert(
+                plainLine,
+                new SelectionBatch.Planner<Stroke>() {
+                    @Override public SelectionBatch.Plan<Stroke> planGroup(List<Stroke> all) {
+                        ArrayList<List<Geom.Point>> pts = new ArrayList<List<Geom.Point>>();
+                        for (Stroke s : all) pts.add(s.pts);
+                        SelectionMath.Structure probe = SelectionMath.analyze(pts);
+                        check(!SelectionMath.hasMathContext(pts),
+                                "context-reuse: ordinary single-row CJK has no math context");
+                        plainSlot.value = new SelectionRecognitionContext<Stroke>(
+                                all, pts, probe, Boolean.FALSE, null, false, null, false);
+                        return null;
+                    }
+
+                    @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                        TestCollectingOps collector = new TestCollectingOps();
+                        Converter<Stroke> conv = new Converter<Stroke>(
+                                new Converter.Recognizer<Stroke>() {
+                                    @Override public Converter.Recognition recognize(List<Stroke> c) {
+                                        plainRecCalls[0]++;
+                                        return hwr("一二三", new int[]{0, 2, 4}, new int[]{1, 3, 5});
+                                    }
+                                }, simpleGlyphFactory, collector,
+                                new Converter.StrokeAdapter<Stroke>() {
+                                    @Override public List<Geom.Point> points(Stroke s) {
+                                        plainAdapterPointCalls[0]++;
+                                        return s.pts;
+                                    }
+                                    @Override public int color(Stroke s) { return s.color; }
+                                }, null, mathFormulaFactory, null, true, true);
+                        Converter.SelectionOutcome<Stroke> sel = conv.convertSelectionLine(
+                                line, true, true, plainSlot.value);
+                        return SelectionBatch.Plan.success(
+                                sel.outcome.text, collector.removed, collector.added, sel.kept);
+                    }
+                },
+                new Geom.BoxOf<Stroke>() {
+                    @Override public Geom.Box boxOf(Stroke s) { return Geom.bbox(s.pts); }
+                },
+                plainPage, null);
+
+        check(plainRes.ok, "context-reuse: ordinary single-row text selection succeeds");
+        checkEq(plainRecCalls[0], 1,
+                "context-reuse: ordinary single-row text calls recognizer.recognize once");
+        checkEq(plainAdapterPointCalls[0], 0,
+                "context-reuse: ordinary single-row text reuses cached points without calling adapter.points");
+        checkEq(plainRes.removed, 6,
+                "context-reuse: ordinary single-row text removes all 6 strokes");
+        checkEq(plainRes.kept, 0,
+                "context-reuse: ordinary single-row text keeps 0 strokes");
+
+        // 5. Context mismatch safety: multi-row split must NOT reuse group context for sub-lines.
+        ArrayList<Stroke> twoRows = new ArrayList<Stroke>(plainLine);
+        for (int i = 0; i < 2; i++) {
+            float x = 100f + i * 70f;
+            twoRows.add(line("r2_" + i + "a", x, 360f, x + 50f, 360f, 0xFF111111));
+            twoRows.add(line("r2_" + i + "b", x + 25f, 360f, x + 25f, 420f, 0xFF111111));
+        }
+        SelectionRecognitionContext<Stroke> fullTwoRowCtx = new SelectionRecognitionContext<Stroke>(
+                twoRows, pointsOf(twoRows), SelectionMath.analyze(pointsOf(twoRows)),
+                Boolean.FALSE, hwr("WRONG", new int[]{0}, new int[]{0}), true, null, false);
+        check(!fullTwoRowCtx.matchesStrokes(plainLine),
+                "context-reuse: group context rejects shorter sub-line");
+        final int[] multiRowRecCalls = new int[]{0};
+        FakePage multiRowPage = fakePageOf(twoRows);
+        SelectionBatch.Result<Stroke> multiRowRes = SelectionBatch.convert(
+                twoRows,
+                new SelectionBatch.Planner<Stroke>() {
+                    @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                        TestCollectingOps collector = new TestCollectingOps();
+                        Converter<Stroke> conv = new Converter<Stroke>(
+                                new Converter.Recognizer<Stroke>() {
+                                    @Override public Converter.Recognition recognize(List<Stroke> c) {
+                                        multiRowRecCalls[0]++;
+                                        if (c.size() == 6) {
+                                            return hwr("一二三", new int[]{0, 2, 4}, new int[]{1, 3, 5});
+                                        }
+                                        return hwr("四五", new int[]{0, 2}, new int[]{1, 3});
+                                    }
+                                }, simpleGlyphFactory, collector,
+                                new Converter.StrokeAdapter<Stroke>() {
+                                    @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+                                    @Override public int color(Stroke s) { return s.color; }
+                                }, null, null, null, true, false);
+                        Converter.SelectionOutcome<Stroke> sel = conv.convertSelectionLine(
+                                line, false, true, fullTwoRowCtx);
+                        return SelectionBatch.Plan.success(
+                                sel.outcome.text, collector.removed, collector.added, sel.kept);
+                    }
+                },
+                new Geom.BoxOf<Stroke>() {
+                    @Override public Geom.Box boxOf(Stroke s) { return Geom.bbox(s.pts); }
+                },
+                multiRowPage, null);
+        check(multiRowRes.ok && multiRowRes.lines == 2,
+                "context-reuse: multi-row selection splits and converts both rows");
+        checkEq(multiRowRecCalls[0], 2,
+                "context-reuse: mismatched group context causes each sub-line to recognize independently");
+        checkEq(multiRowRes.removed, 10,
+                "context-reuse: multi-row selection replaces all 10 strokes");
+
+        // 6. FormulaExecutionHelper direct status & diagnostics verification.
+        final ArrayList<String> diagStages = new ArrayList<String>();
+        Converter.Diagnostics diag = new Converter.Diagnostics() {
+            @Override public void onFormulaFailure(String stage, Throwable cause) {
+                diagStages.add(stage + ":" + cause.getClass().getSimpleName());
+            }
+        };
+        Converter.StrokeAdapter<Stroke> basicAdapter = new Converter.StrokeAdapter<Stroke>() {
+            @Override public List<Geom.Point> points(Stroke s) { return s.pts; }
+            @Override public int color(Stroke s) { return s.color; }
+        };
+        FormulaExecutionHelper<Stroke> unavailableHelper =
+                new FormulaExecutionHelper<Stroke>(null, basicAdapter, diag);
+        checkEq(unavailableHelper.prepare(plainLine, pointsOf(plainLine), false, false, false, null).status,
+                FormulaExecutionHelper.Status.UNAVAILABLE,
+                "FormulaExecutionHelper: null factory -> UNAVAILABLE");
+
+        FormulaExecutionHelper<Stroke> recErrHelper = new FormulaExecutionHelper<Stroke>(
+                new Converter.FormulaFactory<Stroke>() {
+                    @Override public String recognizeLatex(List<Stroke> strokes) {
+                        throw new IllegalStateException("hme boom");
+                    }
+                    @Override public List<Stroke> buildObjects(String latex, Geom.Box box, int color) {
+                        return null;
+                    }
+                }, basicAdapter, diag);
+        FormulaExecutionHelper.Prepared<Stroke> recErr = recErrHelper.prepare(
+                plainLine, pointsOf(plainLine), true, true, false, null);
+        checkEq(recErr.status, FormulaExecutionHelper.Status.RECOGNIZE_ERROR,
+                "FormulaExecutionHelper: recognize exception -> RECOGNIZE_ERROR");
+        check("recognize-error".equals(recErr.reasonCode),
+                "FormulaExecutionHelper: recognize exception reasonCode");
+
+        FormulaExecutionHelper<Stroke> noCmdHelper = new FormulaExecutionHelper<Stroke>(
+                new Converter.FormulaFactory<Stroke>() {
+                    @Override public String recognizeLatex(List<Stroke> strokes) { return "x=1"; }
+                    @Override public List<Stroke> buildObjects(String latex, Geom.Box box, int color) {
+                        return Arrays.asList(line("ok", box.left, box.top, box.right, box.bottom, color));
+                    }
+                }, basicAdapter, diag);
+        checkEq(noCmdHelper.prepare(plainLine, pointsOf(plainLine), true, false, false, null).status,
+                FormulaExecutionHelper.Status.NO_COMMAND_NO_STACK,
+                "FormulaExecutionHelper: x=1 without stack/simpleFormula -> NO_COMMAND_NO_STACK");
+        check(noCmdHelper.prepare(plainLine, pointsOf(plainLine), true, false, true, null).isOk(),
+                "FormulaExecutionHelper: x=1 with simpleFormula -> OK");
+
+        FormulaExecutionHelper<Stroke> emptyObjHelper = new FormulaExecutionHelper<Stroke>(
+                new Converter.FormulaFactory<Stroke>() {
+                    @Override public String recognizeLatex(List<Stroke> strokes) { return "\\frac{1}{2}"; }
+                    @Override public List<Stroke> buildObjects(String latex, Geom.Box box, int color) {
+                        return new ArrayList<Stroke>();
+                    }
+                }, basicAdapter, diag);
+        FormulaExecutionHelper.Prepared<Stroke> emptyObj = emptyObjHelper.prepare(
+                plainLine, pointsOf(plainLine), false, false, false, "formula produced no objects");
+        checkEq(emptyObj.status, FormulaExecutionHelper.Status.EMPTY_OBJECTS,
+                "FormulaExecutionHelper: empty buildObjects -> EMPTY_OBJECTS");
+        check(diagStages.contains("recognize:IllegalStateException")
+                        && diagStages.contains("build:IllegalStateException"),
+                "FormulaExecutionHelper: diagnostics receives recognize and empty-build stages");
     }
 }

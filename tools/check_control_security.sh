@@ -220,10 +220,12 @@ assert "onFormulaFailure(" in module_n
 assert "root=" in module and "formula: failed stage=" in module
 converter_src = read("src/com/ruisui/fangsong/core/Converter.java")
 converter_n = norm(converter_src)
+formula_helper_src = read("src/com/ruisui/fangsong/core/FormulaExecutionHelper.java")
+formula_helper_n = norm(formula_helper_src)
 assert "interface Diagnostics" in converter_n
-assert 'report("recognize", t)' in converter_n
-assert 'report("build", t)' in converter_n
-assert 'report("box", bad)' in converter_n
+assert 'report("recognize", t)' in formula_helper_n
+assert 'report("build", t)' in formula_helper_n
+assert 'report("box", bad)' in formula_helper_n
 bridge_src = read("src/com/ruisui/fangsong/SamsungBridge.java")
 bridge_n = norm(bridge_src)
 # v118: formula must be rendered as real strokes; no image/bitmap objects.
@@ -333,7 +335,7 @@ assert "formulaEnabled = prefs.getBoolean(\"formula\", false)" in module_n, "for
 assert "InkStyle.byKey(prefs.getString(\"inkStyle\", InkStyle.KEY_STANDARD))" in module_n
 assert "renderGlyphLocked(ch, cell, color" in module_n
 assert "FormulaGate.isUsableLayout" in module_n
-assert "FormulaGate.isPlausible" in read("src/com/ruisui/fangsong/core/Converter.java")
+assert "FormulaGate.isPlausible" in formula_helper_src
 assert "SpenHmeRecognizerLatex" in module and "SpenHmeRenderer" in module
 assert "SpenObjectImage" not in module and "createFormulaImage" not in module, \
     "v118 formula path must not insert image/bitmap objects"
@@ -350,7 +352,7 @@ assert "MixedPlanner.plan(" in converter_n
 assert "MappingCoverage.fullCoverage(" in converter_n, \
     "whole-line CJK replacement must prove full map coverage"
 assert 'if (!hasCjk && formulaEnabled && formula != null)' in converter_n
-assert "FormulaGate.isPlausible(latex" in converter_n, "HME latex must still be gated"
+assert "FormulaGate.isPlausible(latex" in formula_helper_n, "HME latex must still be gated"
 assert "formula gate rejected" not in converter_n, \
     "weak HWR text must not block the HME call"
 coverage_src = read("src/com/ruisui/fangsong/core/MappingCoverage.java")
@@ -1164,67 +1166,81 @@ assert "planGroup(" in batch_src, "v118 selection: whole-group math plan hook mi
 # v118 explicit-selection math protection + OCR prewarm.
 conv_src = read("src/com/ruisui/fangsong/core/Converter.java")
 conv_n = norm(conv_src)
-assert "convertSelectionWholeGroupFormula(" in conv_n
-assert "convertSelectionLine(" in conv_n
-assert "SelectionMath.protectedMask(" in conv_n
-assert "convertSelectionGroup(" in conv_src
-assert "convertSelectionLine(line, allowFormula, ignoreMathMask)" in module_n
-assert "FormulaPlacement.fitWithin(" in conv_n or "FormulaPlacement.fitWithin(" in module_n
+sel_planner_src = read("src/com/ruisui/fangsong/core/SelectionPlanner.java")
+sel_planner_n = norm(sel_planner_src)
+sel_ctx_src = read("src/com/ruisui/fangsong/core/SelectionRecognitionContext.java")
+sel_ctx_n = norm(sel_ctx_src)
+sel_core_src = conv_src + "\n" + sel_planner_src + "\n" + formula_helper_src
+sel_core_n = norm(sel_core_src)
+assert "convertSelectionWholeGroupFormula(" not in conv_n, \
+    "dead zero-caller convertSelectionWholeGroupFormula must be removed"
+assert "containsIdentity(" not in sel_core_n, \
+    "O(N*M) linear containsIdentity scan must be replaced with IdentityHashMap"
+assert "IdentityHashMap<T, Boolean>" in sel_planner_n, \
+    "SelectionPlanner must use IdentityHashMap for O(1) complement and coverage checks"
+assert "matchesStrokes(" in sel_ctx_n and "withRefined(" in sel_ctx_n, \
+    "SelectionRecognitionContext must provide stroke matching and immutable refinement"
+assert "selectionGroupRecognitionContext = null;" in module_n, \
+    "FangSongModule must clear selectionGroupRecognitionContext in finally"
+assert "convertSelectionLine(" in conv_n and "convertSelectionLine(" in sel_planner_n
+assert "convertSelectionGroup(" in conv_src and "convertSelectionGroup(" in sel_planner_src
+assert "convertSelectionLine( line, allowFormula, ignoreMathMask, selectionGroupRecognitionContext)" in module_n
+assert "FormulaPlacement.fitWithin(" in sel_core_n or "FormulaPlacement.fitWithin(" in module_n
 assert "fitWithin(" in read("src/com/ruisui/fangsong/core/FormulaPlacement.java")
 assert "autoEnabledBeforeArea = autoEnabled;" in module_n
 assert "selection: line plan mode=" in module and "covered=" in module
 assert 'text=\\"' not in module, "v118 diagnostics must not log user text"
 
-assert "SelectionMath.hasMathContext(" in conv_n, \
+assert "SelectionMath.hasMathContext(" in sel_planner_n, \
     "v118: math context must gate per-line formulas"
 assert "selectionGroupHasMath" in module_n
 assert "selection: group math-context" in module
 assert "reason=weak-math-context" not in module
 assert "public static boolean hasMathContext(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
 
-assert "SelectionMath.wholeGroupEligible(" in conv_n
+assert "SelectionMath.wholeGroupEligible(" in sel_planner_n
 assert "MAX_WHOLE_STROKES" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
-assert "textRuns(" in conv_n and "withUnmappedProtected(" in conv_n
+assert "textRuns(" in sel_planner_n and "withUnmappedProtected(" in sel_planner_n
 assert "group-partial-coverage" in batch_src
 guard_src = read("src/com/ruisui/fangsong/core/TextRunGuard.java")
 assert "acceptable(" in guard_src and "MAX_OVERLAP_RATIO" in guard_src
-assert "TextRunGuard.acceptable(" in conv_n
-assert "SelectionMath.textDominantReading(" in conv_n and "SelectionMath.textDominantReading(" in module_n
-assert "SelectionMath.singleRowTextLine(" in conv_n and "SelectionMath.singleRowTextLine(" in module_n
-assert "SelectionMath.annotationMask(" in conv_n, \
+assert "TextRunGuard.acceptable(" in sel_planner_n
+assert "SelectionMath.textDominantReading(" in sel_planner_n and "SelectionMath.textDominantReading(" in module_n
+assert "SelectionMath.singleRowTextLine(" in sel_planner_n and "SelectionMath.singleRowTextLine(" in module_n
+assert "SelectionMath.annotationMask(" in sel_planner_n, \
     "v118: annotation strokes must be excluded from recognition input"
-assert "annotation line; keep whole line" in conv_src, \
+assert "annotation line; keep whole line" in sel_planner_src, \
     "v118: annotated single row must be kept whole (device-verified wrong writes)"
-assert "convertTextLineWithoutAnnotations(" not in conv_n
-assert "onCleanLine" in module and "onCleanLine" in conv_src
+assert "convertTextLineWithoutAnnotations(" not in sel_core_n
+assert "onCleanLine" in module and "onCleanLine" in sel_core_src
 assert "selection: line annotation-excluded annotations=" in module
 assert "public static boolean[] annotationMask(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
 assert "mathMask(strokes)" in read("src/com/ruisui/fangsong/core/SelectionMath.java"), \
     "v118: CJK evidence split must use bound math anchors"
 assert "sizeOk" in read("src/com/ruisui/fangsong/core/TextRunGuard.java"), \
     "v118: TextRunGuard must reject outliers before overlap checks"
-assert "SelectionMath.cjkEvidenceSplit(" in conv_n, \
+assert "SelectionMath.cjkEvidenceSplit(" in sel_planner_n, \
     "v118: fake CJK inside the math cluster must not veto whole-group HME"
-assert "onCjkSplit" in module and "onCjkSplit" in conv_src
+assert "onCjkSplit" in module and "onCjkSplit" in sel_core_src
 assert "selectionGroupIsText" in module_n
-assert "ignoreMathMask" in conv_n and "ignoreMathMask" in module_n
+assert "ignoreMathMask" in sel_core_n and "ignoreMathMask" in module_n
 assert "selection: group reading decision objects=" in module, \
     "v118: decision log must report the selected object count"
-assert "onSelectionDecision" in conv_src and "onSelectionDecision" in module
+assert "onSelectionDecision" in sel_core_src and "onSelectionDecision" in module
 assert "cjkMapped=" in module and "singleRowText=" in module
 assert "public static boolean singleRowTextLine(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
-assert "SelectionMath.separatedOutside(" not in conv_n, \
+assert "SelectionMath.separatedOutside(" not in sel_core_n, \
     "v118: geometric cluster splitting must not rewrite a trusted expression"
-assert "textEvidence" in conv_n and "cjkMapped" in conv_n
-assert "mixed math and text; keep whole group" in conv_src
+assert "textEvidence" in sel_planner_n and "cjkMapped" in sel_planner_n
+assert "mixed math and text; keep whole group" in sel_planner_src
 assert "public static boolean textDominantReading(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
 assert "selection: group text decision" in module
-assert "formula+kept" not in conv_src, "v118: no geometric subset write-back"
+assert "formula+kept" not in sel_core_src, "v118: no geometric subset write-back"
 
 
-assert "SelectionMath.isCredibleMath(" in conv_n
-assert "convertTextRunsOnly(" in conv_n
-assert "mathDominant" in conv_n
+assert "SelectionMath.isCredibleMath(" in formula_helper_n
+assert "convertTextRunsOnly(" in sel_planner_n
+assert "mathDominant" in sel_planner_n
 math_src = read("src/com/ruisui/fangsong/core/SelectionMath.java")
 assert "hasLatexCommand(" in math_src and "protectedMask(" in math_src
 assert "strongMask(" in math_src and "hasTwoDimensionalStructure(" in math_src
@@ -1232,7 +1248,7 @@ assert "planSelectionGroupFormulaLocked(" in module_n
 assert "selection: group plan mode=" in module
 assert "selection: action kept math structure" in module
 assert "warmOcrForAreaLocked(" in module_n and "prefetchSelectionOcrLocked(" in module_n
-assert "convertSelectionLine(line, allowFormula, ignoreMathMask)" in module_n
+assert "convertSelectionLine( line, allowFormula, ignoreMathMask, selectionGroupRecognitionContext)" in module_n
 # r20 follow-up: applyConversionSettingsLocked must persist desired auto/formula
 # preferences, not the master-off runtime gate, and loadSettingsLocked stays intact.
 apply_body = norm(method_body(module, r"private static void applyConversionSettingsLocked\(String reason\)"))
@@ -1269,20 +1285,20 @@ for bad in ("sdoc.db", "screenrecord", "sendevent", "input tap", "input swipe"):
     assert bad not in module and bad not in activity, "v118 forbidden device token: " + bad
 
 # r21: selection conversion root-cause fixes and bounded diagnostics.
-line_body = norm(method_body(conv_src, r"public SelectionOutcome<T> convertSelectionLine\(List<T> line, boolean allowFormula,"))
+line_body = norm(method_body(sel_planner_src, r"public Converter\.SelectionOutcome<T> convertSelectionLine\(List<T> line, boolean allowFormula,"))
 assert "boolean formulaAttempted = false;" in line_body, \
     "r21: formula fallthrough must avoid a duplicate HME attempt"
 assert "convertWholeSelectionFormula( valid, allPoints, stacked, simpleFormula, t0, reason)" in line_body, \
     "r21: simpleFormula evidence must be passed separately from stacked geometry"
 assert "if (probe.strong && probe.boundCount >= 2)" in line_body, \
     "r21: only proven strong 2D math may keep the whole line after untrusted HME"
-assert "!SelectionMath.hasLatexCommand(latex) && !stacked && !allowSimpleFormula" in conv_n, \
+assert "!SelectionMath.hasLatexCommand(latex) && !stacked && !allowSimpleFormula" in formula_helper_n, \
     "r21: credible simple HME result without backslash/stack must be accepted"
-assert "onFormulaDecision" in conv_src and "onFormulaDecision" in module, \
+assert "onFormulaDecision" in sel_core_src and "onFormulaDecision" in module, \
     "r21: formula decision sink missing"
 assert "selection: formula decision scope=" in module, \
     "r21: bounded formula null reason log missing"
-assert "allowSimpleFormula" in conv_src and "reasonOut" in conv_src
+assert "allowSimpleFormula" in sel_core_src and "reasonOut" in sel_planner_src
 assert "FALLBACK_MIN_LINE_CONFIDENCE = 0.80f" in align_src and \
        "FALLBACK_MIN_CHAR_CONFIDENCE = 0.80f" in align_src and \
        "FALLBACK_MIN_CHAR_MARGIN = 0.50f" in align_src, \
