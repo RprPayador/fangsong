@@ -29,36 +29,54 @@ final class SamsungBridge {
 
     private SamsungBridge() {}
 
-    static void init(ClassLoader cl) throws Exception {
-        strokeClass = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectStroke", false, cl);
-        baseClass = Class.forName("com.samsung.android.sdk.pen.document.SpenObjectBase", false, cl);
-        objectIdMethod = null;
-        objectHandleMethod = null;
-        strokeGetPointsMethod = null;
-        strokeGetColorMethod = null;
-        strokeGetPenSizeMethod = null;
-        strokeGetPenNameMethod = null;
-        strokeGetPressuresMethod = null;
-        strokeGetTimeStampsMethod = null;
-        strokeSetColorMethod = null;
-        strokeSetPenSizeMethod = null;
-        strokeSetCurveEnabledMethod = null;
-        strokeConstructor = null;
-        try { objectIdMethod = baseClass.getMethod("getId"); } catch (Throwable ignored) {}
-        try { objectHandleMethod = baseClass.getMethod("getRuntimeHandle"); } catch (Throwable ignored) {}
-        try { strokeGetPointsMethod = strokeClass.getMethod("getPoints"); } catch (Throwable ignored) {}
-        try { strokeGetColorMethod = strokeClass.getMethod("getColor"); } catch (Throwable ignored) {}
-        try { strokeGetPenSizeMethod = strokeClass.getMethod("getPenSize"); } catch (Throwable ignored) {}
-        try { strokeGetPenNameMethod = strokeClass.getMethod("getPenName"); } catch (Throwable ignored) {}
-        try { strokeGetPressuresMethod = strokeClass.getMethod("getPressures"); } catch (Throwable ignored) {}
-        try { strokeGetTimeStampsMethod = strokeClass.getMethod("getTimeStamps"); } catch (Throwable ignored) {}
-        try { strokeSetColorMethod = strokeClass.getMethod("setColor", int.class); } catch (Throwable ignored) {}
-        try { strokeSetPenSizeMethod = strokeClass.getMethod("setPenSize", float.class); } catch (Throwable ignored) {}
-        try { strokeSetCurveEnabledMethod = strokeClass.getMethod("setCurveEnabled", boolean.class); } catch (Throwable ignored) {}
+    static synchronized void init(ClassLoader cl) throws Exception {
+        // 先将全部类与反射句柄解析到局部变量，全部完成后再一次性发布到静态字段，
+        // 避免在调用或重入期间将已就绪的静态反射成员瞬时置空。
+        Class<?> resolvedStrokeClass = Class.forName(
+                "com.samsung.android.sdk.pen.document.SpenObjectStroke", false, cl);
+        Class<?> resolvedBaseClass = Class.forName(
+                "com.samsung.android.sdk.pen.document.SpenObjectBase", false, cl);
+        Method resolvedObjectIdMethod = null;
+        Method resolvedObjectHandleMethod = null;
+        Method resolvedStrokeGetPointsMethod = null;
+        Method resolvedStrokeGetColorMethod = null;
+        Method resolvedStrokeGetPenSizeMethod = null;
+        Method resolvedStrokeGetPenNameMethod = null;
+        Method resolvedStrokeGetPressuresMethod = null;
+        Method resolvedStrokeGetTimeStampsMethod = null;
+        Method resolvedStrokeSetColorMethod = null;
+        Method resolvedStrokeSetPenSizeMethod = null;
+        Method resolvedStrokeSetCurveEnabledMethod = null;
+        Constructor<?> resolvedStrokeConstructor = null;
+        try { resolvedObjectIdMethod = resolvedBaseClass.getMethod("getId"); } catch (Throwable ignored) {}
+        try { resolvedObjectHandleMethod = resolvedBaseClass.getMethod("getRuntimeHandle"); } catch (Throwable ignored) {}
+        try { resolvedStrokeGetPointsMethod = resolvedStrokeClass.getMethod("getPoints"); } catch (Throwable ignored) {}
+        try { resolvedStrokeGetColorMethod = resolvedStrokeClass.getMethod("getColor"); } catch (Throwable ignored) {}
+        try { resolvedStrokeGetPenSizeMethod = resolvedStrokeClass.getMethod("getPenSize"); } catch (Throwable ignored) {}
+        try { resolvedStrokeGetPenNameMethod = resolvedStrokeClass.getMethod("getPenName"); } catch (Throwable ignored) {}
+        try { resolvedStrokeGetPressuresMethod = resolvedStrokeClass.getMethod("getPressures"); } catch (Throwable ignored) {}
+        try { resolvedStrokeGetTimeStampsMethod = resolvedStrokeClass.getMethod("getTimeStamps"); } catch (Throwable ignored) {}
+        try { resolvedStrokeSetColorMethod = resolvedStrokeClass.getMethod("setColor", int.class); } catch (Throwable ignored) {}
+        try { resolvedStrokeSetPenSizeMethod = resolvedStrokeClass.getMethod("setPenSize", float.class); } catch (Throwable ignored) {}
+        try { resolvedStrokeSetCurveEnabledMethod = resolvedStrokeClass.getMethod("setCurveEnabled", boolean.class); } catch (Throwable ignored) {}
         try {
-            strokeConstructor = strokeClass.getConstructor(
+            resolvedStrokeConstructor = resolvedStrokeClass.getConstructor(
                     String.class, PointF[].class, float[].class, int[].class);
         } catch (Throwable ignored) {}
+        strokeClass = resolvedStrokeClass;
+        baseClass = resolvedBaseClass;
+        objectIdMethod = resolvedObjectIdMethod;
+        objectHandleMethod = resolvedObjectHandleMethod;
+        strokeGetPointsMethod = resolvedStrokeGetPointsMethod;
+        strokeGetColorMethod = resolvedStrokeGetColorMethod;
+        strokeGetPenSizeMethod = resolvedStrokeGetPenSizeMethod;
+        strokeGetPenNameMethod = resolvedStrokeGetPenNameMethod;
+        strokeGetPressuresMethod = resolvedStrokeGetPressuresMethod;
+        strokeGetTimeStampsMethod = resolvedStrokeGetTimeStampsMethod;
+        strokeSetColorMethod = resolvedStrokeSetColorMethod;
+        strokeSetPenSizeMethod = resolvedStrokeSetPenSizeMethod;
+        strokeSetCurveEnabledMethod = resolvedStrokeSetCurveEnabledMethod;
+        strokeConstructor = resolvedStrokeConstructor;
     }
 
     /** Stable public object keys (UUID and native runtime handle), no geometry. */
