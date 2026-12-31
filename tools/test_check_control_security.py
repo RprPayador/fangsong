@@ -405,6 +405,44 @@ class TestCheckControlSecurity(unittest.TestCase):
             env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)},
         )
 
+    def test_unprotected_selection_get_object_list_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "live = readPageObjectListLocked(pageObj);",
+            'Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);\n'
+            "                if (v instanceof List) live = (List<?>) v;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"guarded getObjectList: performSelectionConversionLocked")
+
+    def test_page_objects_of_bypass_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "return readPageObjectListLocked(pageObj);",
+            'Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);\n'
+            "            return v instanceof List ? (List<?>) v : null;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"guarded getObjectList: PAGE_OBJECTS_OF")
+
+    def test_read_page_object_list_missing_modifying_guard_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "boolean previous = modifying;\n        modifying = true;",
+            "boolean previous = modifying;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"guarded getObjectList: readPageObjectListLocked must set modifying = true")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
