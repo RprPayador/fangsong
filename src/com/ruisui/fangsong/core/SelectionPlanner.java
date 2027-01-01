@@ -437,7 +437,7 @@ public final class SelectionPlanner<T> {
         }
         Converter.Recognition rec = rawRec;
         if (rec != null && textRefiner != null && rec.text != null
-                && rec.text.length() > 0) {
+                && rec.text.length() > 0 && SelectionMath.spatialRows(points) <= 1) {
             try {
                 Converter.Recognition refined = textRefiner.refine(valid, points, rec);
                 if (refined != null) rec = refined;
@@ -572,26 +572,29 @@ public final class SelectionPlanner<T> {
                         && !charTouchesMapped(protect, mappedStart, mappedEnd, cj + 1)) {
                     cj++;
                 }
-                int subStrokeStart = mappedStart[ci];
-                int subStrokeEnd = mappedEnd[cj];
-                boolean ordered = subStrokeStart >= 0 && subStrokeEnd >= subStrokeStart
-                        && subStrokeEnd < candidates.size();
-                if (ordered) {
-                    for (int k = ci; k <= cj; k++) {
-                        if (mappedStart[k] < subStrokeStart || mappedEnd[k] > subStrokeEnd
-                                || mappedStart[k] < 0) {
-                            ordered = false;
-                            break;
-                        }
+                int subStrokeStart = Integer.MAX_VALUE;
+                int subStrokeEnd = -1;
+                boolean ordered = true;
+                for (int k = ci; k <= cj; k++) {
+                    if (mappedStart[k] < 0 || mappedEnd[k] < mappedStart[k]
+                            || mappedEnd[k] >= candidates.size()) {
+                        ordered = false;
+                        break;
                     }
+                    if (mappedStart[k] < subStrokeStart) subStrokeStart = mappedStart[k];
+                    if (mappedEnd[k] > subStrokeEnd) subStrokeEnd = mappedEnd[k];
                 }
+                if (subStrokeStart < 0 || subStrokeEnd < subStrokeStart) ordered = false;
                 // Geometry verification: only glyph-sized, non-overlapping
                 // characters may be replaced. A recognition that split one glyph
                 // into two characters (or merged two) keeps its ink instead of
                 // writing back the wrong text; accepted neighbours still convert.
                 boolean[] ok = new boolean[cj - ci + 1];
                 if (ordered) {
-                    ok = TextRunGuard.acceptable(points, mappedStart, mappedEnd, ci, cj);
+                    ok = (rec != null && rec.ocrCorroborated)
+                            ? TextRunGuard.acceptable(points, mappedStart, mappedEnd, ci, cj,
+                                    TextRunGuard.CURSIVE_MAX_OVERLAP_RATIO)
+                            : TextRunGuard.acceptable(points, mappedStart, mappedEnd, ci, cj);
                 }
                 int k = 0;
                 while (k < ok.length) {
@@ -630,14 +633,16 @@ public final class SelectionPlanner<T> {
         for (int c = ci; c <= cj; c++) {
             if (charTouchesMapped(protect, mappedStart, mappedEnd, c)) return;
         }
-        int subStrokeStart = mappedStart[ci];
-        int subStrokeEnd = mappedEnd[cj];
+        int subStrokeStart = Integer.MAX_VALUE;
+        int subStrokeEnd = -1;
+        for (int c = ci; c <= cj; c++) {
+            if (mappedStart[c] < 0 || mappedEnd[c] < mappedStart[c]
+                    || mappedEnd[c] >= candidates.size()) return;
+            if (mappedStart[c] < subStrokeStart) subStrokeStart = mappedStart[c];
+            if (mappedEnd[c] > subStrokeEnd) subStrokeEnd = mappedEnd[c];
+        }
         if (subStrokeStart < 0 || subStrokeEnd < subStrokeStart
                 || subStrokeEnd >= candidates.size()) return;
-        for (int c = ci; c <= cj; c++) {
-            if (mappedStart[c] < subStrokeStart || mappedEnd[c] > subStrokeEnd
-                    || mappedStart[c] < 0) return;
-        }
         // Only the mapped strokes of these characters may be removed; protected
         // or unmapped ink inside the span stays untouched.
         ArrayList<T> strokes = new ArrayList<T>();
@@ -725,6 +730,7 @@ public final class SelectionPlanner<T> {
             int charStart = i;
             int strokeStart = start[i];
             int strokeEnd = end[i];
+            int prevCharStart = -1;
             StringBuilder run = new StringBuilder();
             while (i < text.length() && Converter.isCjkChar(text.charAt(i))) {
                 char cjk = text.charAt(i);
@@ -733,14 +739,19 @@ public final class SelectionPlanner<T> {
                 int e0 = end[i];
                 if (s0 < 0 || e0 < s0 || e0 >= strokeCount) return null;
                 if (run.length() > 0 && s0 != strokeEnd + 1) {
-                    // Allow a gap only when the skipped ink is protected.
-                    if (s0 <= strokeEnd + 1) return null;
-                    for (int k = strokeEnd + 1; k < s0; k++) {
-                        if (protect == null || k >= protect.length || !protect[k]) return null;
+                    if (s0 <= strokeEnd) {
+                        // Allow connected cursive stroke shared with previous CJK char.
+                        if (s0 < prevCharStart) return null;
+                    } else {
+                        // Allow a gap only when the skipped ink is protected.
+                        for (int k = strokeEnd + 1; k < s0; k++) {
+                            if (protect == null || k >= protect.length || !protect[k]) return null;
+                        }
                     }
                 }
                 if (run.length() == 0) strokeStart = s0;
-                strokeEnd = e0;
+                if (e0 > strokeEnd) strokeEnd = e0;
+                prevCharStart = s0;
                 run.append(cjk);
                 i++;
             }

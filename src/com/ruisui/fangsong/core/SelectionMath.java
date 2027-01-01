@@ -172,6 +172,16 @@ public final class SelectionMath {
         float offsetScale = Math.max(lineSize, percentile(sizes, 0.70f));
         float minStackOffset = offsetScale * STACK_OFFSET_RATIO;
         float maxStackCenter = lineSize * MAX_STACK_CENTER_RATIO;
+        // Estimate true per-row character height and vertical [rowTop, rowBottom]
+        // band from horizontally merged glyph clusters in each spatial row.
+        // Complex CJK glyphs (e.g. 是/意/重/直/真) have many small radical strokes
+        // whose median stroke size is far smaller than the actual character height.
+        float[] rowScale = new float[n];
+        float[] rowTopOf = new float[n];
+        float[] rowBottomOf = new float[n];
+        boolean[] hasRowBand = new boolean[n];
+        for (int i = 0; i < n; i++) rowScale[i] = offsetScale;
+        computeRowBands(boxes, offsetScale, rowScale, rowTopOf, rowBottomOf, hasRowBand);
         float[] localCenter = new float[n];
         for (int i = 0; i < n; i++) {
             if (boxes[i] == null) continue;
@@ -196,50 +206,111 @@ public final class SelectionMath {
                 Geom.Box base = boxes[j];
                 float bigSize = Math.max(base.width(), base.height());
                 if (bigSize <= smallSize) continue;
-                if (!overlapsX(small, base, small.width())) continue;
+                boolean xOverlap = overlapsX(small, base, small.width());
+                boolean verticalBase = !xOverlap && base.width() < 2f
+                        && base.centerX() >= small.left && base.centerX() <= small.right;
+                if (!xOverlap && !verticalBase) continue;
                 // A super/subscript protrudes above or below its base glyph;
                 // interior strokes of a CJK character stay within base's Y span.
                 if (small.top >= base.top && small.bottom <= base.bottom) continue;
+                float effScale = rowScale[j];
+                // Within an established multi-character row band, an interior
+                // CJK dot/radical staying completely inside [rowTop, rowBottom]
+                // is part of an ordinary character, not a protruding super/subscript.
+                if (hasRowBand[j]) {
+                    float bandTol = effScale * 0.05f;
+                    if (small.top >= rowTopOf[j] - bandTol
+                            && small.bottom <= rowBottomOf[j] + bandTol) {
+                        continue;
+                    }
+                }
                 float gapY = Math.max(small.top - base.bottom, base.top - small.bottom);
                 if (gapY > maxStackGap) continue;
                 float centerDist = Math.abs(small.centerY() - base.centerY());
-                if (centerDist < minStackOffset || centerDist > maxStackCenter) continue;
+                float needOffset = effScale * STACK_OFFSET_RATIO;
+                if (centerDist < needOffset || centerDist > maxStackCenter) continue;
                 // Partner must sit closer to the local row center than the
                 // super/subscript (rejects interior dots paired with a top/bottom bar).
                 float rowCy = localCenter[j];
                 float dySmall = Math.abs(small.centerY() - rowCy);
                 float dyBase = Math.abs(base.centerY() - rowCy);
-                if (dySmall < minStackOffset || dyBase >= dySmall) continue;
+                float needDy = verticalBase ? effScale * 0.52f : needOffset;
+                if (dySmall < needDy || dyBase >= dySmall) continue;
                 mask[i] = true;
                 mask[j] = true;
                 bound = true;
             }
             if (bound) any = true;
         }
-        // 2. Fraction bar: wide flat stroke with local ink above and below it.
+        // 2. Fraction bar: wide flat stroke with local 2D ink above and below
+        // it, never pierced vertically by a stem/frame stroke and never an
+        // interior horizontal stroke of a normal CJK glyph (三/王/主/是/意/重/直/真)
+        // or a row-edge horizontal bridging across two ordinary text rows.
+        float minPartHeight = Math.max(4f, lineSize * 0.20f);
         for (int i = 0; i < n; i++) {
             Geom.Box bar = boxes[i];
             if (bar == null) continue;
             float h = Math.max(1f, bar.height());
             if (bar.width() < h * BAR_ASPECT) continue;
+            boolean pierced = false;
+            for (int j = 0; j < n; j++) {
+                if (j == i || boxes[j] == null) continue;
+                Geom.Box other = boxes[j];
+                if (other.top < bar.top - 1f && other.bottom > bar.bottom + 1f
+                        && other.right >= bar.left && other.left <= bar.right) {
+                    pierced = true;
+                    break;
+                }
+            }
+            if (pierced) continue;
+            float effScale = rowScale[i];
             float maxBarGap = Math.min(lineSize * MAX_BAR_GAP_RATIO,
                     Math.max(lineSize * 0.85f, bar.width() * 0.70f));
-            boolean above = false;
-            boolean below = false;
+            Geom.Box aboveBox = null;
+            Geom.Box belowBox = null;
+            float minAboveGap = Float.POSITIVE_INFINITY;
+            float minBelowGap = Float.POSITIVE_INFINITY;
             for (int j = 0; j < n; j++) {
                 if (j == i || boxes[j] == null) continue;
                 boolean onBarX = overlapsX(bar, boxes[j], bar.width() * 0.25f)
                         || (boxes[j].width() < 2f
                         && boxes[j].centerX() >= bar.left && boxes[j].centerX() <= bar.right);
                 if (!onBarX) continue;
-                if (boxes[j].bottom <= bar.top && (bar.top - boxes[j].bottom) <= maxBarGap) {
-                    above = true;
+                if (boxes[j].bottom <= bar.top) {
+                    float g = bar.top - boxes[j].bottom;
+                    if (g <= maxBarGap) {
+                        if (aboveBox == null) aboveBox = boxes[j].copy();
+                        else aboveBox.include(boxes[j]);
+                        if (g < minAboveGap) minAboveGap = g;
+                    }
                 }
-                if (boxes[j].top >= bar.bottom && (boxes[j].top - bar.bottom) <= maxBarGap) {
-                    below = true;
+                if (boxes[j].top >= bar.bottom) {
+                    float g = boxes[j].top - bar.bottom;
+                    if (g <= maxBarGap) {
+                        if (belowBox == null) belowBox = boxes[j].copy();
+                        else belowBox.include(boxes[j]);
+                        if (g < minBelowGap) minBelowGap = g;
+                    }
                 }
             }
-            if (above && below) {
+            if (aboveBox == null || belowBox == null) continue;
+            if (Math.max(aboveBox.height(), belowBox.height()) < minPartHeight) continue;
+            float stackedHeight = belowBox.bottom - aboveBox.top;
+            float maxGapSeen = Math.max(minAboveGap, minBelowGap);
+            float minGapSeen = Math.min(minAboveGap, minBelowGap);
+            boolean balancedGaps = maxGapSeen <= Math.max(12f,
+                    minGapSeen * 3.0f + effScale * 0.35f);
+            boolean wideBar = bar.width() + 0.01f >= effScale * 1.20f
+                    && stackedHeight + 0.01f >= lineSize * 1.25f
+                    && maxGapSeen <= Math.max(effScale * 0.85f, bar.width() * 0.45f)
+                    && balancedGaps;
+            boolean compactInline = bar.width() >= effScale * 0.85f
+                    && stackedHeight >= effScale * 1.25f
+                    && aboveBox.height() <= effScale * 0.70f
+                    && belowBox.height() <= effScale * 0.70f
+                    && maxGapSeen <= effScale * 0.45f
+                    && balancedGaps;
+            if (wideBar || compactInline) {
                 mask[i] = true;
                 any = true;
                 for (int j = 0; j < n; j++) {
@@ -446,7 +517,19 @@ public final class SelectionMath {
         int total = strokes.size();
         boolean mostlyText = cjk * 10 >= visible * 7;
         boolean clusterMinor = mathStrokes * 4 < total;
-        return mostlyText && clusterMinor;
+        if (mostlyText && clusterMinor) return true;
+        // Horizontal grow() flooding across adjacent CJK glyphs must not lock
+        // out an overwhelmingly CJK reading that carries no math operators and
+        // only weak bound-anchor evidence (especially large >64-stroke multi-row
+        // text selections that would otherwise stall at math-keep).
+        if (!hasMathToken(text) && cjk >= 4 && cjk * 10 >= visible * 8 && total > 0) {
+            int anchorStrokes = count(mathMask(strokes));
+            if (anchorStrokes * 5 < total) return true;
+            if (total > MAX_WHOLE_STROKES && cjk >= 6 && anchorStrokes * 3 < total) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -899,6 +982,69 @@ public final class SelectionMath {
         float need = Math.max(1f, Math.min(minWidth, Math.min(a.width(), b.width()))
                 * OVERLAP_RATIO);
         return (right - left) >= need;
+    }
+
+    private static void computeRowBands(final Geom.Box[] boxes, float offsetScale,
+            float[] rowScale, float[] rowTopOf, float[] rowBottomOf, boolean[] hasRowBand) {
+        int n = boxes.length;
+        ArrayList<Integer> indices = new ArrayList<Integer>(n);
+        for (int i = 0; i < n; i++) {
+            if (boxes[i] != null) indices.add(Integer.valueOf(i));
+        }
+        if (indices.size() < 3) return;
+        List<List<Integer>> rows = Geom.splitSpatialGroups(indices, new Geom.BoxOf<Integer>() {
+            @Override public Geom.Box boxOf(Integer item) {
+                return boxes[item.intValue()];
+            }
+        });
+        for (List<Integer> row : rows) {
+            if (row.size() < 3) continue;
+            ArrayList<Geom.Box> rowBoxes = new ArrayList<Geom.Box>(row.size());
+            for (Integer idx : row) {
+                Geom.Box b = boxes[idx.intValue()];
+                if (b != null) rowBoxes.add(b);
+            }
+            if (rowBoxes.size() < 3) continue;
+            java.util.Collections.sort(rowBoxes, new java.util.Comparator<Geom.Box>() {
+                @Override public int compare(Geom.Box a, Geom.Box b) {
+                    int cmp = Float.compare(a.left, b.left);
+                    return cmp != 0 ? cmp : Float.compare(a.right, b.right);
+                }
+            });
+            ArrayList<Geom.Box> clusters = new ArrayList<Geom.Box>();
+            Geom.Box cur = rowBoxes.get(0).copy();
+            for (int k = 1; k < rowBoxes.size(); k++) {
+                Geom.Box next = rowBoxes.get(k);
+                if (next.left <= cur.right) {
+                    cur.include(next);
+                } else {
+                    clusters.add(cur);
+                    cur = next.copy();
+                }
+            }
+            clusters.add(cur);
+            if (clusters.size() < 3) continue;
+            ArrayList<Float> heights = new ArrayList<Float>(clusters.size());
+            ArrayList<Float> tops = new ArrayList<Float>(clusters.size());
+            ArrayList<Float> bottoms = new ArrayList<Float>(clusters.size());
+            for (Geom.Box c : clusters) {
+                heights.add(c.height());
+                tops.add(c.top);
+                bottoms.add(c.bottom);
+            }
+            float rowH = median(heights);
+            if (rowH < Geom.MIN_CELL) continue;
+            float rTop = median(tops);
+            float rBot = median(bottoms);
+            float eff = Math.max(offsetScale, rowH);
+            for (Integer idx : row) {
+                int i = idx.intValue();
+                rowScale[i] = eff;
+                rowTopOf[i] = rTop;
+                rowBottomOf[i] = rBot;
+                hasRowBand[i] = true;
+            }
+        }
     }
 
     private static float median(List<Float> values) {

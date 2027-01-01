@@ -57,6 +57,8 @@ public final class Converter<T> {
         public String[] candidates = new String[0];
         public int[] start;
         public int[] end;
+        /** True when offline OCR corroborated or aligned this recognition. */
+        public boolean ocrCorroborated = false;
     }
 
     public static final class Outcome {
@@ -250,9 +252,12 @@ public final class Converter<T> {
 
             // A pure-CJK recognition may still ignore ink it did not map (for
             // example a trailing Latin stroke). Only a map that covers every
-            // candidate stroke exactly once may drive a whole-line replacement.
-            boolean fullCoverage = mapped && MappingCoverage.fullCoverage(
-                    text, rec.start, rec.end, candidates.size());
+            // candidate stroke (or valid contiguous cursive shared-stroke spans)
+            // may drive a whole-line replacement.
+            boolean fullCoverage = mapped && (MappingCoverage.fullCoverage(
+                    text, rec.start, rec.end, candidates.size())
+                    || MappingCoverage.fullCoverageWithCursiveSpans(
+                            text, rec.start, rec.end, candidates.size()));
             if (pureCjkCovered && hasCjk && fullCoverage) {
                 return convertCjk(candidates, candidatePoints, text, rec.start, rec.end,
                         candidates.size(), true, t0);
@@ -615,16 +620,41 @@ public final class Converter<T> {
             return null;
         }
         Geom.Box[] charBoxes = new Geom.Box[text.length()];
-        int lastEnd = -1;
+        ArrayList<Integer> visIdx = new ArrayList<Integer>(text.length());
         for (int ci = 0; ci < text.length(); ci++) {
-            char ch = text.charAt(ci);
-            if (Character.isWhitespace(ch)) continue;
+            if (!Character.isWhitespace(text.charAt(ci))) visIdx.add(ci);
+        }
+        int lastStart = -1;
+        int lastEnd = -1;
+        int v = 0;
+        while (v < visIdx.size()) {
+            int ci = visIdx.get(v);
             int s = start[ci];
             int e = end[ci];
             if (s < 0 || e < s || e >= strokeCount) return null;
+            if (s < lastStart) return null;
             if (s <= lastEnd) return null;
+            int spanEndV = v;
+            int spanStrokeStart = s;
+            int spanStrokeEnd = e;
+            int prevS = s;
+            while (spanEndV + 1 < visIdx.size()) {
+                int nextCi = visIdx.get(spanEndV + 1);
+                int ns = start[nextCi];
+                int ne = end[nextCi];
+                if (ns < 0 || ne < ns || ne >= strokeCount) return null;
+                if (ns < prevS) return null;
+                if (ns <= spanStrokeEnd) {
+                    spanEndV++;
+                    if (ne > spanStrokeEnd) spanStrokeEnd = ne;
+                    prevS = ns;
+                } else {
+                    break;
+                }
+            }
+            int spanLen = spanEndV - v + 1;
             ArrayList<Geom.Point> sub = new ArrayList<Geom.Point>();
-            for (int k = s; k <= e; k++) sub.addAll(points.get(k));
+            for (int k = spanStrokeStart; k <= spanStrokeEnd; k++) sub.addAll(points.get(k));
             Geom.Box cb;
             try {
                 cb = Geom.bbox(sub);
@@ -632,8 +662,30 @@ public final class Converter<T> {
                 return null;
             }
             if (cb.width() <= 0f && cb.height() <= 0f) return null;
-            charBoxes[ci] = cb;
-            lastEnd = e;
+            if (spanLen == 1) {
+                charBoxes[ci] = cb;
+            } else {
+                int[] spanS = new int[spanLen];
+                int[] spanE = new int[spanLen];
+                for (int m = 0; m < spanLen; m++) {
+                    int mci = visIdx.get(v + m);
+                    spanS[m] = start[mci];
+                    spanE[m] = end[mci];
+                }
+                if (!TextRunGuard.isValidCursiveSpanGeometry(points, spanS, spanE,
+                        0, spanLen - 1, cb, spanLen)) {
+                    return null;
+                }
+                float subW = cb.width() / spanLen;
+                for (int m = 0; m < spanLen; m++) {
+                    charBoxes[visIdx.get(v + m)] = new Geom.Box(
+                            cb.left + subW * m, cb.top,
+                            cb.left + subW * (m + 1), cb.bottom);
+                }
+            }
+            lastStart = prevS;
+            lastEnd = spanStrokeEnd;
+            v = spanEndV + 1;
         }
         Geom.LineAnchor anchor = (allowTypographyAnchor && typography != null)
                 ? typography.resolveAnchor(text, charBoxes) : null;
