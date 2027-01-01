@@ -70,6 +70,7 @@ import com.ruisui.fangsong.core.HandStyle;
 import com.ruisui.fangsong.core.HandwrittenFormulaRenderer;
 import com.ruisui.fangsong.core.HandWrittenGlyphs;
 import com.ruisui.fangsong.core.HistoryGuard;
+import com.ruisui.fangsong.core.HostLifecyclePolicy;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.LineImage;
 import com.ruisui.fangsong.core.OcrPrefetchPlanner;
@@ -158,6 +159,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static final AtomicReference<OcrPrefetchRequest> latestOcrPrefetchSlot =
             new AtomicReference<OcrPrefetchRequest>();
     static int initRetryCount = 0;
+    static final HostLifecyclePolicy hostLifecycle = new HostLifecyclePolicy(INIT_RETRY_LIMIT);
     private static final String APPEND_BEFORE_COUNT_EXTRA = "fangsong.append_before_count";
     static final ArrayList<WeakReference<Object>> registeredNotes =
             new ArrayList<WeakReference<Object>>();
@@ -784,50 +786,61 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             return;
         }
-        hostCl = lp.classLoader;
+        // 仅附着三星笔记主进程，拒绝后台子进程，避免子进程预热与控制广播回执碰撞。
+        if (!HostLifecyclePolicy.isHostMainProcess(lp.packageName, lp.processName)) {
+            log("skip host subprocess " + lp.processName + "; no Samsung hooks");
+            return;
+        }
         log("handleLoadPackage Notes v" + VERSION);
-        // Start the control channel as early as possible. If the Application
-        // context is not attached yet, scheduleInitRetryLocked() retries on the
-        // main looper without hooking any framework class.
+        // 尽早启动控制通道，并在同一锁内对桥接初始化与钩子挂载执行幂等保护；
+        // 若 Application 上下文尚未就绪，则通过 scheduleInitRetryLocked() 在主线程去重重试。
         synchronized (lock) {
+            hostCl = lp.classLoader;
             ensureEnvironmentLocked();
             if (!reg) regReceiverLocked();
             scheduleInitRetryLocked();
-        }
-        try {
-            SamsungBridge.init(lp.classLoader);
-            bridgeReady = true;
-        } catch (Throwable t) {
-            logT("bridge init failed; module dormant", t);
-            return;
-        }
-        try {
-            installHook(lp.classLoader);
-        } catch (Throwable t) {
-            logT("hook install failed; module dormant", t);
+            if (hostLifecycle.shouldInitBridge()) {
+                try {
+                    SamsungBridge.init(lp.classLoader);
+                    bridgeReady = true;
+                    hostLifecycle.markBridgeInitialized();
+                } catch (Throwable t) {
+                    logT("bridge init failed; module dormant", t);
+                    return;
+                }
+            }
+            if (hostLifecycle.shouldInstallHooks()) {
+                try {
+                    if (installHook(lp.classLoader)) {
+                        hostLifecycle.markHooksInstalled();
+                    }
+                } catch (Throwable t) {
+                    logT("hook install failed; module dormant", t);
+                }
+            }
         }
     }
 
-    private static void installHook(ClassLoader cl) throws Exception {
+    private static boolean installHook(ClassLoader cl) throws Exception {
+        // 先将核心类与反射方法解析到局部变量，校验通过后再一次性写入静态字段。
         Class<?> wp = XposedHelpers.findClass("com.samsung.android.sdk.pen.worddoc.SpenWPage", cl);
-        pageClass = wp;
-        pageGetIdMethod = null;
-        pageGetRuntimeHandleMethod = null;
-        pageAppendObjectMethod = null;
-        pageRemoveObjectMethod = null;
-        pageGetObjectCountMethod = null;
-        pageIsValidMethod = null;
-        pageGetObjectListMethod = null;
-        try { pageGetIdMethod = wp.getMethod("getId"); } catch (Throwable ignored) {}
-        try { pageGetRuntimeHandleMethod = wp.getMethod("getRuntimeHandle"); } catch (Throwable ignored) {}
-        try { pageAppendObjectMethod = wp.getMethod("appendObject", SamsungBridge.baseClass()); } catch (Throwable ignored) {}
-        try { pageRemoveObjectMethod = wp.getMethod("removeObject", SamsungBridge.baseClass()); } catch (Throwable ignored) {}
-        try { pageGetObjectCountMethod = wp.getMethod("getObjectCount", boolean.class); } catch (Throwable ignored) {}
-        try { pageIsValidMethod = wp.getMethod("isValid"); } catch (Throwable ignored) {}
+        Method resolvedPageGetIdMethod = null;
+        Method resolvedPageGetRuntimeHandleMethod = null;
+        Method resolvedPageAppendObjectMethod = null;
+        Method resolvedPageRemoveObjectMethod = null;
+        Method resolvedPageGetObjectCountMethod = null;
+        Method resolvedPageIsValidMethod = null;
+        Method resolvedPageGetObjectListMethod = null;
+        try { resolvedPageGetIdMethod = wp.getMethod("getId"); } catch (Throwable ignored) {}
+        try { resolvedPageGetRuntimeHandleMethod = wp.getMethod("getRuntimeHandle"); } catch (Throwable ignored) {}
+        try { resolvedPageAppendObjectMethod = wp.getMethod("appendObject", SamsungBridge.baseClass()); } catch (Throwable ignored) {}
+        try { resolvedPageRemoveObjectMethod = wp.getMethod("removeObject", SamsungBridge.baseClass()); } catch (Throwable ignored) {}
+        try { resolvedPageGetObjectCountMethod = wp.getMethod("getObjectCount", boolean.class); } catch (Throwable ignored) {}
+        try { resolvedPageIsValidMethod = wp.getMethod("isValid"); } catch (Throwable ignored) {}
         Method target = null;
         try {
             target = wp.getMethod("getObjectList");
-            pageGetObjectListMethod = target;
+            resolvedPageGetObjectListMethod = target;
         } catch (Throwable ignored) {
             try {
                 target = wp.getDeclaredMethod("getObjectList");
@@ -835,8 +848,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         if (target == null || target.getParameterTypes().length != 0) {
             log("SpenWPage.getObjectList() not found; module dormant");
-            return;
+            return false;
         }
+        pageClass = wp;
+        pageGetIdMethod = resolvedPageGetIdMethod;
+        pageGetRuntimeHandleMethod = resolvedPageGetRuntimeHandleMethod;
+        pageAppendObjectMethod = resolvedPageAppendObjectMethod;
+        pageRemoveObjectMethod = resolvedPageRemoveObjectMethod;
+        pageGetObjectCountMethod = resolvedPageGetObjectCountMethod;
+        pageIsValidMethod = resolvedPageIsValidMethod;
+        pageGetObjectListMethod = resolvedPageGetObjectListMethod;
         XposedBridge.hookMethod(target, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 try {
@@ -852,6 +873,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         hookSelectionType(cl);
         hookSelectionObserver(cl);
         hookToolbar(cl);
+        return true;
     }
 
     /**
@@ -1409,7 +1431,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             // so status/on/off/undo work before any ink exists.
             ensureEnvironmentLocked();
             if (!reg) regReceiverLocked();
-            if (!reg && appCtx == null) scheduleInitRetryLocked();
+            if (!reg) scheduleInitRetryLocked();
             if (!(result instanceof List) || p.thisObject == null) return;
             List<?> list = (List<?>) result;
             String id = pageIdOf(p.thisObject);
@@ -1614,28 +1636,41 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static void scheduleInitRetryLocked() {
-        if (reg || (appCtx != null && settingsLoaded)) {
-            if (reg) initRetryCount = 0;
+        HostLifecyclePolicy.RetryDecision decision = hostLifecycle.requestInitRetry(reg);
+        if (decision == HostLifecyclePolicy.RetryDecision.ALREADY_REGISTERED) {
+            initRetryCount = hostLifecycle.retryCount();
             return;
         }
-        if (initRetryCount >= INIT_RETRY_LIMIT) {
-            log("init retry limit reached; control receiver remains fail-closed");
+        if (decision == HostLifecyclePolicy.RetryDecision.ALREADY_PENDING) {
             return;
         }
+        if (decision == HostLifecyclePolicy.RetryDecision.LIMIT_REACHED) {
+            log("init retry limit reached (" + INIT_RETRY_LIMIT + "); control receiver remains fail-closed");
+            return;
+        }
+        initRetryCount = hostLifecycle.retryCount();
         try {
             if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
-            initRetryCount++;
-            mainHandler.postDelayed(new Runnable() {
+            boolean posted = mainHandler.postDelayed(new Runnable() {
                 @Override public void run() {
                     synchronized (lock) {
-                        if (reg) return;
+                        hostLifecycle.onInitRetryRun();
+                        if (reg) {
+                            hostLifecycle.onReceiverRegistered();
+                            initRetryCount = 0;
+                            return;
+                        }
                         ensureEnvironmentLocked();
                         if (!reg) regReceiverLocked();
                         if (!reg) scheduleInitRetryLocked();
                     }
                 }
             }, INIT_RETRY_MS);
+            if (!posted) {
+                hostLifecycle.onInitRetryScheduleFailed();
+            }
         } catch (Throwable t) {
+            hostLifecycle.onInitRetryScheduleFailed();
             logT("scheduleInitRetry", t);
         }
     }
@@ -5105,6 +5140,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 log("receiver registered (pre-33) broadcasterPermission=" + ControlProtocol.PERMISSION);
             }
             reg = true;
+            hostLifecycle.onReceiverRegistered();
             initRetryCount = 0;
         } catch (Throwable t) {
             logT("regReceiver fail-closed", t);

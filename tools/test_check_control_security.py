@@ -671,6 +671,57 @@ class TestCheckControlSecurity(unittest.TestCase):
         target.write_text(mutated, encoding="utf-8")
         self._assert_rejected(r"guarded getObjectList: readPageObjectListLocked must set modifying = true")
 
+    def test_missing_process_name_filter_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "        if (!HostLifecyclePolicy.isHostMainProcess(lp.packageName, lp.processName)) {\n"
+            '            log("skip host subprocess " + lp.processName + "; no Samsung hooks");\n'
+            "            return;\n"
+            "        }\n",
+            "",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"lp\.processName")
+
+    def test_missing_entry_idempotency_guard_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "            if (hostLifecycle.shouldInstallHooks()) {",
+            "            if (true) {",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"入口幂等保护")
+
+    def test_retry_premature_exit_on_settings_loaded_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "        HostLifecyclePolicy.RetryDecision decision = hostLifecycle.requestInitRetry(reg);\n",
+            "        if (reg || (appCtx != null && settingsLoaded)) return;\n"
+            "        HostLifecyclePolicy.RetryDecision decision = hostLifecycle.requestInitRetry(reg);\n",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"appCtx != null && settingsLoaded")
+
+    def test_retry_missing_schedule_failure_rollback_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "            hostLifecycle.onInitRetryScheduleFailed();\n",
+            "",
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"HostLifecyclePolicy 去重")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
