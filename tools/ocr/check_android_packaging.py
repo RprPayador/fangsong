@@ -42,6 +42,9 @@ DEFAULT_PACKAGE = "com.ruisui.fangsong"
 REQUIRED_ENTRIES: Tuple[str, ...] = (
     "assets/ocr/ppocrv5_mobile_rec.onnx",
     "assets/ocr/ppocrv5_dict.txt",
+    "assets/lm/macbert4csc_int8.onnx.gz",
+    "assets/lm/vocab.txt",
+    "assets/lm/jieba_cjk_dict.tsv",
     "lib/arm64-v8a/libonnxruntime.so",
     "lib/arm64-v8a/libonnxruntime4j_jni.so",
     "classes.dex",
@@ -72,6 +75,21 @@ SHA256_SUM_SPEC: Tuple[Tuple[str, str, str], ...] = (
         "assets/ocr/SHA256SUMS",
         "ppocrv5_dict.txt",
         "assets/ocr/ppocrv5_dict.txt",
+    ),
+    (
+        "assets/lm/SHA256SUMS",
+        "macbert4csc_int8.onnx.gz",
+        "assets/lm/macbert4csc_int8.onnx.gz",
+    ),
+    (
+        "assets/lm/SHA256SUMS",
+        "vocab.txt",
+        "assets/lm/vocab.txt",
+    ),
+    (
+        "assets/lm/SHA256SUMS",
+        "jieba_cjk_dict.tsv",
+        "assets/lm/jieba_cjk_dict.tsv",
     ),
     (
         "third_party/onnxruntime-android-1.19.2/SHA256SUMS",
@@ -180,6 +198,7 @@ def check_apk_entries_and_hashes(
         for info in infos:
             if (
                 info.filename.startswith("assets/ocr/")
+                or info.filename.startswith("assets/lm/")
                 or info.filename.startswith("lib/arm64-v8a/")
                 or info.filename == "classes.dex"
             ):

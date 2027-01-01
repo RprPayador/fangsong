@@ -9,8 +9,9 @@ cd "$ROOT"
 ORT=third_party/onnxruntime-android-1.19.2
 (cd assets && sha256sum -c SHA256SUMS >/dev/null)
 (cd assets/ocr && sha256sum -c SHA256SUMS >/dev/null)
+(cd assets/lm && sha256sum -c SHA256SUMS >/dev/null)
 (cd "$ORT" && sha256sum -c SHA256SUMS >/dev/null)
-rm -rf build/classes build/dex build/libstage
+rm -rf build/classes build/dex build/libstage build/res.zip build/unsigned.apk build/aligned.apk
 mkdir -p build/classes build/dex build/libstage/lib/arm64-v8a
 cp "$ORT/jni/arm64-v8a/libonnxruntime.so" "$ORT/jni/arm64-v8a/libonnxruntime4j_jni.so" build/libstage/lib/arm64-v8a/
 # Keep the original signing key when available so install -r remains valid.
@@ -25,7 +26,9 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -cp "$API_JAR:$AJ
 class_files=()
 mapfile -d '' -t class_files < <(find build/classes -name '*.class' -print0 | sort -z)
 java -cp "$R8_JAR" com.android.tools.r8.D8 --lib "$AJ" --min-api 24 --output build/dex "${class_files[@]}" "$ORT/classes.jar"
-"$BT/aapt" package -f -M AndroidManifest.xml -S res -A assets -I "$AJ" -F build/unsigned.apk
+# Use aapt2 (--no-crunch, -0 gz) so pre-gzipped assets/lm/*.onnx.gz stay intact rather than stripped by legacy aapt.
+"$BT/aapt2" compile --no-crunch --dir res -o build/res.zip
+"$BT/aapt2" link -0 gz -o build/unsigned.apk -I "$AJ" --manifest AndroidManifest.xml -A assets build/res.zip
 (cd build/dex && "$BT/aapt" add ../unsigned.apk classes.dex >/dev/null)
 (cd build/libstage && "$BT/aapt" add ../unsigned.apk lib/arm64-v8a/libonnxruntime.so lib/arm64-v8a/libonnxruntime4j_jni.so >/dev/null)
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk

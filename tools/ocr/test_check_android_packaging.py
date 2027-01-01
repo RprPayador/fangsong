@@ -86,6 +86,9 @@ class TestZipAndSha256Checks(unittest.TestCase):
         self.entries = {
             "assets/ocr/ppocrv5_mobile_rec.onnx": b"onnx-model-bytes-v1",
             "assets/ocr/ppocrv5_dict.txt": b"a\nb\nc\n",
+            "assets/lm/macbert4csc_int8.onnx.gz": b"gz-lm-bytes-v1",
+            "assets/lm/vocab.txt": b"[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\n",
+            "assets/lm/jieba_cjk_dict.tsv": b"\xe5\x91\xa8\xe5\x9b\xb4\t5681\n",
             "lib/arm64-v8a/libonnxruntime.so": b"ort-so-bytes",
             "lib/arm64-v8a/libonnxruntime4j_jni.so": b"ort-jni-so-bytes",
             "classes.dex": b"dex\n035\x00",
@@ -134,6 +137,22 @@ class TestZipAndSha256Checks(unittest.TestCase):
         apk = self.tmp_path / "tampered_model.apk"
         _make_synthetic_apk(apk, bad_entries)
         with self.assertRaisesRegex(verifier.VerificationError, "SHA-256 mismatch.*ppocrv5_mobile_rec.onnx"):
+            verifier.check_apk_entries_and_hashes(apk, self.expected_hashes)
+
+    def test_missing_lm_asset_rejected(self) -> None:
+        bad_entries = dict(self.entries)
+        del bad_entries["assets/lm/jieba_cjk_dict.tsv"]
+        apk = self.tmp_path / "missing_lm.apk"
+        _make_synthetic_apk(apk, bad_entries)
+        with self.assertRaisesRegex(verifier.VerificationError, "APK missing assets/lm/jieba_cjk_dict.tsv"):
+            verifier.check_apk_entries_and_hashes(apk, self.expected_hashes)
+
+    def test_tampered_lm_model_rejected(self) -> None:
+        bad_entries = dict(self.entries)
+        bad_entries["assets/lm/macbert4csc_int8.onnx.gz"] = b"tampered-lm-gz"
+        apk = self.tmp_path / "tampered_lm.apk"
+        _make_synthetic_apk(apk, bad_entries)
+        with self.assertRaisesRegex(verifier.VerificationError, "SHA-256 mismatch.*macbert4csc_int8.onnx.gz"):
             verifier.check_apk_entries_and_hashes(apk, self.expected_hashes)
 
     def test_truncated_so_bytes_rejected_by_sha256(self) -> None:
@@ -405,6 +424,18 @@ done
             zf.write(
                 REPO_ROOT / "assets/ocr/ppocrv5_dict.txt",
                 "assets/ocr/ppocrv5_dict.txt",
+            )
+            zf.write(
+                REPO_ROOT / "assets/lm/macbert4csc_int8.onnx.gz",
+                "assets/lm/macbert4csc_int8.onnx.gz",
+            )
+            zf.write(
+                REPO_ROOT / "assets/lm/vocab.txt",
+                "assets/lm/vocab.txt",
+            )
+            zf.write(
+                REPO_ROOT / "assets/lm/jieba_cjk_dict.tsv",
+                "assets/lm/jieba_cjk_dict.tsv",
             )
             zf.write(
                 REPO_ROOT / "third_party/onnxruntime-android-1.19.2/jni/arm64-v8a/libonnxruntime.so",

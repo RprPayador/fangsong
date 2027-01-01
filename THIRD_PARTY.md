@@ -35,3 +35,16 @@
 - 版权：Copyright (c) 2014, Indian Type Foundry (info@indiantypefoundry.com)。
 - 许可证：SIL Open Font License 1.1，全文见 `licenses/Kalam-OFL.txt`。
 - 派生数据：`src/com/ruisui/fangsong/core/KalamFormulaData.java` 由 `tools/extract_kalam_formula.py` 从上述字体离线提取中心线笔画坐标生成（1200px 渲染 + `medial_axis` 骨架 + 短毛刺修剪 + 图路径合并/拆分 + RDP 简化到约 8–28 点，映射到 1000-unit em、基线 760），随项目按 OFL 1.1 提供。提取日志记录每个字符、码点、真实字体 glyph 名和轮廓 bbox，拒绝 `.notdef`/空字形（例如 Kalam 缺失的 U+03A0 大写 Π 不会作为方框提取）。希腊字母（除字体已有小写 π）和 Kalam 缺失的箭头/∓ 由 `HandwrittenMathGlyphs` 少量手工补充。
+
+## MacBERT4CSC Chinese Spelling Correction（离线中文语言模型）
+
+- 文件：`assets/lm/macbert4csc_int8.onnx.gz`（59,469,805 字节，SHA-256 `469a9957ee1fbebb5b3be2cc57af9d83e820ea828b3c66b22ba27152b685e9ec`；流式解压后 `macbert4csc_int8.onnx` 为 103,126,077 字节，SHA-256 `11fd06011b1381bcb2f5ac1cd9c208d502ce652876c79c2903bcd786e0bfb97b`）与 `assets/lm/vocab.txt`（109,540 字节，21,128 个 WordPiece 词元，SHA-256 `45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c`）。
+- 来源：Hugging Face `shibing624/macbert4csc-base-chinese`（INT8 动态量化导出）。
+- 许可证：Apache-2.0，全文见 `licenses/Apache-2.0.txt` 与 `licenses/LM-NOTICE.txt`。仅在模块 APK 的 `:ocr` 进程离线通过 `OcrModelCache` 流式解压校验并在 `CPUExecutionProvider` 上推理，无任何联网请求。
+
+## jieba 中文词库（衍生纯 CJK 词频表）
+
+- 文件：`assets/lm/jieba_cjk_dict.tsv`（4,238,008 字节，348,811 条纯 CJK 词条及词频，SHA-256 `e3689bba1e28dcad0cdd17670eb6a81915bd3f889840867e3072aad24969622a`）。
+- 来源：由 MIT 许可的 `fxsjy/jieba` 词典 `jieba/dict.txt` 离线过滤提取。
+- 许可证：MIT，全文见 `licenses/MIT-jieba.txt` 与 `licenses/LM-NOTICE.txt`。
+

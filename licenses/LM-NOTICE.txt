@@ -1,0 +1,17 @@
+Third-Party Notices for Offline Language Model & Lexicon Assets
+===================================================================
+
+1. shibing624/macbert4csc-base-chinese (Apache License 2.0)
+   - Assets:
+     - assets/lm/macbert4csc_int8.onnx.gz (compressed INT8 ONNX model;
+       decompressed SHA-256: 11fd06011b1381bcb2f5ac1cd9c208d502ce652876c79c2903bcd786e0bfb97b)
+     - assets/lm/vocab.txt (21,128 BERT WordPiece tokens)
+   - Source: https://huggingface.co/shibing624/macbert4csc-base-chinese
+   - License: Apache-2.0 (see licenses/Apache-2.0.txt)
+
+2. fxsjy/jieba (MIT License)
+   - Asset:
+     - assets/lm/jieba_cjk_dict.tsv (348,811 CJK word entries with frequency >= 2,
+       derived from fxsjy/jieba jieba/dict.txt)
+   - Source: https://github.com/fxsjy/jieba
+   - License: MIT (see licenses/MIT-jieba.txt)
