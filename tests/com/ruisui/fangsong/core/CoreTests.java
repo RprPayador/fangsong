@@ -141,6 +141,7 @@ public final class CoreTests {
         testMultiRowMixedBoxSelectionFallback();
         testHostLifecyclePolicy();
         testNoteListenerProxyHandler();
+        testStrokeRenderPipelineOptimizations();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -12760,6 +12761,160 @@ public final class CoreTests {
         OcrIdlePolicy.FinishDecision d4 = p.onRequestFinish();
         checkEq(d4.action, OcrIdlePolicy.FinishAction.RECLAIM_DESTROY,
                 "idle policy: finish after destroy returns RECLAIM_DESTROY");
+    }
+
+    private static void testStrokeRenderPipelineOptimizations() {
+        // 1. BrushProfile.forPenName 全部 6 组预设返回缓存单例。
+        BrushProfile fountain1 = BrushProfile.forPenName("com.samsung.pen.FountainPen");
+        BrushProfile fountain2 = BrushProfile.forPenName("MontblancFountainPen");
+        check(fountain1 == fountain2, "BrushProfile: 钢笔预设应复用同一缓存单例");
+        checkEq(fountain1.key, BrushProfile.KEY_FOUNTAIN, "BrushProfile: 钢笔预设 key 正确");
+
+        BrushProfile chinese1 = BrushProfile.forPenName("ChineseBrush");
+        BrushProfile chinese2 = BrushProfile.forPenName("pkg.ChineseBrush");
+        check(chinese1 == chinese2 && chinese1 != fountain1,
+                "BrushProfile: 毛笔预设应复用同一缓存单例");
+
+        BrushProfile calli1 = BrushProfile.forPenName("Calligraphy");
+        BrushProfile calli2 = BrushProfile.forPenName("ObliquePen");
+        check(calli1 == calli2, "BrushProfile: 书法笔预设应复用同一缓存单例");
+
+        BrushProfile brushPen1 = BrushProfile.forPenName("BrushPen");
+        BrushProfile brushPen2 = BrushProfile.forPenName("pkg.BrushPen");
+        check(brushPen1 == brushPen2, "BrushProfile: 画笔预设应复用同一缓存单例");
+
+        BrushProfile pencil1 = BrushProfile.forPenName("Pencil");
+        BrushProfile pencil2 = BrushProfile.forPenName("ColoredPencil");
+        check(pencil1 == pencil2, "BrushProfile: 铅笔预设应复用同一缓存单例");
+
+        BrushProfile def1 = BrushProfile.forPenName("InkPen2");
+        BrushProfile def2 = BrushProfile.forPenName(null);
+        check(def1 == def2 && def1 != fountain1, "BrushProfile: 默认单位预设应复用同一缓存单例");
+
+        // 2. BrushProfile.transform 单位变换短路与非法点过滤。
+        Geom.Box cell = new Geom.Box(100f, 200f, 300f, 400f);
+        List<Geom.Point> validPts = Arrays.asList(
+                new Geom.Point(120f, 220f),
+                new Geom.Point(200f, 300f),
+                new Geom.Point(280f, 380f));
+        List<Geom.Point> identityOut = def1.transform(validPts, cell);
+        check(identityOut == validPts, "BrushProfile.transform: 单位变换且点均合法时应直接复用输入列表");
+
+        Geom.Point keepA = new Geom.Point(120f, 220f);
+        Geom.Point keepB = new Geom.Point(260f, 360f);
+        List<Geom.Point> mixedPts = Arrays.asList(keepA, null, new Geom.Point(Float.NaN, 1f), keepB);
+        List<Geom.Point> filteredOut = def1.transform(mixedPts, cell);
+        checkEq(filteredOut.size(), 2, "BrushProfile.transform: 单位变换应过滤非法点");
+        check(filteredOut.get(0) == keepA && filteredOut.get(1) == keepB,
+                "BrushProfile.transform: 单位变换过滤后应复用原 Geom.Point 实例");
+
+        List<Geom.Point> rotatedOut = fountain1.transform(validPts, cell);
+        check(rotatedOut != validPts && rotatedOut.size() == validPts.size(),
+                "BrushProfile.transform: 非单位变换应返回新点列");
+
+        // 3. HandStrokeBuilder.smoothPressure 原地滑动窗口与拷贝参考实现数值等价。
+        float[] origPres = new float[]{0.76f, 0.85f, 1.02f, 0.94f, 1.08f, 0.88f, 0.72f};
+        float[] inPlace = origPres.clone();
+        float[] ref = origPres.clone();
+        for (int pass = 0; pass < 2; pass++) {
+            HandStrokeBuilder.smoothPressure(inPlace);
+            float[] refCopy = ref.clone();
+            for (int k = 1; k < ref.length - 1; k++) {
+                ref[k] = (refCopy[k - 1] + 2f * refCopy[k] + refCopy[k + 1]) / 4f;
+            }
+            for (int k = 0; k < ref.length; k++) {
+                check(Math.abs(inPlace[k] - ref[k]) < 1e-6f,
+                        "smoothPressure 第 " + (pass + 1) + " 轮索引 " + k + " 应与参考实现一致");
+            }
+            check(inPlace[0] == origPres[0] && inPlace[inPlace.length - 1] == origPres[origPres.length - 1],
+                    "smoothPressure 应保持首尾采样点不变");
+        }
+        float[] shortPres = new float[]{0.8f, 0.9f};
+        HandStrokeBuilder.smoothPressure(shortPres);
+        check(shortPres[0] == 0.8f && shortPres[1] == 0.9f, "smoothPressure 长度不足 3 时保持不变");
+
+        // 4. HandStrokeBuilder.build 合并 6/7 参与原地笔刷压力缩放的数值等价性。
+        List<Geom.Point> sampleStroke = Arrays.asList(
+                new Geom.Point(110f, 220f),
+                new Geom.Point(160f, 240f),
+                new Geom.Point(210f, 290f),
+                new Geom.Point(270f, 350f));
+        BrushProfile[] profiles = new BrushProfile[]{
+                fountain1, chinese1, calli1, brushPen1, pencil1, def1
+        };
+        for (BrushProfile bp : profiles) {
+            for (HandStyle hs : HandStyle.all()) {
+                StrokeSpec base = HandStrokeBuilder.build(sampleStroke, cell, 0xFF112233,
+                        InkStyle.PRESSURE, hs, 8.5f);
+                StrokeSpec scaled = HandStrokeBuilder.build(sampleStroke, cell, 0xFF112233,
+                        InkStyle.PRESSURE, hs, 8.5f, bp);
+                check(base != null && scaled != null,
+                        "HandStrokeBuilder.build: 合并路径应生成有效 StrokeSpec");
+                checkEq(scaled.xs.length, base.xs.length,
+                        "HandStrokeBuilder.build: 点数应与 6 参构建一致");
+                check(Math.abs(scaled.penSize - base.penSize) < 1e-6f,
+                        "HandStrokeBuilder.build: penSize 应与 6 参构建一致");
+                for (int i = 0; i < base.xs.length; i++) {
+                    check(Math.abs(scaled.xs[i] - base.xs[i]) < 1e-6f
+                            && Math.abs(scaled.ys[i] - base.ys[i]) < 1e-6f,
+                            "HandStrokeBuilder.build: 坐标应逐点一致");
+                    checkEq(scaled.timestamps[i], base.timestamps[i],
+                            "HandStrokeBuilder.build: 时间戳应逐点一致");
+                    float expectedP = bp.pressureScale == 1f
+                            ? base.pressures[i]
+                            : Math.max(0.35f, Math.min(1.35f, base.pressures[i] * bp.pressureScale));
+                    check(Math.abs(scaled.pressures[i] - expectedP) < 1e-6f,
+                            "HandStrokeBuilder.build: 笔刷压力缩放与限幅应逐点一致");
+                }
+            }
+        }
+
+        // 5. StrokeSpec 公开构造器保留防御性拷贝，包内 wrapOwned 零克隆并保留校验。
+        float[] xs = new float[]{10f, 20f};
+        float[] ys = new float[]{30f, 40f};
+        float[] ps = new float[]{0.8f, 1.0f};
+        int[] ts = new int[]{0, 3};
+        StrokeSpec pubSpec = new StrokeSpec(GlyphRenderer.FIXED_PEN_NAME, 0xFF000000, 5f,
+                xs, ys, ps, ts);
+        xs[0] = 999f;
+        ps[0] = 1.9f;
+        ts[0] = 777;
+        check(pubSpec.xs[0] == 10f && pubSpec.pressures[0] == 0.8f && pubSpec.timestamps[0] == 0,
+                "StrokeSpec 公开构造器必须保留防御性数组拷贝");
+
+        float[] ownX = new float[]{10f, 20f};
+        float[] ownY = new float[]{30f, 40f};
+        float[] ownP = new float[]{0.8f, 1.0f};
+        int[] ownT = new int[]{0, 3};
+        StrokeSpec ownSpec = StrokeSpec.wrapOwned(GlyphRenderer.FIXED_PEN_NAME, 0xFF000000, 5f,
+                ownX, ownY, ownP, ownT);
+        check(ownSpec.xs == ownX && ownSpec.ys == ownY
+                && ownSpec.pressures == ownP && ownSpec.timestamps == ownT,
+                "StrokeSpec.wrapOwned 应直接复用独占数组避免克隆");
+        expectIae(new Runnable() {
+            @Override public void run() {
+                StrokeSpec.wrapOwned(GlyphRenderer.FIXED_PEN_NAME, 0xFF000000, 5f,
+                        new float[]{10f, 20f}, new float[]{30f, 40f},
+                        new float[]{0.8f, 2.5f}, new int[]{0, 3});
+            }
+        }, "StrokeSpec.wrapOwned 必须保留越界压力校验");
+
+        // 6. densify 使用 Math.sqrt 后的间距与边界保护。
+        List<Geom.Point> dense = HandStrokeBuilder.densify(Arrays.asList(
+                new Geom.Point(0f, 0f), new Geom.Point(30f, 40f)));
+        check(dense.size() >= 2, "densify 应生成密化点列");
+        check(Math.abs(dense.get(0).x - 0f) < 1e-6f && Math.abs(dense.get(0).y - 0f) < 1e-6f,
+                "densify 应保持起点不变");
+        Geom.Point last = dense.get(dense.size() - 1);
+        check(Math.abs(last.x - 30f) < 1e-6f && Math.abs(last.y - 40f) < 1e-6f,
+                "densify 应保持终点不变");
+        for (int i = 1; i < dense.size(); i++) {
+            float ddx = dense.get(i).x - dense.get(i - 1).x;
+            float ddy = dense.get(i).y - dense.get(i - 1).y;
+            float dist = (float) Math.sqrt(ddx * ddx + ddy * ddy);
+            check(dist <= HandStrokeBuilder.DENSIFY_SPACING + 1e-3f,
+                    "densify 相邻点距不应超过 DENSIFY_SPACING");
+        }
     }
 
     private static List<Geom.Point> strokeFromBox(Geom.Box box) {
