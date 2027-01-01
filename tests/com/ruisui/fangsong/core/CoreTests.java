@@ -135,6 +135,7 @@ public final class CoreTests {
         testCursiveAndOcrPipelineImprovements();
         testMixedFormulaUnicodeSymbols();
         testGuardedPageObjectListReadsPreventReentry();
+        testMultiRowMixedBoxSelectionFallback();
         testPageTrackerLazyObjectKeyProvider();
         testObjectKeyIndexAndCoreHashEquivalence();
         if (failed > 0) {
@@ -14477,5 +14478,402 @@ public final class CoreTests {
                 TextRunGuard.CURSIVE_MAX_OVERLAP_RATIO);
         check(!heavyOv[0] && !heavyOv[1],
                 "fix3 overlap: heavy 55% overlap still rejected even with cursive tolerance");
+    }
+
+    private static List<Stroke> makeCjkFiveStrokeChar(String prefix, float x, float y) {
+        // 5-stroke CJK character with interior horizontal & vertical strokes
+        // (triggers stackedPairs inside CJK, reproducing real Chinese text).
+        return Arrays.asList(
+                line(prefix + "_0", x, y, x + 56, y, 0xFF111111),
+                line(prefix + "_1", x, y + 20, x + 56, y + 20, 0xFF111111),
+                line(prefix + "_2", x, y + 40, x + 56, y + 40, 0xFF111111),
+                line(prefix + "_3", x, y + 60, x + 56, y + 60, 0xFF111111),
+                line(prefix + "_4", x + 28, y, x + 28, y + 60, 0xFF111111));
+    }
+
+    private static List<Stroke> makeStackedFraction(String prefix, float x, float y) {
+        // 11-stroke stacked fraction (a+b)/c: numerator, wide bar, denominator.
+        return Arrays.asList(
+                line(prefix + "_a1", x + 15, y, x + 45, y, 0xFF111111),
+                line(prefix + "_a2", x + 45, y, x + 45, y + 25, 0xFF111111),
+                line(prefix + "_a3", x + 15, y + 25, x + 45, y + 25, 0xFF111111),
+                line(prefix + "_p1", x + 65, y + 12, x + 95, y + 12, 0xFF111111),
+                line(prefix + "_p2", x + 80, y, x + 80, y + 25, 0xFF111111),
+                line(prefix + "_b1", x + 115, y, x + 115, y + 25, 0xFF111111),
+                line(prefix + "_b2", x + 115, y + 12, x + 145, y + 25, 0xFF111111),
+                line(prefix + "_bar", x, y + 35, x + 160, y + 35, 0xFF111111),
+                line(prefix + "_c1", x + 95, y + 45, x + 65, y + 45, 0xFF111111),
+                line(prefix + "_c2", x + 65, y + 45, x + 65, y + 70, 0xFF111111),
+                line(prefix + "_c3", x + 65, y + 70, x + 95, y + 70, 0xFF111111));
+    }
+
+    private static void testMultiRowMixedBoxSelectionFallback() {
+        // 1. Reproduce real-device 6-row mixed box-selection failure:
+        //    >370 strokes, 70 CJK chars across 6 rows + ~18 bound math strokes.
+        ArrayList<Stroke> all = new ArrayList<Stroke>();
+        final ArrayList<int[]> rowRanges = new ArrayList<int[]>();
+        final ArrayList<String> rowExpectedRec = new ArrayList<String>();
+        final ArrayList<int[]> rowStarts = new ArrayList<int[]>();
+        final ArrayList<int[]> rowEnds = new ArrayList<int[]>();
+
+        // Row 0: 14 pure CJK chars (70 strokes), y=100..160
+        int r0Start = all.size();
+        StringBuilder r0Text = new StringBuilder();
+        int[] r0s = new int[14];
+        int[] r0e = new int[14];
+        for (int c = 0; c < 14; c++) {
+            int localS = all.size() - r0Start;
+            all.addAll(makeCjkFiveStrokeChar("r0c" + c, 80f + c * 90f, 100f));
+            r0s[c] = localS;
+            r0e[c] = all.size() - r0Start - 1;
+            r0Text.append('工');
+        }
+        rowRanges.add(new int[]{r0Start, all.size() - 1});
+        rowExpectedRec.add(r0Text.toString());
+        rowStarts.add(r0s);
+        rowEnds.add(r0e);
+
+        // Row 1: 6 CJK chars + stacked fraction (a+b)/c (11 strokes) + 6 CJK chars (71 strokes), y=260..355
+        int r1Start = all.size();
+        StringBuilder r1Text = new StringBuilder();
+        ArrayList<Integer> r1sList = new ArrayList<Integer>();
+        ArrayList<Integer> r1eList = new ArrayList<Integer>();
+        for (int c = 0; c < 6; c++) {
+            int localS = all.size() - r1Start;
+            all.addAll(makeCjkFiveStrokeChar("r1l" + c, 80f + c * 90f, 270f));
+            r1sList.add(localS);
+            r1eList.add(all.size() - r1Start - 1);
+            r1Text.append('工');
+        }
+        int r1FracStart = all.size() - r1Start;
+        all.addAll(makeStackedFraction("r1f", 680f, 260f));
+        int r1FracEnd = all.size() - r1Start - 1;
+        // Map inline fraction as monotonic formula segment "a+b/c" for MixedFormulaPlanner.
+        r1Text.append("a+b/c");
+        r1sList.add(r1FracStart); r1eList.add(r1FracStart + 2);
+        r1sList.add(r1FracStart + 3); r1eList.add(r1FracStart + 4);
+        r1sList.add(r1FracStart + 5); r1eList.add(r1FracStart + 6);
+        r1sList.add(r1FracStart + 7); r1eList.add(r1FracStart + 7);
+        r1sList.add(r1FracStart + 8); r1eList.add(r1FracEnd);
+        for (int c = 0; c < 6; c++) {
+            int localS = all.size() - r1Start;
+            all.addAll(makeCjkFiveStrokeChar("r1r" + c, 910f + c * 90f, 270f));
+            r1sList.add(localS);
+            r1eList.add(all.size() - r1Start - 1);
+            r1Text.append('工');
+        }
+        rowRanges.add(new int[]{r1Start, all.size() - 1});
+        rowExpectedRec.add(r1Text.toString());
+        int[] r1s = new int[r1sList.size()];
+        int[] r1e = new int[r1eList.size()];
+        for (int i = 0; i < r1s.length; i++) { r1s[i] = r1sList.get(i); r1e[i] = r1eList.get(i); }
+        rowStarts.add(r1s);
+        rowEnds.add(r1e);
+
+        // Row 2: 14 pure CJK chars (70 strokes), y=450..510
+        int r2Start = all.size();
+        StringBuilder r2Text = new StringBuilder();
+        int[] r2s = new int[14];
+        int[] r2e = new int[14];
+        for (int c = 0; c < 14; c++) {
+            int localS = all.size() - r2Start;
+            all.addAll(makeCjkFiveStrokeChar("r2c" + c, 80f + c * 90f, 450f));
+            r2s[c] = localS;
+            r2e[c] = all.size() - r2Start - 1;
+            r2Text.append('工');
+        }
+        rowRanges.add(new int[]{r2Start, all.size() - 1});
+        rowExpectedRec.add(r2Text.toString());
+        rowStarts.add(r2s);
+        rowEnds.add(r2e);
+
+        // Row 3: pure formula row (11-stroke stacked fraction, <=64 strokes), y=600..695
+        int r3Start = all.size();
+        all.addAll(makeStackedFraction("r3f", 200f, 600f));
+        rowRanges.add(new int[]{r3Start, all.size() - 1});
+        rowExpectedRec.add("a+b/c");
+        rowStarts.add(new int[]{0, 3, 5, 7, 8});
+        rowEnds.add(new int[]{2, 4, 6, 7, 10});
+
+        // Row 4: 14 pure CJK chars (70 strokes), y=790..850
+        int r4Start = all.size();
+        StringBuilder r4Text = new StringBuilder();
+        int[] r4s = new int[14];
+        int[] r4e = new int[14];
+        for (int c = 0; c < 14; c++) {
+            int localS = all.size() - r4Start;
+            all.addAll(makeCjkFiveStrokeChar("r4c" + c, 80f + c * 90f, 790f));
+            r4s[c] = localS;
+            r4e[c] = all.size() - r4Start - 1;
+            r4Text.append('工');
+        }
+        rowRanges.add(new int[]{r4Start, all.size() - 1});
+        rowExpectedRec.add(r4Text.toString());
+        rowStarts.add(r4s);
+        rowEnds.add(r4e);
+
+        // Row 5: 8 CJK chars + inline "x=1" (5 strokes) + 8 CJK chars (85 strokes), y=950..1010
+        int r5Start = all.size();
+        StringBuilder r5Text = new StringBuilder();
+        ArrayList<Integer> r5sList = new ArrayList<Integer>();
+        ArrayList<Integer> r5eList = new ArrayList<Integer>();
+        for (int c = 0; c < 8; c++) {
+            int localS = all.size() - r5Start;
+            all.addAll(makeCjkFiveStrokeChar("r5l" + c, 80f + c * 90f, 950f));
+            r5sList.add(localS);
+            r5eList.add(all.size() - r5Start - 1);
+            r5Text.append('工');
+        }
+        int eqBase = all.size() - r5Start;
+        all.add(line("r5_x1", 840, 955, 870, 1005, 0xFF111111));
+        all.add(line("r5_x2", 870, 955, 840, 1005, 0xFF111111));
+        all.add(line("r5_eq1", 890, 972, 920, 972, 0xFF111111));
+        all.add(line("r5_eq2", 890, 988, 920, 988, 0xFF111111));
+        all.add(line("r5_one", 940, 955, 940, 1005, 0xFF111111));
+        r5Text.append("x=1");
+        r5sList.add(eqBase); r5eList.add(eqBase + 1);
+        r5sList.add(eqBase + 2); r5eList.add(eqBase + 3);
+        r5sList.add(eqBase + 4); r5eList.add(eqBase + 4);
+        for (int c = 0; c < 8; c++) {
+            int localS = all.size() - r5Start;
+            all.addAll(makeCjkFiveStrokeChar("r5r" + c, 990f + c * 90f, 950f));
+            r5sList.add(localS);
+            r5eList.add(all.size() - r5Start - 1);
+            r5Text.append('工');
+        }
+        rowRanges.add(new int[]{r5Start, all.size() - 1});
+        rowExpectedRec.add(r5Text.toString());
+        int[] r5s = new int[r5sList.size()];
+        int[] r5e = new int[r5eList.size()];
+        for (int i = 0; i < r5s.length; i++) { r5s[i] = r5sList.get(i); r5e[i] = r5eList.get(i); }
+        rowStarts.add(r5s);
+        rowEnds.add(r5e);
+
+        // Verify geometry: 377 strokes (>300), 6 spatial rows, ~22 bound math strokes.
+        check(all.size() > 350 && all.size() <= SelectionMath.MAX_STROKES,
+                "multirow-mixed: 6-row fixture has 350+ strokes (" + all.size() + ")");
+        List<List<Geom.Point>> allPts = pointsOf(all);
+        checkEq(SelectionMath.spatialRows(allPts), 6,
+                "multirow-mixed: 6-row fixture splits into 6 spatial rows");
+        SelectionMath.Structure st = SelectionMath.analyze(allPts);
+        check(st.strong && st.boundCount >= 14,
+                "multirow-mixed: math anchors on formula rows are detected (bound=" + st.boundCount + ")");
+        check(st.protectedCount < all.size() / 4,
+                "multirow-mixed: grow() does not flood across CJK rows (protected="
+                        + st.protectedCount + "/" + all.size() + ")");
+        // Pure CJK rows (rows 0, 2, 4) must have zero strokes swallowed into protect[].
+        for (int pureRow : new int[]{0, 2, 4}) {
+            int[] rr = rowRanges.get(pureRow);
+            int leaked = 0;
+            for (int k = rr[0]; k <= rr[1]; k++) {
+                if (st.protect[k]) leaked++;
+            }
+            checkEq(leaked, 0, "multirow-mixed: pure CJK row " + pureRow + " has zero leaked protect strokes");
+        }
+
+        // Build whole-selection reading with 70 CJK chars + 38 non-CJK math tokens
+        // (70/108 = 64.8% < 70% so textDominantReading is FALSE, reproducing the exact
+        // real-device path that previously stalled at math-keep).
+        StringBuilder wholeText = new StringBuilder();
+        ArrayList<Integer> wholeS = new ArrayList<Integer>();
+        ArrayList<Integer> wholeE = new ArrayList<Integer>();
+        for (int r = 0; r < 6; r++) {
+            int offset = rowRanges.get(r)[0];
+            String rt = rowExpectedRec.get(r);
+            int[] rs = rowStarts.get(r);
+            int[] re = rowEnds.get(r);
+            for (int i = 0; i < rt.length(); i++) {
+                wholeText.append(rt.charAt(i));
+                wholeS.add(offset + rs[i]);
+                wholeE.add(offset + re[i]);
+            }
+        }
+        // Pad non-CJK math tokens (mapped to Row 3 formula strokes) to mirror
+        // the real-device 71/109 CJK ratio (textDominant=false).
+        for (int p = 0; p < 25; p++) {
+            wholeText.append(p % 2 == 0 ? 'x' : '+');
+            wholeS.add(r3Start);
+            wholeE.add(r3Start);
+        }
+        int[] ws = new int[wholeS.size()];
+        int[] we = new int[wholeE.size()];
+        for (int i = 0; i < ws.length; i++) { ws[i] = wholeS.get(i); we[i] = wholeE.get(i); }
+        int[] cjkSplit = SelectionMath.cjkEvidenceSplit(allPts, st.protect, wholeText.toString(), ws, we);
+        check(cjkSplit[0] >= 65,
+                "multirow-mixed: cjkEvidenceSplit counts CJK rows as outside (" + cjkSplit[0] + ")");
+        check(cjkSplit[1] <= 5,
+                "multirow-mixed: cjkEvidenceSplit does not swallow CJK rows as inside (" + cjkSplit[1] + ")");
+        check(!SelectionMath.textDominantReading(wholeText.toString(), allPts, st.protect),
+                "multirow-mixed: fixture exercises textDominant=false mixed path");
+
+        // convertSelectionGroup must return null (fall back to per-row), NEVER math-keep!
+        Fixture groupMixedFx = new Fixture(all);
+        groupMixedFx.recText = wholeText.toString();
+        groupMixedFx.recStart = ws;
+        groupMixedFx.recEnd = we;
+        groupMixedFx.formulaEnabled = true;
+        groupMixedFx.latex = "\\frac{a+b}{c}";
+        Converter.SelectionOutcome<Stroke> groupMixedOut = groupMixedFx.runSelectionGroup();
+        check(groupMixedOut == null,
+                "multirow-mixed: 6-row mixed selection falls back instead of math-keep");
+
+        // Even when whole-group HWR produces zero CJK (>64 strokes over whole-group bounds),
+        // convertSelectionGroup must still fall back to per-row conversion.
+        Fixture groupOverBoundsFx = new Fixture(all);
+        groupOverBoundsFx.recText = "x+y=z";
+        groupOverBoundsFx.recStart = new int[]{0, 1, 2, 3, 4};
+        groupOverBoundsFx.recEnd = new int[]{0, 1, 2, 3, 4};
+        groupOverBoundsFx.formulaEnabled = true;
+        groupOverBoundsFx.latex = "\\frac{a+b}{c}";
+        Converter.SelectionOutcome<Stroke> groupOverOut = groupOverBoundsFx.runSelectionGroup();
+        check(groupOverOut == null,
+                "multirow-mixed: >64-stroke multi-row over-bounds selection falls back to per-row");
+
+        // End-to-end SelectionBatch.convert across all 6 rows:
+        // pure CJK rows -> FangSong text; formula row -> LaTeX; inline mixed rows -> CJK + LaTeX!
+        final FakePage batchPage = new FakePage(all.toArray(new Stroke[0]));
+        final int[] lineModeText = new int[1];
+        final int[] lineModeFormula = new int[1];
+        final int[] lineModeMixed = new int[1];
+        final int[] rowCounter = new int[1];
+        SelectionBatch.Planner<Stroke> batchPlanner = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planGroup(List<Stroke> selected) {
+                Fixture gf = new Fixture(selected);
+                gf.recText = wholeText.toString();
+                gf.recStart = ws;
+                gf.recEnd = we;
+                gf.formulaEnabled = true;
+                gf.latex = "\\frac{a+b}{c}";
+                Converter.SelectionOutcome<Stroke> out = gf.runSelectionGroup();
+                if (out == null) return null;
+                return SelectionBatch.Plan.success("", null, null, new ArrayList<Stroke>(selected));
+            }
+
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                int r = rowCounter[0]++;
+                Fixture lf = new Fixture(line);
+                lf.recText = rowExpectedRec.get(r);
+                lf.recStart = rowStarts.get(r);
+                lf.recEnd = rowEnds.get(r);
+                lf.formulaEnabled = true;
+                lf.latex = (r == 5) ? "x=1" : "\\frac{a+b}{c}";
+                lf.formulaOverride = Arrays.asList(
+                        line("f_out_" + r + "_a", 200, 100, 260, 100, 0xFF111111),
+                        line("f_out_" + r + "_b", 200, 140, 260, 140, 0xFF111111));
+                Converter.SelectionOutcome<Stroke> out = lf.runSelection(true, false);
+                if (out == null || !out.outcome.converted) {
+                    return SelectionBatch.Plan.failure("row-" + r + "-failed:"
+                            + (out == null ? "null" : out.mode + ":" + out.outcome.error));
+                }
+                if ("text".equals(out.mode)) lineModeText[0]++;
+                else if ("formula".equals(out.mode)) lineModeFormula[0]++;
+                else if ("mixed".equals(out.mode)) lineModeMixed[0]++;
+                ArrayList<Stroke> removed = new ArrayList<Stroke>();
+                for (Stroke s : line) if (!out.kept.contains(s)) removed.add(s);
+                ArrayList<Stroke> added = new ArrayList<Stroke>();
+                for (Stroke o : lf.page.objects) if (!line.contains(o)) added.add(o);
+                return SelectionBatch.Plan.success(out.outcome.text, removed, added, out.kept);
+            }
+        };
+        SelectionBatch.Result<Stroke> batchRes = SelectionBatch.convert(
+                all, batchPlanner, strokeBoxOf(), batchPage, new ObserverLog());
+        check(batchRes.ok, "multirow-mixed: 6-row SelectionBatch.convert succeeds (err=" + batchRes.error + ")");
+        checkEq(batchRes.lines, 6, "multirow-mixed: all 6 rows processed independently");
+        checkEq(lineModeText[0], 3, "multirow-mixed: 3 pure CJK rows convert as text");
+        checkEq(lineModeFormula[0], 1, "multirow-mixed: 1 pure formula row converts as formula");
+        checkEq(lineModeMixed[0], 2, "multirow-mixed: 2 inline mixed rows convert CJK + formula via MixedFormulaPlanner");
+        checkEq(batchRes.removed, all.size(),
+                "multirow-mixed: every stroke across all 6 rows replaced (no math-keep stall)");
+        check(batchRes.added > 0 && batchRes.kept == 0,
+                "multirow-mixed: replacement strokes added with zero stalled ink");
+
+        // 2. Two-row <=64-stroke selection with one independent text row + one formula row:
+        //    falls back to per-row so text row converts to FangSong and formula row converts to LaTeX.
+        ArrayList<Stroke> twoRowTextPlusFrac = new ArrayList<Stroke>();
+        for (int c = 0; c < 4; c++) {
+            twoRowTextPlusFrac.addAll(makeCjkFiveStrokeChar("t2c" + c, 80f + c * 90f, 100f));
+        }
+        twoRowTextPlusFrac.addAll(makeStackedFraction("t2f", 120f, 260f));
+        check(twoRowTextPlusFrac.size() <= SelectionMath.MAX_WHOLE_STROKES,
+                "multirow-mixed: 2-row text+fraction stays within 64-stroke cap");
+        int[] twoStats = SelectionMath.visualRowStats(pointsOf(twoRowTextPlusFrac));
+        checkEq(twoStats[0], 2, "multirow-mixed: 2-row text+fraction has 2 visual rows");
+        checkEq(twoStats[1], 1, "multirow-mixed: 2-row text+fraction has 1 unbound text row");
+        Fixture twoMixedFx = new Fixture(twoRowTextPlusFrac);
+        twoMixedFx.recText = "工工工工a+b/c";
+        twoMixedFx.recStart = new int[]{0, 5, 10, 15, 20, 23, 25, 27, 28};
+        twoMixedFx.recEnd = new int[]{4, 9, 14, 19, 22, 24, 26, 27, 30};
+        twoMixedFx.formulaEnabled = true;
+        twoMixedFx.latex = "\\frac{a+b}{c}";
+        check(twoMixedFx.runSelectionGroup() == null,
+                "multirow-mixed: 2-row independent text + fraction defers to per-row conversion");
+
+        // 3. Inline mixed row when HME rejects the formula span: CJK still converts,
+        //    formula strokes are safely kept as ink (never corrupted).
+        ArrayList<Stroke> rowMixedFail = new ArrayList<Stroke>();
+        rowMixedFail.addAll(makeCjkFiveStrokeChar("mf0", 80f, 100f));
+        rowMixedFail.addAll(makeCjkFiveStrokeChar("mf1", 170f, 100f));
+        rowMixedFail.add(line("mfx1", 280, 105, 310, 155, 0xFF111111));
+        rowMixedFail.add(line("mfx2", 310, 105, 280, 155, 0xFF111111));
+        rowMixedFail.add(line("mfe1", 330, 122, 360, 122, 0xFF111111));
+        rowMixedFail.add(line("mfe2", 330, 138, 360, 138, 0xFF111111));
+        rowMixedFail.add(line("mf1n", 380, 105, 380, 155, 0xFF111111));
+        Fixture mfFx = new Fixture(rowMixedFail);
+        mfFx.recText = "工工x=1";
+        mfFx.recStart = new int[]{0, 5, 10, 12, 14};
+        mfFx.recEnd = new int[]{4, 9, 11, 13, 14};
+        mfFx.formulaEnabled = true;
+        mfFx.latex = ""; // HME returns empty/untrusted
+        Converter.SelectionOutcome<Stroke> mfOut = mfFx.runSelection(true, false);
+        check(mfOut.outcome.converted,
+                "multirow-mixed: inline mixed row converts CJK even when HME rejects formula");
+        checkEq(mfOut.outcome.removed, 10,
+                "multirow-mixed: only CJK strokes removed when inline formula rejected");
+        checkEq(mfOut.kept.size(), 5,
+                "multirow-mixed: rejected inline formula strokes kept untouched");
+
+        // 4. Regression: cohesive <=64-stroke stacked fraction (a+b)/c and multiline
+        //    aligned equation STILL convert whole-group as before.
+        List<Stroke> cohesiveFrac = makeStackedFraction("cf", 100f, 100f);
+        Fixture cfFx = new Fixture(cohesiveFrac);
+        cfFx.recText = "a+b/c";
+        cfFx.recStart = new int[]{0, 3, 5, 7, 8};
+        cfFx.recEnd = new int[]{2, 4, 6, 7, 10};
+        cfFx.formulaEnabled = true;
+        cfFx.latex = "\\frac{a+b}{c}";
+        cfFx.formulaOverride = Arrays.asList(line("cf_out", 100, 148, 260, 148, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> cfOut = cfFx.runSelectionGroup();
+        check(cfOut != null && "formula".equals(cfOut.mode) && cfOut.outcome.converted,
+                "multirow-mixed regression: cohesive <=64-stroke fraction converts whole-group");
+
+        ArrayList<Stroke> alignedEq = new ArrayList<Stroke>(makeStackedFraction("ae1", 100f, 100f));
+        alignedEq.addAll(makeStackedFraction("ae2", 100f, 260f));
+        check(alignedEq.size() <= SelectionMath.MAX_WHOLE_STROKES,
+                "multirow-mixed regression: 2-row aligned equation stays within 64-stroke cap");
+        Fixture aeFx = new Fixture(alignedEq);
+        aeFx.recText = "a+b/c=d+e/f";
+        aeFx.recStart = new int[]{0, 3, 5, 7, 8, 11, 11, 14, 16, 18, 19};
+        aeFx.recEnd = new int[]{2, 4, 6, 7, 10, 11, 13, 15, 17, 18, 21};
+        aeFx.formulaEnabled = true;
+        aeFx.latex = "\\frac{a+b}{c}=\\frac{d+e}{f}";
+        aeFx.formulaOverride = Arrays.asList(line("ae_out", 100, 200, 260, 200, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> aeOut = aeFx.runSelectionGroup();
+        check(aeOut != null && "formula".equals(aeOut.mode) && aeOut.outcome.converted,
+                "multirow-mixed regression: cohesive <=64-stroke 2-row aligned equation converts whole-group");
+        checkEq(aeOut.outcome.removed, alignedEq.size(),
+                "multirow-mixed regression: 2-row aligned equation replaced atomically");
+
+        // 5. Regression: single-row unconvertible complex 2D math safely keeps ink (math-keep).
+        Fixture singleComplex = new Fixture(limitStrokes());
+        singleComplex.recText = "lim x";
+        singleComplex.recStart = new int[]{0, 4};
+        singleComplex.recEnd = new int[]{3, 5};
+        singleComplex.formulaEnabled = true;
+        singleComplex.latex = "";
+        Converter.SelectionOutcome<Stroke> scOut = singleComplex.runSelectionGroup();
+        check(scOut != null && "math-keep".equals(scOut.mode),
+                "multirow-mixed regression: single-row unconvertible 2D math stays math-keep");
+        check(singleComplex.page.ops.isEmpty(),
+                "multirow-mixed regression: single-row unconvertible 2D math leaves page untouched");
     }
 }
