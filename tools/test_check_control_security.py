@@ -66,7 +66,7 @@ def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
     as real files; large read-only assets/third_party directories are symlinked.
     """
     dest.mkdir(parents=True, exist_ok=True)
-    for rel_file in ("AndroidManifest.xml", "build.sh", "THIRD_PARTY.md"):
+    for rel_file in ("AndroidManifest.xml", "build.sh", "test.sh", "THIRD_PARTY.md"):
         shutil.copy2(REPO_ROOT / rel_file, dest / rel_file)
 
     shutil.copytree(REPO_ROOT / "src", dest / "src")
@@ -84,8 +84,9 @@ def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
         REPO_ROOT / "tools/check_control_security.sh",
         tools_dir / "check_control_security.sh",
     )
-    for rel_tool in ("extract_kalam_formula.py", "ocr", "preview"):
-        os.symlink(REPO_ROOT / "tools" / rel_tool, tools_dir / rel_tool)
+    os.symlink(REPO_ROOT / "tools/extract_kalam_formula.py", tools_dir / "extract_kalam_formula.py")
+    for rel_tool_dir in ("ocr", "preview"):
+        shutil.copytree(REPO_ROOT / "tools" / rel_tool_dir, tools_dir / rel_tool_dir)
 
     for ro_dir in ("third_party", "licenses", "evidence"):
         os.symlink(REPO_ROOT / ro_dir, dest / ro_dir)
@@ -506,6 +507,60 @@ class TestCheckControlSecurity(unittest.TestCase):
             r"APK asset SHA-256 mismatch for assets/icons/toolbar_d_light\.png",
             env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)},
         )
+
+    def test_unquoted_find_in_test_sh_rejected(self) -> None:
+        target = self.workspace / "test.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            '    "${test_java[@]}"',
+            "    $(find tests -name '*.java' | sort)",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"test\.sh must not use unquoted \$\(find")
+
+    def test_unquoted_find_in_preview_script_rejected(self) -> None:
+        target = self.workspace / "tools/preview/render_r23_preview.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            '    "${core_java[@]}" \\',
+            "    $(find src/com/ruisui/fangsong/core -name '*.java' | sort) \\",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"render_r23_preview\.sh must not use unquoted \$\(find")
+
+    def test_unquoted_logcat_glob_in_device_selftest_rejected(self) -> None:
+        target = self.workspace / "tools/ocr/device_selftest.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "timeout 20 \"$ADB\" logcat -s 'FangSong:*'",
+            'timeout 20 "$ADB" logcat -s FangSong:*',
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"FangSong:\*")
+
+    def test_unsafe_work_bypass_in_run_device_probe_rejected(self) -> None:
+        target = self.workspace / "tools/ocr/run_device_probe.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            'if [ -n "${WORK+x}" ]; then\n    validate_work_dir "$WORK"\nfi',
+            "# WORK validation disabled",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"run_device_probe\.sh must reject unsafe WORK")
+
+    def test_syntax_error_in_packaging_script_rejected(self) -> None:
+        target = self.workspace / "tools/ocr/check_android_packaging.sh"
+        src = target.read_text(encoding="utf-8")
+        target.write_text(src + "\nif then fi\n", encoding="utf-8")
+        self._assert_rejected(r"bash -n failed for tools/ocr/check_android_packaging\.sh")
 
 
 if __name__ == "__main__":

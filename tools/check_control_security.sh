@@ -1619,13 +1619,34 @@ assert 'applyConversionSettingsLocked("master")' in master_click_body, \
     "prefs async: onToolbarMasterClick must persist settings via applyConversionSettingsLocked"
 
 # Build and device script hardening: bash syntax, asset checksums, quoting, cleanup, and error propagation.
-for script_rel in ("build.sh", "tools/ocr/run_device_probe.sh", "tools/ocr/device_selftest.sh"):
+for script_rel in (
+    "build.sh",
+    "test.sh",
+    "tools/ocr/run_device_probe.sh",
+    "tools/ocr/device_selftest.sh",
+    "tools/ocr/check_android_packaging.sh",
+    "tools/preview/render_r23_preview.sh",
+    "tools/preview/render_r24_preview.sh",
+    "evidence/appearance-v112/harness/run.sh",
+):
     syntax_res = subprocess.run(
         ["bash", "-n", str(root / script_rel)],
         capture_output=True,
         text=True,
     )
     assert syntax_res.returncode == 0, f"bash -n failed for {script_rel}: {syntax_res.stderr}"
+
+for find_script_rel in (
+    "test.sh",
+    "tools/preview/render_r23_preview.sh",
+    "tools/preview/render_r24_preview.sh",
+    "evidence/appearance-v112/harness/run.sh",
+):
+    find_script_src = read(find_script_rel)
+    assert "mapfile -d ''" in find_script_src and "-print0 | sort -z" in find_script_src, \
+        f"{find_script_rel} must use null-delimited sorted find arrays (mapfile -d '' and -print0 | sort -z)"
+    assert "$(find " not in find_script_src, \
+        f"{find_script_rel} must not use unquoted $(find ...) expansion"
 
 assets_sums_path = root / "assets/SHA256SUMS"
 assert assets_sums_path.is_file(), "assets/SHA256SUMS missing"
@@ -1648,7 +1669,8 @@ for env_default in ('BT="${BT:-', 'AJ="${AJ:-', 'API_JAR="${API_JAR:-', 'R8_JAR=
     assert env_default in build_src, f"build.sh missing env override: {env_default}"
 assert "find src -name '*.java' -print0 | sort -z" in build_src \
     and "find build/classes -name '*.class' -print0 | sort -z" in build_src \
-    and "mapfile -d ''" in build_src, \
+    and "mapfile -d ''" in build_src \
+    and "$(find " not in build_src, \
     "build.sh must use null-delimited sorted find arrays"
 
 probe_script = read("tools/ocr/run_device_probe.sh")
@@ -1658,18 +1680,80 @@ assert "trap cleanup_work EXIT" in probe_script and "KEEP_WORK" in probe_script,
     "run_device_probe.sh must register EXIT cleanup honoring KEEP_WORK"
 assert '"${probe_args[@]}"' in probe_script and "$EXTRA_PGM" not in probe_script, \
     "run_device_probe.sh must pass probe_args as a quoted Bash array"
-assert "mapfile -d ''" in probe_script and "-print0 | sort -z" in probe_script, \
+assert "mapfile -d ''" in probe_script and "-print0 | sort -z" in probe_script \
+    and "$(find " not in probe_script, \
     "run_device_probe.sh must use null-delimited sorted find arrays"
+
+with tempfile.TemporaryDirectory(prefix="fangsong-probe-work-check-") as probe_tmp:
+    probe_tmp_path = pathlib.Path(probe_tmp)
+    real_target = probe_tmp_path / "real_target"
+    real_target.mkdir()
+    sentinel = real_target / "sentinel.txt"
+    sentinel.write_text("keep\n", encoding="utf-8")
+    work_link = probe_tmp_path / "work_link"
+    work_link.symlink_to(real_target)
+    custom_tmpdir = probe_tmp_path / "custom_tmp"
+    custom_tmpdir.mkdir()
+    fake_home = probe_tmp_path / "fake_home"
+    fake_home.mkdir()
+
+    unsafe_work_cases = (
+        "",
+        "/",
+        ".",
+        "..",
+        str(fake_home),
+        str(fake_home) + "/",
+        "/tmp",
+        "/tmp/",
+        str(custom_tmpdir),
+        str(custom_tmpdir) + "/",
+        str(root),
+        str(root) + "/",
+        str(root.parent),
+        str(work_link),
+        str(work_link) + "/",
+    )
+    for unsafe_work in unsafe_work_cases:
+        probe_env = dict(
+            os.environ,
+            WORK=unsafe_work,
+            HOME=str(fake_home),
+            TMPDIR=str(custom_tmpdir),
+        )
+        probe_res = subprocess.run(
+            ["bash", str(root / "tools/ocr/run_device_probe.sh")],
+            env=probe_env,
+            capture_output=True,
+            text=True,
+        )
+        assert probe_res.returncode != 0 \
+            and "WORK" in probe_res.stderr \
+            and "missing APK" not in probe_res.stderr, \
+            f"run_device_probe.sh must reject unsafe WORK={unsafe_work!r} before device checks, " \
+            f"got rc={probe_res.returncode} stderr={probe_res.stderr!r}"
+    assert work_link.is_symlink() and real_target.is_dir() and sentinel.is_file() \
+        and sentinel.read_text(encoding="utf-8") == "keep\n", \
+        "run_device_probe.sh must not delete symlink target directory when rejecting unsafe WORK"
+    assert custom_tmpdir.is_dir() and fake_home.is_dir(), \
+        "run_device_probe.sh must not delete TMPDIR or HOME when rejecting unsafe WORK"
 
 selftest_script = read("tools/ocr/device_selftest.sh")
 assert "|| true" not in selftest_script, \
     "device_selftest.sh must not swallow adb failures with || true"
+assert "logcat -s 'FangSong:*'" in selftest_script or 'logcat -s "FangSong:*"' in selftest_script, \
+    "device_selftest.sh must quote FangSong:* in adb logcat invocation"
 with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
     stub_adb = pathlib.Path(tmpdir) / "stub_adb.sh"
     stub_adb.write_text(
         "#!/bin/bash\n"
         "if [ \"${1:-}\" = \"shell\" ]; then exit 0; fi\n"
-        "if [ \"${1:-}\" = \"logcat\" ]; then exit \"${STUB_LOGCAT_RC:-0}\"; fi\n"
+        "if [ \"${1:-}\" = \"logcat\" ]; then\n"
+        "    if [ -n \"${STUB_LOGCAT_ARGS_FILE:-}\" ]; then\n"
+        "        printf '%s\\n' \"$@\" > \"$STUB_LOGCAT_ARGS_FILE\"\n"
+        "    fi\n"
+        "    exit \"${STUB_LOGCAT_RC:-0}\"\n"
+        "fi\n"
         "exit 0\n",
         encoding="utf-8",
     )
@@ -1684,6 +1768,28 @@ with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
         )
         assert res.returncode == 0, \
             f"device_selftest.sh --run should allow logcat rc={ok_rc}, got {res.returncode}: {res.stderr}"
+    glob_cwd = pathlib.Path(tmpdir) / "glob_cwd"
+    glob_cwd.mkdir()
+    (glob_cwd / "FangSong:dummy").write_text("dummy\n", encoding="utf-8")
+    args_file = pathlib.Path(tmpdir) / "logcat_args.txt"
+    glob_env = dict(
+        os.environ,
+        ADB=str(stub_adb),
+        STUB_LOGCAT_RC="0",
+        STUB_LOGCAT_ARGS_FILE=str(args_file),
+    )
+    glob_res = subprocess.run(
+        ["bash", str(root / "tools/ocr/device_selftest.sh"), "--run"],
+        cwd=str(glob_cwd),
+        env=glob_env,
+        capture_output=True,
+        text=True,
+    )
+    assert glob_res.returncode == 0, \
+        f"device_selftest.sh --run failed in glob_cwd: {glob_res.stderr}"
+    captured_args = args_file.read_text(encoding="utf-8").splitlines()
+    assert captured_args == ["logcat", "-s", "FangSong:*"], \
+        f"device_selftest.sh must pass literal FangSong:* even when FangSong:dummy exists, got {captured_args!r}"
     for fail_rc in ("1", "127"):
         env = dict(os.environ, ADB=str(stub_adb), STUB_LOGCAT_RC=fail_rc)
         res = subprocess.run(
