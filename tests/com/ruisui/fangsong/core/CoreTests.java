@@ -115,6 +115,7 @@ public final class CoreTests {
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
         testMarkerFilterScaleAndGlyphAspect();
+        testSpatialGroupsLeadingDotGuard();
         testMixedFormulaUnicodeSymbols();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
@@ -2035,6 +2036,29 @@ public final class CoreTests {
         check(!coldAppend.pageChanged && coldAppend.scheduleAuto && coldAppend.baseline == 2,
                 "append: existing note append keeps old objects as baseline");
 
+        // Nested delegation: appendObjectList (before=4, added=2 -> 4..6) delegates
+        // internally to appendObject (4..5 then 5..6). When the outer
+        // appendObjectList callback fires afterward with its isolated before=4,
+        // baseline and lastSeen stay unchanged and debounce is not re-armed.
+        PageTracker t5 = new PageTracker();
+        Object nestedPage = new Object();
+        PageTracker.Decision inner1 = t5.onUserAppend(nestedPage, "nested-page", 801, 4, 5, true);
+        check(inner1.accepted && inner1.pageChanged && inner1.scheduleAuto,
+                "append nested: inner appendObject #1 establishes baseline and schedules");
+        checkEq(inner1.baseline, 4, "append nested: inner #1 baseline 4");
+        checkEq(inner1.lastSeen, 5, "append nested: inner #1 lastSeen 5");
+        PageTracker.Decision inner2 = t5.onUserAppend(nestedPage, "nested-page", 801, 5, 6, true);
+        check(inner2.accepted && !inner2.pageChanged && inner2.scheduleAuto,
+                "append nested: inner appendObject #2 advances lastSeen and reschedules");
+        checkEq(inner2.baseline, 4, "append nested: inner #2 baseline stays 4");
+        checkEq(inner2.lastSeen, 6, "append nested: inner #2 lastSeen 6");
+        PageTracker.Decision outerList = t5.onUserAppend(nestedPage, "nested-page", 801, 4, 6, true);
+        check(outerList.accepted && !outerList.pageChanged && !outerList.scheduleAuto,
+                "append nested: outer appendObjectList keeps state idempotent without re-arming debounce");
+        checkEq(outerList.baseline, 4, "append nested: outer baseline unchanged");
+        checkEq(outerList.lastSeen, 6, "append nested: outer lastSeen unchanged");
+        checkEq(outerList.groupId, inner1.groupId, "append nested: outer keeps group id");
+
         // Module's own writes are ignored by the caller (modifying flag), and an
         // unusable index fails closed.
         PageTracker.Decision bad = t.onUserAppend(page, "new-page", 501, 5, 3, true);
@@ -2941,6 +2965,49 @@ public final class CoreTests {
         check(!FormulaGate.isUsableLayout(FormulaGate.MAX_BITMAP_EDGE + 1, 40),
                 "v115 gate: oversized layout rejected");
         check(!FormulaGate.isUsableLayout(0, 40), "v115 gate: zero layout rejected");
+
+        // 转义花括号与可选根次回归用例
+        check(FormulaGate.isPlausible("\\frac{\\left\\{a\\right.}{b}", 6),
+                "公式门禁：分式内含 \\left\\{ 与 \\right. 应通过");
+        check(FormulaGate.isPlausible("\\frac{a\\}}{b}", 5),
+                "公式门禁：分式内含转义右花括号 \\} 应通过");
+        check(FormulaGate.isPlausible("\\sqrt{\\left\\{x\\right.}", 5),
+                "公式门禁：根式内含 \\left\\{ 与 \\right. 应通过");
+        check(FormulaGate.isPlausible("\\sqrt[3]{x}", 5),
+                "公式门禁：带可选根次 \\sqrt[3]{x} 应通过");
+        check(FormulaGate.isPlausible("\\sqrt[n+1]{x}", 6),
+                "公式门禁：带表达式根次 \\sqrt[n+1]{x} 应通过");
+        check(!FormulaGate.isPlausible("\\frac{a}{b\\", 5),
+                "公式门禁：分式内悬空反斜杠应拒绝");
+        check(!FormulaGate.isPlausible("\\frac{a\\}{b}", 5),
+                "公式门禁：分式内转义右花括号导致分组未闭合应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[]{x}", 5),
+                "公式门禁：空根次 \\sqrt[]{x} 应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[  ]{x}", 5),
+                "公式门禁：仅空白根次 \\sqrt[  ]{x} 应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[3{x}", 5),
+                "公式门禁：根次方括号未闭合应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[3\\]{x}", 5),
+                "公式门禁：根次内转义右方括号导致未闭合应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[3\\", 5),
+                "公式门禁：根次内悬空反斜杠应拒绝");
+        check(!FormulaGate.isPlausible("\\sqrt[\\unknown]{x}", 5),
+                "公式门禁：根次内含未知命令应拒绝");
+
+        StringBuilder maxDepth = new StringBuilder();
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) maxDepth.append('{');
+        maxDepth.append('x');
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) maxDepth.append('}');
+        check(FormulaGate.isPlausible(maxDepth.toString(), 4),
+                "公式门禁：达到 MAX_BRACE_DEPTH 的嵌套花括号应通过");
+
+        StringBuilder overDepth = new StringBuilder("\\frac{");
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) overDepth.append('{');
+        overDepth.append('x');
+        for (int i = 0; i < FormulaGate.MAX_BRACE_DEPTH; i++) overDepth.append('}');
+        overDepth.append("}{b}");
+        check(!FormulaGate.isPlausible(overDepth.toString(), 4),
+                "公式门禁：分式内超过 MAX_BRACE_DEPTH 的嵌套花括号应拒绝");
     }
 
     private static void testSpatialGroupsLongPageV115() {
@@ -3152,6 +3219,97 @@ public final class CoreTests {
         for (int k = 0; k < over; k++) sb.append('a');
         check(MixedFormulaPlanner.plan(sb.toString(), s, e, 2 + over, glyphs, null) == null,
                 "v115 mixed planner: over-limit formula segment rejected");
+
+        // 跨行折返（上一行右侧与下一行左侧，负水平间距 + 垂直分离）不应误合并
+        final List<Geom.Box> wrapBoxes = Arrays.asList(
+                new Geom.Box(100, 100, 180, 150), // 中
+                new Geom.Box(400, 100, 450, 150), // a
+                new Geom.Box(460, 125, 500, 125), // =
+                new Geom.Box(510, 100, 550, 150), // 1
+                new Geom.Box(100, 300, 150, 350), // b
+                new Geom.Box(160, 325, 200, 325), // =
+                new Geom.Box(210, 300, 250, 350)); // 2
+        MixedFormulaPlanner.BoxLookup wrapLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) {
+                return i >= 0 && i < wrapBoxes.size() ? wrapBoxes.get(i) : null;
+            }
+        };
+        List<MixedFormulaPlanner.Segment> wrapSegs = MixedFormulaPlanner.plan(
+                "中a=1 b=2",
+                new int[]{0, 1, 2, 3, -1, 4, 5, 6},
+                new int[]{0, 1, 2, 3, -1, 4, 5, 6},
+                7, glyphs, wrapLookup);
+        check(wrapSegs != null && wrapSegs.size() == 3
+                && wrapSegs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                && wrapSegs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                && wrapSegs.get(1).strokeStart == 1 && wrapSegs.get(1).strokeEnd == 3
+                && wrapSegs.get(2).kind == MixedFormulaPlanner.Kind.FORMULA
+                && wrapSegs.get(2).strokeStart == 4 && wrapSegs.get(2).strokeEnd == 6,
+                "混排规划：跨行折返公式片段不得误合并");
+
+        // 同列跨行（窄笔画负间距较小但垂直分离明显）不应误合并
+        final List<Geom.Box> sameColBoxes = Arrays.asList(
+                new Geom.Box(100, 100, 110, 180), // a=1 合并包围盒窄列上行
+                new Geom.Box(112, 140, 118, 140),
+                new Geom.Box(120, 100, 126, 180),
+                new Geom.Box(100, 220, 110, 300), // b=2 合并包围盒同列下行
+                new Geom.Box(112, 260, 118, 260),
+                new Geom.Box(120, 220, 126, 300));
+        MixedFormulaPlanner.BoxLookup sameColLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) {
+                return i >= 0 && i < sameColBoxes.size() ? sameColBoxes.get(i) : null;
+            }
+        };
+        List<MixedFormulaPlanner.Segment> sameColSegs = MixedFormulaPlanner.plan(
+                "a=1 b=2",
+                new int[]{0, 1, 2, -1, 3, 4, 5},
+                new int[]{0, 1, 2, -1, 3, 4, 5},
+                6, glyphs, sameColLookup);
+        check(sameColSegs != null && sameColSegs.size() == 2
+                && sameColSegs.get(0).strokeStart == 0 && sameColSegs.get(0).strokeEnd == 2
+                && sameColSegs.get(1).strokeStart == 3 && sameColSegs.get(1).strokeEnd == 5,
+                "混排规划：同列跨行公式片段不得误合并");
+
+        // 显式换行分隔（\n 与 \r\n）即使包围盒位于同行也不应合并
+        List<MixedFormulaPlanner.Segment> newlineSegs = MixedFormulaPlanner.plan(
+                "中x=1\ny=2",
+                new int[]{0, 2, 3, 4, -1, 5, 6, 7},
+                new int[]{1, 2, 3, 4, -1, 5, 6, 7},
+                8, glyphs, null);
+        check(newlineSegs != null && newlineSegs.size() == 3
+                && newlineSegs.get(1).strokeStart == 2 && newlineSegs.get(1).strokeEnd == 4
+                && newlineSegs.get(2).strokeStart == 5 && newlineSegs.get(2).strokeEnd == 7,
+                "混排规划：显式换行符 \\n 分隔的公式片段不得合并");
+        List<MixedFormulaPlanner.Segment> crlfSegs = MixedFormulaPlanner.plan(
+                "中x=1\r\ny=2",
+                new int[]{0, 2, 3, 4, -1, -1, 5, 6, 7},
+                new int[]{1, 2, 3, 4, -1, -1, 5, 6, 7},
+                8, glyphs, null);
+        check(crlfSegs != null && crlfSegs.size() == 3
+                && crlfSegs.get(1).strokeStart == 2 && crlfSegs.get(1).strokeEnd == 4
+                && crlfSegs.get(2).strokeStart == 5 && crlfSegs.get(2).strokeEnd == 7,
+                "混排规划：显式换行符 \\r\\n 分隔的公式片段不得合并");
+
+        // 同行轻微负水平重叠（手写倾斜）与扁平符号/上标仍应正常合并
+        final List<Geom.Box> slantBoxes = Arrays.asList(
+                new Geom.Box(100, 100, 180, 200), // 中
+                new Geom.Box(220, 100, 300, 200), // x
+                new Geom.Box(280, 150, 350, 150), // =（与 x 存在 -20px 轻微水平重叠且扁平）
+                new Geom.Box(340, 80, 380, 130)); // 1（轻微上标偏移且与 = 轻微重叠 -10px）
+        MixedFormulaPlanner.BoxLookup slantLookup = new MixedFormulaPlanner.BoxLookup() {
+            public Geom.Box boxOf(int i) {
+                return i >= 0 && i < slantBoxes.size() ? slantBoxes.get(i) : null;
+            }
+        };
+        List<MixedFormulaPlanner.Segment> slantSegs = MixedFormulaPlanner.plan(
+                "中x = 1",
+                new int[]{0, 1, -1, 2, -1, 3},
+                new int[]{0, 1, -1, 2, -1, 3},
+                4, glyphs, slantLookup);
+        check(slantSegs != null && slantSegs.size() == 2
+                && slantSegs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                && slantSegs.get(1).strokeStart == 1 && slantSegs.get(1).strokeEnd == 3,
+                "混排规划：同行轻微重叠与扁平符号/上标偏移应正常合并");
     }
 
     private static void testConverterMixedFormulaV115() {
@@ -10699,6 +10857,63 @@ public final class CoreTests {
         check(drop2.unlinkDeath && drop2.unbind, "gen 2 drop marks unlinkToDeath and unbind");
         check(!guard.isBound() && !guard.isBindingOrBound(), "guard cleared after gen 2 drop");
         check(guard.drop(conn2, binder2, "death") == null, "duplicate gen 2 drop ignored");
+
+        // 4. 显式可复用解绑与终态关闭状态机验证
+        Object conn3 = new Object();
+        Object binder3 = new Object();
+        Object death3 = new Object();
+        Object conn4 = new Object();
+        Object binder4 = new Object();
+        Object death4 = new Object();
+
+        check(!guard.isClosed(), "显式解绑前状态机未关闭");
+        checkEq(guard.beginBind(conn3), 3L, "第 3 代绑定开始");
+        check(guard.onConnected(conn3, binder3, death3), "第 3 代绑定连接成功");
+        OcrClientBuffer.DropResult<Object, Object, Object> unbind3 =
+                guard.unbind("conversion-disabled");
+        check(unbind3 != null && unbind3.generation == 3L
+                && unbind3.connection == conn3 && unbind3.binder == binder3
+                && unbind3.unlinkDeath && unbind3.unbind
+                && "conversion-disabled".equals(unbind3.reason),
+                "显式解绑应返回第 3 代完整清理句柄");
+        check(!guard.isBound() && !guard.isBindingOrBound() && !guard.isClosed(),
+                "显式解绑后连接清空但仍保持未关闭状态");
+        check(!guard.onConnected(conn3, binder3, death3),
+                "显式解绑后旧连接迟到的 onConnected 必须被拒绝");
+        check(guard.unbind("conversion-disabled") == null,
+                "重复显式解绑应幂等返回 null");
+
+        // 显式解绑后允许自动重连（第 4 代）
+        checkEq(guard.beginBind(conn4), 4L, "显式解绑后允许重新发起第 4 代绑定");
+        check(guard.isBindingOrBound() && !guard.isBound(), "第 4 代处于绑定中状态");
+
+        // 在第 4 代尚未回调 onConnected 时执行终态关闭
+        OcrClientBuffer.DropResult<Object, Object, Object> close4 = guard.close("close");
+        check(close4 != null && close4.generation == 4L
+                && close4.connection == conn4 && close4.binder == null
+                && !close4.unlinkDeath && close4.unbind
+                && "close".equals(close4.reason),
+                "绑定中关闭应返回需要 unbind 但无需 unlinkDeath 的清理结果");
+        check(guard.isClosed() && !guard.isBound() && !guard.isBindingOrBound(),
+                "终态关闭后 isClosed 为真且无活跃连接");
+        check(!guard.onConnected(conn4, binder4, death4),
+                "终态关闭后异步到达的 onConnected 必须被拒绝，不能重新建立有效绑定");
+        check(!guard.isBound() && guard.activeBinder() == null,
+                "拒绝迟到连接回调后仍保持未绑定状态");
+        checkEq(guard.beginBind(new Object()), -1L,
+                "终态关闭后禁止再次发起绑定");
+        check(guard.close("close") == null,
+                "终态关闭重复调用应幂等返回 null");
+
+        // 验证缓冲区缓存与待预取队列在解绑/关闭时可完整清空
+        buf.storeCache(img1, makeTestOcrOk("测试"), 300000000L);
+        buf.enqueuePrefetch(img2);
+        check(buf.cacheSize() > 0 && buf.pendingPrefetchSize() > 0,
+                "清空前缓冲区应存在缓存与待预取项");
+        buf.clearCache();
+        buf.clearPrefetchQueue();
+        checkEq(buf.cacheSize(), 0, "清空后结果缓存应归零");
+        checkEq(buf.pendingPrefetchSize(), 0, "清空后待预取队列应归零");
     }
 
     private static void testFaultLogPolicy() {
@@ -11549,5 +11764,170 @@ public final class CoreTests {
         check(flowFx.page.objects.contains(arrowStroke)
                 && !flowFx.page.ops.contains("remove:arr"),
                 "端到端 convertLine “步骤一 → 步骤二”应保留孤立箭头原墨迹");
+    }
+
+    private static List<Geom.Point> strokeFromBox(Geom.Box box) {
+        return Arrays.asList(
+                new Geom.Point(box.left, box.top),
+                new Geom.Point(box.right, box.bottom));
+    }
+
+    private static void testSpatialGroupsLeadingDotGuard() {
+        Geom.BoxOf<Geom.Box> idBox = new Geom.BoxOf<Geom.Box>() {
+            public Geom.Box boxOf(Geom.Box item) { return item; }
+        };
+
+        // 1. 文/亠：顶笔短点接长横画，应保持 1 组。
+        List<Geom.Box> wenTop = Arrays.asList(
+                new Geom.Box(144, 100, 156, 118),
+                new Geom.Box(100, 128, 200, 134));
+        checkEq(Geom.splitSpatialGroups(wenTop, idBox).size(), 1,
+                "行首点起笔：文/亠 顶笔接横画应保持 1 组");
+
+        List<Geom.Box> wenFull = Arrays.asList(
+                new Geom.Box(144, 100, 156, 118),
+                new Geom.Box(100, 128, 200, 134),
+                new Geom.Box(115, 136, 175, 198),
+                new Geom.Box(120, 140, 195, 198));
+        checkEq(Geom.splitSpatialGroups(wenFull, idBox).size(), 1,
+                "行首点起笔：完整汉字 文 应保持 1 组");
+
+        // 2. 字/宀：顶笔短点接左点（水平负重叠）与横钩，应保持 1 组。
+        List<Geom.Box> ziRoof = Arrays.asList(
+                new Geom.Box(145, 100, 155, 115),
+                new Geom.Box(102, 120, 112, 142),
+                new Geom.Box(108, 118, 198, 138));
+        checkEq(Geom.splitSpatialGroups(ziRoof, idBox).size(), 1,
+                "行首点起笔：字/宀 顶笔接左点与横钩应保持 1 组");
+
+        List<Geom.Box> ziFull = Arrays.asList(
+                new Geom.Box(145, 100, 155, 115),
+                new Geom.Box(102, 120, 112, 142),
+                new Geom.Box(108, 118, 198, 138),
+                new Geom.Box(122, 146, 178, 156),
+                new Geom.Box(148, 154, 156, 198),
+                new Geom.Box(112, 168, 188, 176));
+        checkEq(Geom.splitSpatialGroups(ziFull, idBox).size(), 1,
+                "行首点起笔：完整汉字 字 应保持 1 组");
+
+        // 3. 法/氵：第一点接第二点与第三笔提画，以及完整 法 字，均应保持 1 组。
+        List<Geom.Box> waterRadical = Arrays.asList(
+                new Geom.Box(105, 105, 120, 118),
+                new Geom.Box(100, 138, 115, 150),
+                new Geom.Box(102, 165, 125, 195));
+        checkEq(Geom.splitSpatialGroups(waterRadical, idBox).size(), 1,
+                "行首点起笔：氵 三笔单独书写应保持 1 组");
+
+        List<Geom.Box> faFull = Arrays.asList(
+                new Geom.Box(105, 105, 120, 118),
+                new Geom.Box(100, 138, 115, 150),
+                new Geom.Box(102, 165, 125, 195),
+                new Geom.Box(135, 122, 192, 130),
+                new Geom.Box(160, 102, 168, 152),
+                new Geom.Box(130, 150, 198, 158),
+                new Geom.Box(136, 158, 190, 194));
+        checkEq(Geom.splitSpatialGroups(faFull, idBox).size(), 1,
+                "行首点起笔：完整汉字 法 应保持 1 组");
+
+        // 4. 广 与多点起笔字（兴、学）连续三点起笔应保持 1 组。
+        List<Geom.Box> guangChar = Arrays.asList(
+                new Geom.Box(146, 100, 156, 116),
+                new Geom.Box(104, 122, 198, 130),
+                new Geom.Box(104, 128, 118, 198));
+        checkEq(Geom.splitSpatialGroups(guangChar, idBox).size(), 1,
+                "行首点起笔：广 字应保持 1 组");
+
+        List<Geom.Box> xingChar = Arrays.asList(
+                new Geom.Box(110, 102, 122, 118),
+                new Geom.Box(144, 100, 156, 116),
+                new Geom.Box(178, 102, 192, 120),
+                new Geom.Box(100, 132, 200, 140),
+                new Geom.Box(115, 156, 142, 196),
+                new Geom.Box(158, 156, 188, 196));
+        checkEq(Geom.splitSpatialGroups(xingChar, idBox).size(), 1,
+                "多点起笔：兴 连续三点起笔应保持 1 组");
+
+        List<Geom.Box> xueChar = Arrays.asList(
+                new Geom.Box(112, 100, 124, 114),
+                new Geom.Box(144, 100, 156, 114),
+                new Geom.Box(176, 102, 190, 118),
+                new Geom.Box(102, 122, 112, 140),
+                new Geom.Box(108, 120, 198, 138),
+                new Geom.Box(122, 146, 178, 156),
+                new Geom.Box(148, 154, 156, 198),
+                new Geom.Box(110, 168, 190, 176));
+        checkEq(Geom.splitSpatialGroups(xueChar, idBox).size(), 1,
+                "多点起笔：学 连续三点与宝盖起笔应保持 1 组");
+
+        // 5. 小字号正常手写（40px 字高）：单行点起笔不误拆，两行正常切分为 2 组。
+        List<Geom.Box> smallRow1 = Arrays.asList(
+                new Geom.Box(117, 100, 123, 107),
+                new Geom.Box(100, 111, 140, 114),
+                new Geom.Box(105, 114, 132, 140),
+                new Geom.Box(108, 114, 138, 140),
+                new Geom.Box(152, 102, 188, 108),
+                new Geom.Box(168, 104, 172, 138),
+                new Geom.Box(150, 134, 190, 140));
+        checkEq(Geom.splitSpatialGroups(smallRow1, idBox).size(), 1,
+                "小字号手写（40px）：行首点起笔单行不应误拆");
+
+        List<Geom.Box> smallTwoRows = new ArrayList<Geom.Box>(smallRow1);
+        // 第二行位于 y = 175..215（行距 35px），同样以点起笔汉字开头。
+        smallTwoRows.add(new Geom.Box(117, 175, 123, 182));
+        smallTwoRows.add(new Geom.Box(101, 184, 105, 193));
+        smallTwoRows.add(new Geom.Box(103, 183, 139, 191));
+        smallTwoRows.add(new Geom.Box(110, 195, 135, 215));
+        smallTwoRows.add(new Geom.Box(152, 177, 188, 183));
+        smallTwoRows.add(new Geom.Box(150, 209, 190, 215));
+        List<List<Geom.Box>> smallSplit = Geom.splitSpatialGroups(smallTwoRows, idBox);
+        checkEq(smallSplit.size(), 2, "小字号手写（40px）：两行应正常切分为 2 组");
+        if (smallSplit.size() == 2) {
+            checkEq(smallSplit.get(0).size(), 7, "小字号手写（40px）：第 1 行笔画数正确");
+            checkEq(smallSplit.get(1).size(), 6, "小字号手写（40px）：第 2 行笔画数正确");
+        }
+
+        // 6. 两行均以点起笔汉字开头：标准行距 80px 与紧凑行距 55px 均准确拆分为 2 组。
+        List<Geom.Box> twoDotRowsGap80 = new ArrayList<Geom.Box>(wenFull);
+        twoDotRowsGap80.add(new Geom.Box(105, 278, 120, 291));
+        twoDotRowsGap80.add(new Geom.Box(100, 311, 115, 323));
+        twoDotRowsGap80.add(new Geom.Box(102, 338, 125, 368));
+        twoDotRowsGap80.add(new Geom.Box(135, 295, 192, 303));
+        twoDotRowsGap80.add(new Geom.Box(160, 278, 168, 325));
+        twoDotRowsGap80.add(new Geom.Box(130, 323, 198, 331));
+        List<List<Geom.Box>> splitGap80 = Geom.splitSpatialGroups(twoDotRowsGap80, idBox);
+        checkEq(splitGap80.size(), 2, "双行点起笔（标准行距 80px）：应拆分为 2 组");
+        if (splitGap80.size() == 2) {
+            checkEq(splitGap80.get(0).size(), 4, "双行点起笔（标准行距 80px）：第 1 行笔画数正确");
+            checkEq(splitGap80.get(1).size(), 6, "双行点起笔（标准行距 80px）：第 2 行笔画数正确");
+        }
+
+        List<Geom.Box> twoDotRowsGap55 = new ArrayList<Geom.Box>(wenFull);
+        // 第 1 行 bottom = 198，第 2 行 top = 253（行距 55px）。
+        twoDotRowsGap55.add(new Geom.Box(145, 253, 155, 268));
+        twoDotRowsGap55.add(new Geom.Box(102, 273, 112, 295));
+        twoDotRowsGap55.add(new Geom.Box(108, 271, 198, 291));
+        twoDotRowsGap55.add(new Geom.Box(122, 299, 178, 309));
+        twoDotRowsGap55.add(new Geom.Box(148, 307, 156, 351));
+        List<List<Geom.Box>> splitGap55 = Geom.splitSpatialGroups(twoDotRowsGap55, idBox);
+        checkEq(splitGap55.size(), 2, "双行点起笔（紧凑行距 55px）：应拆分为 2 组");
+        if (splitGap55.size() == 2) {
+            checkEq(splitGap55.get(0).size(), 4, "双行点起笔（紧凑行距 55px）：第 1 行笔画数正确");
+            checkEq(splitGap55.get(1).size(), 5, "双行点起笔（紧凑行距 55px）：第 2 行笔画数正确");
+        }
+
+        // 7. 链路集成验证：SelectionMath.spatialRows 与 OcrPrefetchPlanner.plan 对行首点起笔单行返回 1 行。
+        List<List<Geom.Point>> leadingDotLineStrokes = new ArrayList<List<Geom.Point>>();
+        for (Geom.Box b : faFull) {
+            leadingDotLineStrokes.add(strokeFromBox(b));
+        }
+        // 在同一行右侧续写一个常规汉字，模拟真实词语（如“法制”）。
+        leadingDotLineStrokes.add(strokeFromBox(new Geom.Box(220, 110, 300, 118)));
+        leadingDotLineStrokes.add(strokeFromBox(new Geom.Box(256, 102, 264, 196)));
+        leadingDotLineStrokes.add(strokeFromBox(new Geom.Box(222, 150, 298, 158)));
+        checkEq(SelectionMath.spatialRows(leadingDotLineStrokes), 1,
+                "SelectionMath.spatialRows：行首点起笔单行应返回 1 行");
+        List<LineImage> prefetched = OcrPrefetchPlanner.plan(leadingDotLineStrokes);
+        checkEq(prefetched.size(), 1,
+                "OcrPrefetchPlanner.plan：行首点起笔单行应生成 1 张预取行图");
     }
 }

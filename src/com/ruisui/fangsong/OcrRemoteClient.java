@@ -79,7 +79,7 @@ final class OcrRemoteClient implements OcrClient {
     /** Starts an explicit bind if not already bound; never blocks. */
     void ensureBound() {
         synchronized (lock) {
-            if (sessionGuard.isBindingOrBound()) return;
+            if (sessionGuard.isClosed() || sessionGuard.isBindingOrBound()) return;
             if (appCtx == null) return;
             Intent intent = new Intent();
             intent.setComponent(new ComponentName(
@@ -103,6 +103,43 @@ final class OcrRemoteClient implements OcrClient {
         synchronized (lock) {
             return sessionGuard.isBound();
         }
+    }
+
+    /** 客户端是否已进入终态关闭。 */
+    boolean isClosed() {
+        synchronized (lock) {
+            return sessionGuard.isClosed();
+        }
+    }
+
+    /**
+     * 可复用解绑：断开 :ocr 服务连接并清空结果缓存与待预取队列，
+     * 同时保留工作线程以支持后续通过 {@link #ensureBound()} 自动重连。
+     */
+    void unbind(String reason) {
+        String effectiveReason = (reason == null || reason.isEmpty()) ? "unbind" : reason;
+        synchronized (lock) {
+            buffer.clearCache();
+            buffer.clearPrefetchQueue();
+        }
+        dropConnection(null, null, effectiveReason);
+    }
+
+    /**
+     * 终态关闭：在状态机中标记已关闭，释放连接、死亡监听与缓冲队列，
+     * 并终止后台工作线程；关闭后拒绝后续所有绑定、预热、预取与识别请求。
+     */
+    void close() {
+        OcrClientBuffer.DropResult<OcrConnection, IBinder, IBinder.DeathRecipient> dropped;
+        synchronized (lock) {
+            dropped = sessionGuard.close("close");
+            buffer.clearCache();
+            buffer.clearPrefetchQueue();
+        }
+        if (dropped != null) {
+            releaseDroppedConnection(dropped);
+        }
+        worker.shutdownNow();
     }
 
     /** Starts a single conversion batch main-thread OCR wait budget window. */
@@ -130,9 +167,13 @@ final class OcrRemoteClient implements OcrClient {
      */
     boolean prefetch(final LineImage image) {
         if (image == null) return false;
+        synchronized (lock) {
+            if (sessionGuard.isClosed()) return false;
+        }
         ensureBound();
         boolean accepted;
         synchronized (lock) {
+            if (sessionGuard.isClosed()) return false;
             accepted = buffer.enqueuePrefetch(image);
         }
         if (accepted) {
@@ -145,6 +186,7 @@ final class OcrRemoteClient implements OcrClient {
     private void drainPrefetch() {
         final IBinder b;
         synchronized (lock) {
+            if (sessionGuard.isClosed()) return;
             b = sessionGuard.activeBinder();
             if (b == null || buffer.pendingPrefetchSize() == 0) return;
         }
@@ -152,6 +194,10 @@ final class OcrRemoteClient implements OcrClient {
         final IBinder target;
         final LineImage image;
         synchronized (lock) {
+            if (sessionGuard.isClosed()) {
+                inFlight.set(false);
+                return;
+            }
             target = sessionGuard.activeBinder();
             if (target == null) {
                 inFlight.set(false);
@@ -190,9 +236,15 @@ final class OcrRemoteClient implements OcrClient {
 
     /** Asynchronous warmup through the single worker; drains staged prefetches on completion. */
     void warmUp() {
+        synchronized (lock) {
+            if (sessionGuard.isClosed()) return;
+        }
         ensureBound();
         final IBinder b;
-        synchronized (lock) { b = sessionGuard.activeBinder(); }
+        synchronized (lock) {
+            if (sessionGuard.isClosed()) return;
+            b = sessionGuard.activeBinder();
+        }
         if (b == null) return;
         if (!inFlight.compareAndSet(false, true)) return;
         try {
@@ -215,12 +267,22 @@ final class OcrRemoteClient implements OcrClient {
 
     @Override public OcrResponse recognize(final LineImage image, long timeoutMs) {
         if (image == null) return OcrResponse.failure(OcrProtocol.STATUS_BAD_INPUT, "null-image");
+        synchronized (lock) {
+            if (sessionGuard.isClosed()) {
+                return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
+            }
+        }
         OcrResponse cached = takeCache(image);
         if (cached != null) return cached;
         ensureBound();
         final boolean mainThread = onMainThread();
         final IBinder b;
-        synchronized (lock) { b = sessionGuard.activeBinder(); }
+        synchronized (lock) {
+            if (sessionGuard.isClosed()) {
+                return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
+            }
+            b = sessionGuard.activeBinder();
+        }
         if (b == null) {
             if (mainThread) {
                 // Never wait for a cold bind on the main thread: onServiceConnected
@@ -269,6 +331,9 @@ final class OcrRemoteClient implements OcrClient {
             });
         } catch (RejectedExecutionException busy) {
             inFlight.set(false);
+            if (isClosed()) {
+                return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
+            }
             return OcrResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
         }
         final long waitStartNanos = System.nanoTime();
@@ -413,6 +478,11 @@ final class OcrRemoteClient implements OcrClient {
             if (dropped == null) return;
             clearCache();
         }
+        releaseDroppedConnection(dropped);
+    }
+
+    private void releaseDroppedConnection(
+            OcrClientBuffer.DropResult<OcrConnection, IBinder, IBinder.DeathRecipient> dropped) {
         if (dropped.unlinkDeath) {
             try {
                 dropped.binder.unlinkToDeath(dropped.deathRecipient, 0);
