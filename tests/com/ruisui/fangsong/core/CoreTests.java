@@ -123,6 +123,7 @@ public final class CoreTests {
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
         testMarkerFilterScaleAndGlyphAspect();
+        testOcrConnectionStateMachine();
         testOcrScratchBufferReuseAndEquivalence();
         testOcrModelCacheStreamingVerification();
         testOcrIdlePolicyStateMachine();
@@ -11583,6 +11584,256 @@ public final class CoreTests {
         scribbleGroup.add(line("sc_ref", 110, 110, 170, 165, 0xFF111111).pts);
         check(MarkerFilter.isAnnotation(scribble, scribbleGroup),
                 "MarkerFilter: high-reversal scribble detected as annotation");
+    }
+
+    private static void testOcrConnectionStateMachine() {
+        // 1. 默认常量与初始 IDLE 状态检查
+        check(OcrProtocol.BIND_TIMEOUT_MS > 0, "OcrProtocol.BIND_TIMEOUT_MS 必须为正数");
+        OcrConnectionState<Object, Object, Object> sm =
+                new OcrConnectionState<Object, Object, Object>(OcrProtocol.BIND_TIMEOUT_MS);
+        checkEq(sm.state(), OcrConnectionState.State.IDLE, "初始状态应为 IDLE");
+        checkEq(sm.generation(), 0L, "初始连接代数应为 0");
+        check(sm.isIdle() && !sm.isBinding() && !sm.isConnected(), "初始状态标记正确");
+        check(sm.shouldStartBind(1000L), "IDLE 状态下应允许发起绑定");
+
+        // 2. 正常绑定 -> 未超时复用等待 -> 成功连接 -> 已连接复用
+        Object conn1 = new Object();
+        Object binder1 = new Object();
+        Object death1 = new Object();
+        OcrConnectionState.BindPlan<Object> plan1 = sm.requestBind(conn1, 1000L);
+        check(plan1.shouldBind && !plan1.timedOutPreviousBind && plan1.staleConnectionToUnbind == null,
+                "第 1 代绑定计划应要求发起绑定且无待回收旧连接");
+        checkEq(plan1.generation, 1L, "第 1 代绑定代数应为 1");
+        checkEq(sm.state(), OcrConnectionState.State.BINDING, "发起绑定后状态应为 BINDING");
+        checkEq(sm.bindStartedAtMs(), 1000L, "应记录绑定起始单调时间戳");
+
+        // 未超过 BIND_TIMEOUT_MS 时重复 requestBind 应复用等待，不签发新代数
+        long beforeTimeout = 1000L + OcrProtocol.BIND_TIMEOUT_MS - 1L;
+        check(!sm.shouldStartBind(beforeTimeout), "未超时绑定期间 shouldStartBind 应返回 false");
+        OcrConnectionState.BindPlan<Object> waitPlan = sm.requestBind(new Object(), beforeTimeout);
+        check(!waitPlan.shouldBind && waitPlan.staleConnectionToUnbind == null && waitPlan.generation == 1L,
+                "未超时绑定期间应继续等待第 1 代连接");
+
+        // 空 Binder 连接回调被拒绝，且通过 dropByConnection 回收活跃连接
+        check(!sm.onConnected(conn1, null, death1), "onConnected 必须拒绝空 Binder");
+        checkEq(sm.state(), OcrConnectionState.State.BINDING, "拒绝空 Binder 后状态仍由显式拆连处理");
+        OcrConnectionState.DropPlan<Object, Object, Object> nullBinderDrop =
+                sm.dropByConnection(conn1, "null-binder");
+        check(nullBinderDrop != null && nullBinderDrop.unbind && !nullBinderDrop.unlinkDeath
+                && nullBinderDrop.clearCache && nullBinderDrop.connection == conn1,
+                "活跃连接收到空 Binder 时应拆连并要求解绑、清缓存");
+        check(sm.isIdle(), "空 Binder 拆连后应回到 IDLE");
+
+        // 3. 绑定超时回收与重连恢复
+        Object connTimeout = new Object();
+        OcrConnectionState.BindPlan<Object> plan2 = sm.requestBind(connTimeout, 2000L);
+        check(plan2.shouldBind && plan2.generation == 2L, "第 2 代绑定开始");
+        long atTimeout = 2000L + OcrProtocol.BIND_TIMEOUT_MS;
+        check(sm.shouldStartBind(atTimeout), "达到 BIND_TIMEOUT_MS 后应允许超时回收并重连");
+
+        Object conn3 = new Object();
+        Object binder3 = new Object();
+        Object death3 = new Object();
+        OcrConnectionState.BindPlan<Object> plan3 = sm.requestBind(conn3, atTimeout);
+        check(plan3.shouldBind && plan3.timedOutPreviousBind && plan3.staleConnectionToUnbind == connTimeout,
+                "超时重连应返回待异步解绑的旧连接句柄");
+        checkEq(plan3.generation, 3L, "超时重连应推进连接代数到 3");
+        check(sm.activeConnection() == conn3 && sm.bindStartedAtMs() == atTimeout,
+                "超时重连后活跃连接与起始时间应更新为第 3 代");
+
+        // 旧超时连接晚到的 onConnected / onServiceDisconnected / onBindingDied / onNullBinding 全部忽略
+        check(!sm.onConnected(connTimeout, new Object(), new Object()),
+                "超时被淘汰的旧连接晚到 onConnected 必须被忽略");
+        check(sm.dropByConnection(connTimeout, "disconnected") == null,
+                "旧连接晚到 onServiceDisconnected 必须被忽略");
+        check(sm.dropByConnection(connTimeout, "binding-died") == null,
+                "旧连接晚到 onBindingDied 必须被忽略");
+        check(sm.dropByConnection(connTimeout, "null-binding") == null,
+                "旧连接晚到 onNullBinding 必须被忽略");
+        check(sm.dropByConnection(connTimeout, "null-binder") == null,
+                "旧连接晚到空 Binder 回调必须被忽略");
+        check(!sm.onBindFailed(connTimeout), "旧连接晚到 onBindFailed 必须被忽略");
+
+        // 第 3 代连接成功建立，之后重复 onConnected 与已连接时 requestBind 均保持稳定
+        check(sm.onConnected(conn3, binder3, death3), "第 3 代连接应成功进入 CONNECTED");
+        check(sm.isConnected() && sm.activeBinder() == binder3 && sm.activeDeathRecipient() == death3,
+                "第 3 代连接状态与句柄应一致");
+        check(!sm.onConnected(conn3, new Object(), new Object()), "已连接后重复 onConnected 应被拒绝");
+        check(!sm.shouldStartBind(atTimeout + OcrProtocol.BIND_TIMEOUT_MS * 10L),
+                "已连接状态下不应触发绑定超时重连");
+        OcrConnectionState.BindPlan<Object> reusePlan =
+                sm.requestBind(new Object(), atTimeout + OcrProtocol.BIND_TIMEOUT_MS * 10L);
+        check(!reusePlan.shouldBind && reusePlan.staleConnectionToUnbind == null && reusePlan.generation == 3L,
+                "已连接状态下 requestBind 应直接复用当前连接");
+
+        // 4. 协同验证：旧连接/旧 Binder 死亡/旧传输失败不误拆第 4 代新连接也不误清有效缓存
+        OcrClientBuffer cacheBuf = new OcrClientBuffer();
+        LineImage cachedImg = makeTestLineImage(48, 24, 301);
+        OcrConnectionState.DropPlan<Object, Object, Object> drop3 =
+                sm.dropByConnection(conn3, "disconnected");
+        check(drop3 != null && drop3.generation == 3L && drop3.unbind && drop3.unlinkDeath
+                && drop3.binder == binder3 && drop3.deathRecipient == death3,
+                "活跃第 3 代连接断开应返回完整的 unlinkDeath 与 unbind 句柄");
+
+        Object conn4 = new Object();
+        Object binder4 = new Object();
+        Object death4 = new Object();
+        OcrConnectionState.BindPlan<Object> plan4 = sm.requestBind(conn4, atTimeout + 100L);
+        check(plan4.shouldBind && plan4.generation == 4L, "第 4 代重连启动");
+        check(sm.onConnected(conn4, binder4, death4), "第 4 代重连成功");
+        cacheBuf.storeCache(cachedImg, makeTestOcrOk("新缓存"), 9000000L);
+
+        // 模拟旧第 3 代所有延迟事件：均不可拆毁第 4 代，也不可清空第 4 代预取缓存
+        OcrConnectionState.DropPlan<Object, Object, Object> staleDisconnect =
+                sm.dropByConnection(conn3, "disconnected");
+        if (staleDisconnect != null && staleDisconnect.clearCache) cacheBuf.clearCache();
+        OcrConnectionState.DropPlan<Object, Object, Object> staleBindingDied =
+                sm.dropByConnection(conn3, "binding-died");
+        if (staleBindingDied != null && staleBindingDied.clearCache) cacheBuf.clearCache();
+        OcrConnectionState.DropPlan<Object, Object, Object> staleNullBinding =
+                sm.dropByConnection(conn3, "null-binding");
+        if (staleNullBinding != null && staleNullBinding.clearCache) cacheBuf.clearCache();
+        OcrConnectionState.DropPlan<Object, Object, Object> staleDeath =
+                sm.dropByDeath(conn3, binder3, death3, "death");
+        if (staleDeath != null && staleDeath.clearCache) cacheBuf.clearCache();
+        OcrConnectionState.DropPlan<Object, Object, Object> wrongRecipientDeath =
+                sm.dropByDeath(conn4, binder4, new Object(), "death");
+        if (wrongRecipientDeath != null && wrongRecipientDeath.clearCache) cacheBuf.clearCache();
+        OcrConnectionState.DropPlan<Object, Object, Object> staleTransport =
+                sm.dropByBinder(binder3, "DeadObjectException");
+        if (staleTransport != null && staleTransport.clearCache) cacheBuf.clearCache();
+
+        check(staleDisconnect == null && staleBindingDied == null && staleNullBinding == null
+                && staleDeath == null && wrongRecipientDeath == null && staleTransport == null,
+                "所有旧连接、旧 Binder、错配 DeathRecipient 与旧传输失败事件必须被拒绝");
+        check(sm.isConnected() && sm.activeConnection() == conn4 && sm.activeBinder() == binder4,
+                "第 4 代活跃连接应保持完好");
+        checkEq(cacheBuf.cacheSize(), 1, "旧事件被忽略时绝不能误清有效预取缓存");
+
+        // 活跃第 4 代真实传输失败：应拆连并清空缓存
+        OcrConnectionState.DropPlan<Object, Object, Object> activeTransport =
+                sm.dropByBinder(binder4, "DeadObjectException");
+        check(activeTransport != null && activeTransport.generation == 4L
+                && activeTransport.unbind && activeTransport.unlinkDeath && activeTransport.clearCache
+                && activeTransport.connection == conn4 && activeTransport.binder == binder4
+                && activeTransport.deathRecipient == death4,
+                "活跃第 4 代传输失败应返回完整清理句柄并指示清空缓存");
+        if (activeTransport != null && activeTransport.clearCache) cacheBuf.clearCache();
+        checkEq(cacheBuf.cacheSize(), 0, "活跃连接真实失败后应清空缓存");
+        check(sm.isIdle(), "活跃连接拆连后应回到 IDLE");
+
+        // 5. bindService 同步失败回滚：回到 IDLE 且不影响后续重试
+        Object conn5 = new Object();
+        OcrConnectionState.BindPlan<Object> plan5 = sm.requestBind(conn5, atTimeout + 500L);
+        check(plan5.shouldBind && plan5.generation == 5L, "第 5 代绑定启动");
+        check(sm.onBindFailed(conn5), "活跃绑定失败应成功回滚至 IDLE");
+        check(sm.isIdle(), "onBindFailed 后状态应回到 IDLE");
+        check(!sm.onBindFailed(conn5), "重复 onBindFailed 应返回 false");
+
+        // 6. 并发交错测试：多线程并发发起旧回调、超时重连与活跃连接，验证代数单调与状态一致
+        final OcrConnectionState<Object, Object, Object> concurrentSm =
+                new OcrConnectionState<Object, Object, Object>(100L);
+        final java.util.concurrent.atomic.AtomicBoolean raceError =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Object raceStaleConn = new Object();
+        final Object raceStaleBinder = new Object();
+        final Object raceStaleDeath = new Object();
+        concurrentSm.requestBind(raceStaleConn, 0L);
+        concurrentSm.onConnected(raceStaleConn, raceStaleBinder, raceStaleDeath);
+        concurrentSm.dropByConnection(raceStaleConn, "init-drop");
+
+        Thread staleWorker = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    for (int i = 0; i < 400; i++) {
+                        if (concurrentSm.onConnected(raceStaleConn, raceStaleBinder, raceStaleDeath)) {
+                            raceError.set(true);
+                        }
+                        if (concurrentSm.dropByConnection(raceStaleConn, "disconnected") != null) {
+                            raceError.set(true);
+                        }
+                        if (concurrentSm.dropByBinder(raceStaleBinder, "DeadObjectException") != null) {
+                            raceError.set(true);
+                        }
+                        if (concurrentSm.dropByDeath(raceStaleConn, raceStaleBinder, raceStaleDeath, "death") != null) {
+                            raceError.set(true);
+                        }
+                    }
+                } catch (Throwable t) {
+                    raceError.set(true);
+                }
+            }
+        });
+        staleWorker.start();
+        long lastGen = concurrentSm.generation();
+        long clock = 1000L;
+        for (int i = 0; i < 120; i++) {
+            Object c = new Object();
+            Object b = new Object();
+            Object d = new Object();
+            OcrConnectionState.BindPlan<Object> p = concurrentSm.requestBind(c, clock);
+            if (!p.shouldBind || p.generation <= lastGen) {
+                raceError.set(true);
+                break;
+            }
+            lastGen = p.generation;
+            if ((i & 1) == 0) {
+                // 偶数轮正常连接并按专属死亡监听拆连
+                if (!concurrentSm.onConnected(c, b, d)) {
+                    raceError.set(true);
+                    break;
+                }
+                OcrConnectionState.DropPlan<Object, Object, Object> dp =
+                        concurrentSm.dropByDeath(c, b, d, "death");
+                if (dp == null || dp.connection != c || dp.binder != b || dp.deathRecipient != d) {
+                    raceError.set(true);
+                    break;
+                }
+                clock += 10L;
+            } else {
+                // 奇数轮模拟绑定超时，由下一轮推进时钟触发回收
+                clock += 150L;
+            }
+        }
+        try {
+            staleWorker.join(3000L);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            raceError.set(true);
+        }
+        check(!raceError.get(), "多线程并发交错下旧回调绝不能干扰活跃连接或破坏代数单调性");
+
+        // 7. 显式可复用 unbind 与终态 close 生命周期验证
+        OcrConnectionState<Object, Object, Object> lifeSm =
+                new OcrConnectionState<Object, Object, Object>(OcrProtocol.BIND_TIMEOUT_MS);
+        Object lc1 = new Object();
+        Object lb1 = new Object();
+        Object ld1 = new Object();
+        check(lifeSm.requestBind(lc1, 100L).shouldBind, "生命周期测试：第 1 代绑定应成功");
+        check(lifeSm.onConnected(lc1, lb1, ld1), "生命周期测试：第 1 代连接应成功");
+        OcrConnectionState.DropPlan<Object, Object, Object> unbindPlan = lifeSm.unbind("activity-stop");
+        check(unbindPlan != null && unbindPlan.unbind && unbindPlan.unlinkDeath
+                && unbindPlan.connection == lc1 && unbindPlan.binder == lb1 && unbindPlan.deathRecipient == ld1,
+                "可复用 unbind 应返回待释放的连接与死亡监听句柄");
+        check(!lifeSm.isClosed() && lifeSm.isIdle(), "可复用 unbind 后应回到 IDLE 且未关闭");
+        check(lifeSm.unbind("repeat-unbind") == null, "IDLE 状态下重复 unbind 应幂等返回 null");
+
+        Object lc2 = new Object();
+        Object lb2 = new Object();
+        Object ld2 = new Object();
+        check(lifeSm.shouldStartBind(200L) && lifeSm.requestBind(lc2, 200L).shouldBind,
+                "可复用 unbind 后应允许重新发起绑定");
+        check(lifeSm.onConnected(lc2, lb2, ld2), "可复用 unbind 后重连应成功进入 CONNECTED");
+
+        OcrConnectionState.DropPlan<Object, Object, Object> closePlan = lifeSm.close("close");
+        check(closePlan != null && closePlan.unbind && closePlan.unlinkDeath
+                && closePlan.connection == lc2 && closePlan.binder == lb2 && closePlan.deathRecipient == ld2,
+                "终态 close 应返回活跃连接与死亡监听句柄");
+        check(lifeSm.isClosed() && !lifeSm.isConnected() && !lifeSm.shouldStartBind(300L),
+                "终态 close 后应标记已关闭且拒绝后续绑定");
+        check(!lifeSm.requestBind(new Object(), 300L).shouldBind, "关闭后 requestBind 必须拒绝绑定");
+        check(!lifeSm.onConnected(lc2, lb2, ld2), "关闭后延迟到达的 onConnected 必须被拒绝");
+        check(lifeSm.close("repeat-close") == null, "重复 close 应幂等返回 null");
     }
 
     private static void testOcrScratchBufferReuseAndEquivalence() {

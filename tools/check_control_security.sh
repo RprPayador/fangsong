@@ -1916,5 +1916,44 @@ assert "setObjectExtra(" in append_hook_body and "getObjectExtra(" in append_hoo
 assert "if (modifying) return;" in append_hook_body, \
     "hookUserAppend must keep modifying guard in both before and after hooks"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation (source/static only)")
+# OCR 连接状态机与超时回收防回归检查：纯 Java 状态机、单调时钟绑定超时、锁外系统调用与 API 23 兼容。
+assert "BIND_TIMEOUT_MS" in protocol_src, \
+    "ocr connection state: OcrProtocol 必须定义跨进程绑定超时常量 BIND_TIMEOUT_MS"
+conn_state_src = read("src/com/ruisui/fangsong/core/OcrConnectionState.java")
+conn_state_n = norm(conn_state_src)
+assert "import android." not in conn_state_src, \
+    "ocr connection state: OcrConnectionState 必须保持纯 Java，禁止引入 android.* 依赖"
+for token in ("IDLE", "BINDING", "CONNECTED", "requestBind(", "onConnected(",
+              "dropByConnection(", "dropByBinder(", "dropByDeath("):
+    assert token in conn_state_n, \
+        "ocr connection state: OcrConnectionState 缺少关键状态或迁移接口: " + token
+assert "OcrConnectionState" in client_src and "SystemClock.elapsedRealtime()" in client_src, \
+    "ocr connection state: OcrRemoteClient 必须通过 SystemClock.elapsedRealtime() 驱动 OcrConnectionState"
+ensure_bound_body = norm(strip_java_comments(
+    method_body(client_src, r"void ensureBound\(\)")
+))
+assert "requestBind(" in ensure_bound_body and "bindService(" in ensure_bound_body, \
+    "ocr connection state: ensureBound 必须通过状态机 requestBind 决策并调用 bindService"
+assert re.search(r"synchronized\s*\(\s*lock\s*\)\s*\{[^}]*bindService\s*\(", ensure_bound_body) is None, \
+    "ocr connection state: ensureBound 必须在同步锁外调用 bindService"
+assert re.search(r"@Override\s+public\s+void\s+onBindingDied\s*\(", client_src) is None \
+    and re.search(r"@Override\s+public\s+void\s+onNullBinding\s*\(", client_src) is None, \
+    "ocr connection state: onBindingDied 与 onNullBinding 必须保持不加 @Override 以兼容 API 23"
+on_conn_body = norm(strip_java_comments(
+    method_body(client_src, r"@Override public void onServiceConnected\(ComponentName name, final IBinder service\)")
+))
+assert "new IBinder.DeathRecipient()" in on_conn_body and "linkToDeath(" in on_conn_body, \
+    "ocr connection state: onServiceConnected 必须为每个已连接 IBinder 创建专属 DeathRecipient 并执行 linkToDeath"
+assert re.search(r"synchronized\s*\(\s*lock\s*\)\s*\{[^}]*linkToDeath\s*\(", on_conn_body) is None, \
+    "ocr connection state: onServiceConnected 必须在同步锁外执行 linkToDeath"
+drop_conn_body = norm(strip_java_comments(
+    method_body(client_src, r"private void dropConnection\([^)]*\)")
+))
+assert "if (dropped == null) return;" in drop_conn_body \
+    and drop_conn_body.index("if (dropped == null) return;") < drop_conn_body.index("clearCache()"), \
+    "ocr connection state: dropConnection 仅可在状态机确认身份匹配后清空预取缓存"
+assert re.search(r"synchronized\s*\(\s*lock\s*\)\s*\{[^}]*(?:unlinkToDeath|unbindService)\s*\(", drop_conn_body) is None, \
+    "ocr connection state: dropConnection 必须在同步锁外执行 unlinkToDeath 与 unbindService"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine (source/static only)")
 PY

@@ -37,6 +37,8 @@ public final class OcrProtocol {
      */
     public static final int MAIN_THREAD_WAIT_MS = 200;
     public static final int WARMUP_TIMEOUT_MS = 5000;
+    /** 跨进程绑定 :ocr 服务的超时阈值（毫秒），超时后允许回收旧连接并重新绑定。 */
+    public static final int BIND_TIMEOUT_MS = 5000;
 
     /** Bounded line image carried over Binder. */
     public static final int MAX_IMAGE_WIDTH = 2048;
