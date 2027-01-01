@@ -15,8 +15,30 @@ import java.util.List;
  */
 public final class OcrLineRenderer {
     private static final long MAX_PIXEL_WORK = 6000000L;
+    public static final float MIN_CANVAS_RADIUS = 2.0f;
+    public static final float MAX_CANVAS_RADIUS = 2.8f;
 
     private OcrLineRenderer() {}
+
+    /**
+     * Normalizes the canvas-space stroke radius so small cursive writing does
+     * not turn into fused black ink blobs at 48px OCR height and oversized
+     * writing does not fade out to hairlines.
+     */
+    public static float normalizedCanvasRadius(float scale, float targetInkHeight,
+            float renderedInkHeight) {
+        float scaleFactor = targetInkHeight / OcrProtocol.TARGET_INK_HEIGHT;
+        float heightFactor = targetInkHeight > 0f
+                ? Math.max(0.25f, Math.min(1f, renderedInkHeight / targetInkHeight))
+                : 1f;
+        float minR = Math.max(0.8f, MIN_CANVAS_RADIUS * scaleFactor * heightFactor);
+        float maxR = Math.max(minR, MAX_CANVAS_RADIUS * scaleFactor * heightFactor);
+        float raw = (OcrProtocol.PEN_WIDTH / 2f) * scale;
+        if (!Geom.finite(raw)) return minR;
+        if (raw < minR) return minR;
+        if (raw > maxR) return maxR;
+        return raw;
+    }
 
     public static LineImage render(List<List<Geom.Point>> strokes) {
         return render(strokes, OcrProtocol.TARGET_INK_HEIGHT, OcrProtocol.LINE_MARGIN);
@@ -46,19 +68,31 @@ public final class OcrLineRenderer {
         if (strokeCount == 0 || pointCount == 0) return null;
         float contentW = Math.max(1f, right - left);
         float contentH = Math.max(1f, bottom - top);
-        float radius = OcrProtocol.PEN_WIDTH / 2f;
-        // The pen adds radius on every side; keep the inked bbox (not the raw
-        // point bbox) at the target height so the model sees full-size glyphs.
-        float scale = Math.min(targetInkHeight / (contentH + 2f * radius),
-                (OcrProtocol.MAX_IMAGE_WIDTH - 2f * margin - 2f * radius) / (contentW + 2f * radius));
+        float nominalRadius = (OcrProtocol.PEN_WIDTH / 2f)
+                * (targetInkHeight / OcrProtocol.TARGET_INK_HEIGHT);
+        float availH = Math.max(1f, targetInkHeight - 2f * nominalRadius);
+        float availW = Math.max(1f,
+                OcrProtocol.MAX_IMAGE_WIDTH - 2f * margin - 2f * nominalRadius);
+        float scale = Math.min(availH / contentH, availW / contentW);
         if (!Geom.finite(scale) || scale <= 0f) return null;
-        int width = (int) Math.ceil(contentW * scale + 2f * margin + 2f * radius);
+        float renderedInkH = contentH * scale;
+        float canvasRadius = normalizedCanvasRadius(scale, targetInkHeight, renderedInkH);
+        if (canvasRadius > nominalRadius) {
+            float adjH = Math.max(1f, targetInkHeight - 2f * canvasRadius);
+            float adjW = Math.max(1f,
+                    OcrProtocol.MAX_IMAGE_WIDTH - 2f * margin - 2f * canvasRadius);
+            scale = Math.min(adjH / contentH, adjW / contentW);
+            if (!Geom.finite(scale) || scale <= 0f) return null;
+            renderedInkH = contentH * scale;
+            canvasRadius = normalizedCanvasRadius(scale, targetInkHeight, renderedInkH);
+        }
+        int width = (int) Math.ceil(contentW * scale + 2f * margin + 2f * canvasRadius);
         int height = (int) Math.ceil(targetInkHeight + 2f * margin);
         if (width < 1) width = 1;
         if (width > OcrProtocol.MAX_IMAGE_WIDTH) width = OcrProtocol.MAX_IMAGE_WIDTH;
         if (height > OcrProtocol.MAX_IMAGE_HEIGHT) height = OcrProtocol.MAX_IMAGE_HEIGHT;
-        float offsetX = margin + radius;
-        float offsetY = (height - (contentH + 2f * radius) * scale) / 2f + radius * scale;
+        float offsetX = margin + canvasRadius;
+        float offsetY = (height - renderedInkH) / 2f;
         byte[] gray = new byte[width * height];
         for (int i = 0; i < gray.length; i++) gray[i] = (byte) 255;
         long work = 0L;
@@ -71,7 +105,7 @@ public final class OcrLineRenderer {
                 Geom.Point cur = stroke.get(i);
                 float cx = offsetX + (cur.x - left) * scale;
                 float cy = offsetY + (cur.y - top) * scale;
-                work += drawSegment(gray, width, height, px, py, cx, cy, radius * scale);
+                work += drawSegment(gray, width, height, px, py, cx, cy, canvasRadius);
                 if (work > MAX_PIXEL_WORK) return null;
                 px = cx;
                 py = cy;

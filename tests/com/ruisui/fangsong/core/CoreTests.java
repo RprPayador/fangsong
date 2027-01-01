@@ -128,6 +128,9 @@ public final class CoreTests {
         testOcrIdlePolicyStateMachine();
         testSpatialGroupsLeadingDotGuard();
         testAuthoritativeBaselineShrinkAndPartialErase();
+        testSelectionAutoCoexistenceAndToolPolicy();
+        testTwoRowChineseInteriorHorizontalsAndFractions();
+        testCursiveAndOcrPipelineImprovements();
         testStrokeRenderPipelineOptimizations();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
@@ -12359,5 +12362,505 @@ public final class CoreTests {
             check(!guard.isSuppressedFor(init.groupId),
                     "历史撤销抑制边界：真实用户提交后解除抑制");
         }
+    }
+
+    private static void testSelectionAutoCoexistenceAndToolPolicy() {
+        // 1. auto=true + selectionEnabled=true coexist cleanly without suppressing
+        // pen-up auto conversion, unless a selection settlement is actively in flight.
+        ConversionSettings s = new ConversionSettings();
+        s.enabled = true;
+        s.auto = true;
+        s.selection = true;
+        checkEq(s.selectionModeKey(), SelectionMode.ON,
+                "fix1: selection=true sets selectionModeKey=on");
+        check(s.runtimeAutoEnabled(),
+                "fix1: runtimeAutoEnabled stays true alongside selection=true");
+        check(s.shouldRunAutoConversion(false),
+                "fix1: auto=true + selectionEnabled=true allows normal pen-up auto-conversion");
+        check(!s.shouldRunAutoConversion(true),
+                "fix1: active selection settlement pauses auto-conversion");
+
+        // Master off or auto off still suppresses auto conversion.
+        s.auto = false;
+        check(!s.shouldRunAutoConversion(false),
+                "fix1: auto=false disables auto-conversion");
+        s.auto = true;
+        s.enabled = false;
+        check(!s.shouldRunAutoConversion(false),
+                "fix1: master enabled=false disables auto-conversion");
+        checkEq(s.selectionModeKey(), SelectionMode.OFF,
+                "fix1: master enabled=false disables selectionModeKey");
+
+        // 2. Native selection tool application policy: master/auto/formula/init
+        // toggles must never hijack Notes' writing tool into native selection.
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool("master", true, false, true),
+                "fix1: master toggle never pushes native selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool("master", true, true, true),
+                "fix1: master toggle with selection already on never pushes native selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool("panel-auto", true, true, true),
+                "fix1: panel-auto toggle never pushes native selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool("panel-formula", true, true, true),
+                "fix1: panel-formula toggle never pushes native selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool("panel-enabled", true, true, true),
+                "fix1: panel-enabled toggle never pushes native selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool("init", true, false, true),
+                "fix1: init never pushes native selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool(null, true, false, true),
+                "fix1: null reason never pushes native selection tool");
+
+        // Only explicit preferred-tool change or selection false -> true while allowed applies.
+        check(ConversionSettings.shouldApplyPreferredSelectionTool("panel-preferred", true, true, true),
+                "fix1: panel-preferred applies preferred selection tool");
+        check(ConversionSettings.shouldApplyPreferredSelectionTool("panel-preferred", false, false, false),
+                "fix1: explicit panel-preferred applies preferred selection tool");
+        check(ConversionSettings.shouldApplyPreferredSelectionTool(
+                        "panel-" + ConversionSettings.KEY_SELECTION, true, false, true),
+                "fix1: panel-selectionEnabled false->true while enabled applies selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool(
+                        "panel-" + ConversionSettings.KEY_SELECTION, true, true, false),
+                "fix1: panel-selectionEnabled true->false does not apply selection tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool(
+                        "panel-" + ConversionSettings.KEY_SELECTION, true, true, true),
+                "fix1: panel-selectionEnabled true->true (no transition) does not re-hijack tool");
+        check(!ConversionSettings.shouldApplyPreferredSelectionTool(
+                        "panel-" + ConversionSettings.KEY_SELECTION, false, false, true),
+                "fix1: panel-selectionEnabled false->true while master off does not apply tool");
+    }
+
+    private static List<Stroke> makeCjkInteriorHorizontalChar(String p, char kind,
+            float x, float y) {
+        ArrayList<Stroke> out = new ArrayList<Stroke>();
+        if (kind == '三') {
+            out.add(line(p + "_h1", x + 8, y + 6, x + 52, y + 6, 0xFF111111));
+            out.add(line(p + "_h2", x + 12, y + 32, x + 48, y + 32, 0xFF111111));
+            out.add(line(p + "_h3", x + 2, y + 60, x + 58, y + 60, 0xFF111111));
+        } else if (kind == '王') {
+            out.add(line(p + "_h1", x + 8, y + 6, x + 52, y + 6, 0xFF111111));
+            out.add(line(p + "_h2", x + 12, y + 32, x + 48, y + 32, 0xFF111111));
+            out.add(line(p + "_v", x + 30, y + 6, x + 30, y + 60, 0xFF111111));
+            out.add(line(p + "_h3", x + 2, y + 60, x + 58, y + 60, 0xFF111111));
+        } else if (kind == '主') {
+            out.add(line(p + "_d", x + 28, y, x + 33, y + 8, 0xFF111111));
+            out.add(line(p + "_h1", x + 8, y + 16, x + 52, y + 16, 0xFF111111));
+            out.add(line(p + "_h2", x + 12, y + 38, x + 48, y + 38, 0xFF111111));
+            out.add(line(p + "_v", x + 30, y + 16, x + 30, y + 62, 0xFF111111));
+            out.add(line(p + "_h3", x + 2, y + 62, x + 58, y + 62, 0xFF111111));
+        } else if (kind == '是') {
+            // 日 over 一 over 疋 (no piercing vertical through the middle horizontal bar)
+            out.add(line(p + "_rl", x + 16, y + 2, x + 16, y + 24, 0xFF111111));
+            out.add(line(p + "_rt", x + 16, y + 2, x + 44, y + 2, 0xFF111111));
+            out.add(line(p + "_rr", x + 44, y + 2, x + 44, y + 24, 0xFF111111));
+            out.add(line(p + "_rm", x + 18, y + 13, x + 42, y + 13, 0xFF111111));
+            out.add(line(p + "_rb", x + 16, y + 24, x + 44, y + 24, 0xFF111111));
+            out.add(line(p + "_mid", x + 2, y + 32, x + 58, y + 32, 0xFF111111));
+            out.add(line(p + "_bv", x + 30, y + 38, x + 30, y + 60, 0xFF111111));
+            out.add(line(p + "_bh", x + 30, y + 48, x + 48, y + 48, 0xFF111111));
+            out.add(line(p + "_bl", x + 18, y + 42, x + 8, y + 64, 0xFF111111));
+            out.add(line(p + "_br", x + 16, y + 52, x + 56, y + 64, 0xFF111111));
+        } else {
+            // 意: 立 + 日 + 心
+            out.add(line(p + "_d", x + 28, y, x + 32, y + 6, 0xFF111111));
+            out.add(line(p + "_lh1", x + 10, y + 10, x + 50, y + 10, 0xFF111111));
+            out.add(line(p + "_lh2", x + 2, y + 20, x + 58, y + 20, 0xFF111111));
+            out.add(line(p + "_rl", x + 14, y + 26, x + 14, y + 44, 0xFF111111));
+            out.add(line(p + "_rr", x + 46, y + 26, x + 46, y + 44, 0xFF111111));
+            out.add(line(p + "_rm", x + 16, y + 35, x + 44, y + 35, 0xFF111111));
+            out.add(line(p + "_rb", x + 14, y + 44, x + 46, y + 44, 0xFF111111));
+            out.add(line(p + "_xb", x + 12, y + 52, x + 48, y + 64, 0xFF111111));
+            out.add(line(p + "_xd", x + 28, y + 50, x + 34, y + 56, 0xFF111111));
+        }
+        return out;
+    }
+
+    private static void testTwoRowChineseInteriorHorizontalsAndFractions() {
+        // 1. Two-row >64-stroke Chinese selection containing 三/王/主/是/意 across
+        // both rows must NOT trigger false fraction-bar bound marks or stall at math-keep.
+        char[] row1Chars = new char[]{'三', '王', '主', '是', '意', '是'};
+        char[] row2Chars = new char[]{'意', '是', '王', '三', '主', '意'};
+        final ArrayList<Stroke> twoRowCjk = new ArrayList<Stroke>();
+        final ArrayList<int[]> row1Ranges = new ArrayList<int[]>();
+        final ArrayList<int[]> row2Ranges = new ArrayList<int[]>();
+        for (int i = 0; i < row1Chars.length; i++) {
+            int s = twoRowCjk.size();
+            twoRowCjk.addAll(makeCjkInteriorHorizontalChar("r1_" + i, row1Chars[i],
+                    100f + i * 90f, 100f));
+            row1Ranges.add(new int[]{s, twoRowCjk.size() - 1});
+        }
+        int row2Offset = twoRowCjk.size();
+        for (int i = 0; i < row2Chars.length; i++) {
+            int s = twoRowCjk.size() - row2Offset;
+            twoRowCjk.addAll(makeCjkInteriorHorizontalChar("r2_" + i, row2Chars[i],
+                    100f + i * 90f, 210f));
+            row2Ranges.add(new int[]{s, twoRowCjk.size() - row2Offset - 1});
+        }
+        check(twoRowCjk.size() > FormulaGate.MAX_STROKES,
+                "fix2: 2-row Chinese fixture exceeds FormulaGate.MAX_STROKES (" + twoRowCjk.size() + ")");
+        List<List<Geom.Point>> pts = pointsOf(twoRowCjk);
+        checkEq(SelectionMath.spatialRows(pts), 2,
+                "fix2: 2-row Chinese fixture has 2 spatial rows");
+        boolean[] mask = SelectionMath.mathMask(pts);
+        checkEq(SelectionMath.count(mask), 0,
+                "fix2: interior horizontals (三/王/主/是/意) produce zero false mathMask marks");
+        SelectionMath.Structure st = SelectionMath.analyze(pts);
+        check(!st.strong && st.boundCount == 0,
+                "fix2: 2-row Chinese selection has strong==false and boundCount==0");
+
+        // Even with a synthetically flooded grow() mask (all true), overwhelmingly
+        // CJK text without math operators still resolves as textDominantReading.
+        boolean[] flooded = new boolean[twoRowCjk.size()];
+        for (int i = 0; i < flooded.length; i++) flooded[i] = true;
+        check(SelectionMath.textDominantReading("三王主是意是意是王三主意", pts, flooded),
+                "fix2: grow() flooding cannot lock out textDominantReading on pure CJK");
+
+        // Group planner returns null (never math-keep) and SelectionBatch converts both rows.
+        Fixture grpFx = new Fixture(twoRowCjk);
+        grpFx.recText = "三王主是意是意是王三主意";
+        grpFx.formulaEnabled = true;
+        grpFx.latex = "\\frac{1}{2}";
+        check(grpFx.runSelectionGroup() == null,
+                "fix2: convertSelectionGroup defers >64-stroke 2-row CJK to per-line text");
+
+        final FakePage page = new FakePage(twoRowCjk.toArray(new Stroke[0]));
+        final int[] lineIdx = new int[1];
+        SelectionBatch.Planner<Stroke> planner = new SelectionBatch.Planner<Stroke>() {
+            @Override public SelectionBatch.Plan<Stroke> planGroup(List<Stroke> all) {
+                Fixture gf = new Fixture(all);
+                gf.recText = "三王主是意是意是王三主意";
+                gf.formulaEnabled = true;
+                Converter.SelectionOutcome<Stroke> out = gf.runSelectionGroup();
+                return out == null ? null
+                        : SelectionBatch.Plan.success("", null, null, new ArrayList<Stroke>(all));
+            }
+            @Override public SelectionBatch.Plan<Stroke> planLine(List<Stroke> line) {
+                int r = lineIdx[0]++;
+                Fixture lf = new Fixture(line);
+                lf.recText = r == 0 ? "三王主是意是" : "意是王三主意";
+                List<int[]> ranges = r == 0 ? row1Ranges : row2Ranges;
+                lf.recStart = new int[ranges.size()];
+                lf.recEnd = new int[ranges.size()];
+                for (int i = 0; i < ranges.size(); i++) {
+                    lf.recStart[i] = ranges.get(i)[0];
+                    lf.recEnd[i] = ranges.get(i)[1];
+                }
+                lf.formulaEnabled = true;
+                Converter.SelectionOutcome<Stroke> out = lf.runSelection(true, false);
+                if (out == null || !out.outcome.converted) {
+                    return SelectionBatch.Plan.failure("line-failed");
+                }
+                ArrayList<Stroke> removed = new ArrayList<Stroke>();
+                for (Stroke s : line) if (!out.kept.contains(s)) removed.add(s);
+                ArrayList<Stroke> added = new ArrayList<Stroke>();
+                for (Stroke o : lf.page.objects) if (!line.contains(o)) added.add(o);
+                return SelectionBatch.Plan.success(out.outcome.text, removed, added, out.kept);
+            }
+        };
+        SelectionBatch.Result<Stroke> batch = SelectionBatch.convert(
+                twoRowCjk, planner, strokeBoxOf(), page, new ObserverLog());
+        check(batch.ok && batch.lines == 2,
+                "fix2: SelectionBatch converts both rows of >64-stroke CJK selection");
+        checkEq(batch.removed, twoRowCjk.size(),
+                "fix2: every CJK stroke across both rows is replaced");
+        checkEq(batch.kept, 0,
+                "fix2: zero strokes stuck at math-keep");
+
+        // 2. Real stacked fraction (a+b)/c still triggers mathMask & whole-group formula!
+        List<Stroke> fracAbc = Arrays.asList(
+                // numerator: a + b (y = 95..130, x = 115..245)
+                line("a1", 115, 100, 145, 100, 0xFF111111),
+                line("a2", 145, 100, 145, 130, 0xFF111111),
+                line("a3", 115, 130, 145, 130, 0xFF111111),
+                line("p1", 165, 115, 195, 115, 0xFF111111),
+                line("p2", 180, 100, 180, 130, 0xFF111111),
+                line("b1", 215, 95, 215, 130, 0xFF111111),
+                line("b2", 215, 112, 245, 130, 0xFF111111),
+                // wide fraction bar (y = 148, x = 100..260, width = 160)
+                line("bar", 100, 148, 260, 148, 0xFF111111),
+                // denominator: c (y = 165..195, x = 165..195)
+                line("c1", 195, 165, 165, 165, 0xFF111111),
+                line("c2", 165, 165, 165, 195, 0xFF111111),
+                line("c3", 165, 195, 195, 195, 0xFF111111));
+        List<List<Geom.Point>> fracAbcPts = pointsOf(fracAbc);
+        boolean[] fracMask = SelectionMath.mathMask(fracAbcPts);
+        check(SelectionMath.count(fracMask) >= 5 && fracMask[7],
+                "fix2 regression: (a+b)/c fraction bar and terms detected in mathMask");
+        SelectionMath.Structure fracSt = SelectionMath.analyze(fracAbcPts);
+        check(fracSt.strong && fracSt.boundCount >= 5,
+                "fix2 regression: (a+b)/c has strong==true and boundCount>=5");
+        Fixture fracFx = new Fixture(fracAbc);
+        fracFx.recText = "(a+b)/c";
+        fracFx.recStart = new int[]{0, 0, 3, 5, 7, 7, 8};
+        fracFx.recEnd = new int[]{2, 2, 4, 6, 7, 7, 10};
+        fracFx.formulaEnabled = true;
+        fracFx.latex = "\\frac{a+b}{c}";
+        fracFx.formulaOverride = Arrays.asList(
+                line("out_bar", 100, 148, 260, 148, 0xFF111111));
+        Converter.SelectionOutcome<Stroke> fracOut = fracFx.runSelectionGroup();
+        check(fracOut != null && "formula".equals(fracOut.mode) && fracOut.outcome.converted,
+                "fix2 regression: (a+b)/c converts cleanly as whole-group formula");
+
+        // 3. Multiline stacked math (two stacked fractions across two rows) stays math.
+        ArrayList<Stroke> multiMath = new ArrayList<Stroke>(fracAbc);
+        multiMath.add(line("f2_n1", 120, 260, 150, 260, 0xFF111111));
+        multiMath.add(line("f2_n2", 135, 260, 135, 290, 0xFF111111));
+        multiMath.add(line("f2_bar", 100, 305, 190, 305, 0xFF111111));
+        multiMath.add(line("f2_d1", 120, 320, 150, 320, 0xFF111111));
+        multiMath.add(line("f2_d2", 135, 320, 135, 350, 0xFF111111));
+        SelectionMath.Structure multiMathSt = SelectionMath.analyze(pointsOf(multiMath));
+        check(multiMathSt.strong && multiMathSt.boundCount >= 8,
+                "fix2 regression: multiline stacked fractions keep strong math structure");
+    }
+
+    private static void testCursiveAndOcrPipelineImprovements() {
+        // 1. MarkerFilter: preserve compact single-stroke cursive CJK while still
+        // catching elongated horizontal and multi-char zig-zag scribble-outs.
+        List<Geom.Point> cursiveChar = Arrays.asList(
+                new Geom.Point(105, 102), new Geom.Point(155, 105),
+                new Geom.Point(110, 122), new Geom.Point(158, 126),
+                new Geom.Point(108, 142), new Geom.Point(160, 148),
+                new Geom.Point(105, 162), new Geom.Point(162, 164));
+        // Box is ~57x62 (compact CJK), reversals=5, length ~ 370 > 62 * 5.2 = 322!
+        List<List<Geom.Point>> cursiveSolo = new ArrayList<List<Geom.Point>>();
+        cursiveSolo.add(cursiveChar);
+        check(!MarkerFilter.isAnnotation(cursiveChar, cursiveSolo),
+                "fix3 marker: lone single-stroke cursive CJK preserved");
+        List<List<Geom.Point>> cursiveLine = new ArrayList<List<Geom.Point>>();
+        cursiveLine.add(cursiveChar);
+        cursiveLine.add(line("nb1", 190, 100, 250, 100, 0xFF111111).pts);
+        cursiveLine.add(line("nb2", 220, 100, 220, 164, 0xFF111111).pts);
+        check(!MarkerFilter.isAnnotation(cursiveChar, cursiveLine),
+                "fix3 marker: single-stroke cursive CJK inside line preserved");
+
+        List<Geom.Point> wideScribble = Arrays.asList(
+                new Geom.Point(100, 120), new Geom.Point(250, 124),
+                new Geom.Point(100, 128), new Geom.Point(250, 132),
+                new Geom.Point(100, 136), new Geom.Point(250, 140),
+                new Geom.Point(100, 144), new Geom.Point(250, 148));
+        List<List<Geom.Point>> scribbleLine = new ArrayList<List<Geom.Point>>();
+        scribbleLine.add(wideScribble);
+        scribbleLine.add(line("ref1", 110, 100, 165, 160, 0xFF111111).pts);
+        check(MarkerFilter.isAnnotation(wideScribble, scribbleLine),
+                "fix3 marker: elongated zig-zag horizontal scribble-out still caught");
+
+        // 2. Multi-row selections skip single-line 48px OCR in OcrTextRefiner & Converter.
+        List<Stroke> twoRowStrokes = Arrays.asList(
+                line("mr1", 100, 100, 160, 100, 0xFF111111),
+                line("mr2", 130, 100, 130, 160, 0xFF111111),
+                line("mr3", 100, 280, 160, 280, 0xFF111111),
+                line("mr4", 130, 280, 130, 340, 0xFF111111));
+        FakeOcrClient multiRowClient = new FakeOcrClient();
+        final ArrayList<String> multiRowReasons = new ArrayList<String>();
+        OcrTextRefiner<Stroke> multiRowRefiner = new OcrTextRefiner<Stroke>(multiRowClient,
+                new OcrTextRefiner.Listener() {
+                    @Override public void onOcrResult(boolean applied, String reason,
+                            int changed, long elapsedMs) {
+                        multiRowReasons.add(reason);
+                    }
+                });
+        Converter.Recognition mrHwr = hwr("工工", new int[]{0, 2}, new int[]{1, 3});
+        Converter.Recognition mrOut = multiRowRefiner.refine(
+                twoRowStrokes, pointsOf(twoRowStrokes), mrHwr);
+        check(mrOut == mrHwr && multiRowClient.calls == 0,
+                "fix3 ocr: OcrTextRefiner skips client call on multi-row input");
+        check(multiRowReasons.contains("multi_row_skipped"),
+                "fix3 ocr: multi-row skip reports multi_row_skipped");
+
+        // 3. Scale-invariant canvas stroke radius in OcrLineRenderer (small vs normal vs huge).
+        float smallR = OcrLineRenderer.normalizedCanvasRadius(4.8f, 100f, 95f);
+        float normalR = OcrLineRenderer.normalizedCanvasRadius(0.95f, 100f, 95f);
+        float hugeR = OcrLineRenderer.normalizedCanvasRadius(0.18f, 100f, 95f);
+        check(smallR <= OcrLineRenderer.MAX_CANVAS_RADIUS + 0.01f
+                        && smallR >= OcrLineRenderer.MIN_CANVAS_RADIUS * 0.9f,
+                "fix3 renderer: small cursive scale radius clamped (" + smallR + ")");
+        check(normalR >= OcrLineRenderer.MIN_CANVAS_RADIUS * 0.9f
+                        && normalR <= OcrLineRenderer.MAX_CANVAS_RADIUS + 0.01f,
+                "fix3 renderer: normal scale radius stays in optimal band (" + normalR + ")");
+        check(hugeR >= OcrLineRenderer.MIN_CANVAS_RADIUS * 0.9f
+                        && hugeR <= OcrLineRenderer.MAX_CANVAS_RADIUS + 0.01f,
+                "fix3 renderer: large scale radius clamped to legible floor (" + hugeR + ")");
+
+        // Render small 20px cursive vs normal 100px vs huge 450px square glyph strokes.
+        List<List<Geom.Point>> smallPts = Arrays.asList(
+                Arrays.asList(new Geom.Point(10, 10), new Geom.Point(30, 10)),
+                Arrays.asList(new Geom.Point(20, 10), new Geom.Point(20, 30)),
+                Arrays.asList(new Geom.Point(10, 30), new Geom.Point(30, 30)));
+        List<List<Geom.Point>> hugePts = Arrays.asList(
+                Arrays.asList(new Geom.Point(100, 100), new Geom.Point(550, 100)),
+                Arrays.asList(new Geom.Point(325, 100), new Geom.Point(325, 550)),
+                Arrays.asList(new Geom.Point(100, 550), new Geom.Point(550, 550)));
+        LineImage smallImg = OcrLineRenderer.render(smallPts);
+        LineImage hugeImg = OcrLineRenderer.render(hugePts);
+        check(smallImg != null && hugeImg != null,
+                "fix3 renderer: small and huge lines render cleanly");
+        int smallInk = 0;
+        for (byte b : smallImg.gray) if ((b & 0xff) < 200) smallInk++;
+        int hugeInk = 0;
+        for (byte b : hugeImg.gray) if ((b & 0xff) < 200) hugeInk++;
+        float smallFill = smallInk / (float) smallImg.gray.length;
+        float hugeFill = hugeInk / (float) hugeImg.gray.length;
+        check(smallFill < 0.35f && smallFill > 0.05f,
+                "fix3 renderer: small cursive ink stays crisp, not fused blob (fill=" + smallFill + ")");
+        check(hugeFill > 0.04f && hugeFill < 0.35f,
+                "fix3 renderer: huge ink stays clearly visible, not faded (fill=" + hugeFill + ")");
+
+        // 4. Shared-stroke cursive spans: MappingCoverage, OcrTextAligner, TextRunGuard, Converter.
+        // 3 strokes forming connected cursive "我们" with shared connecting stroke 1:
+        // s0: [100..155]x[100..170], s1: [150..215]x[120..160], s2: [210..270]x[100..170]
+        List<Stroke> cursivePair = Arrays.asList(
+                new Stroke("cp0", Arrays.asList(
+                        new Geom.Point(100, 100), new Geom.Point(155, 100),
+                        new Geom.Point(130, 170)), 0xFF111111),
+                new Stroke("cp1", Arrays.asList(
+                        new Geom.Point(150, 160), new Geom.Point(185, 120),
+                        new Geom.Point(215, 145)), 0xFF111111),
+                new Stroke("cp2", Arrays.asList(
+                        new Geom.Point(210, 100), new Geom.Point(270, 100),
+                        new Geom.Point(240, 170)), 0xFF111111));
+        int[] cpStart = new int[]{0, 1};
+        int[] cpEnd = new int[]{1, 2};
+        check(!MappingCoverage.fullCoverage("我们", cpStart, cpEnd, 3),
+                "fix3 cursive: strict MappingCoverage.fullCoverage keeps non-overlap contract");
+        check(MappingCoverage.fullCoverageWithCursiveSpans("我们", cpStart, cpEnd, 3),
+                "fix3 cursive: fullCoverageWithCursiveSpans accepts contiguous shared stroke");
+        List<MappingCoverage.CursiveSpan> spans = MappingCoverage.mergeCursiveSpans(
+                "我们", cpStart, cpEnd, 3);
+        check(spans != null && spans.size() == 1
+                        && spans.get(0).charStart == 0 && spans.get(0).charEnd == 1
+                        && spans.get(0).strokeStart == 0 && spans.get(0).strokeEnd == 2,
+                "fix3 cursive: mergeCursiveSpans builds atomic [0..1]->[0..2] span");
+        check(!MappingCoverage.fullCoverageWithCursiveSpans("我们", new int[]{0, 2}, new int[]{0, 2}, 3),
+                "fix3 cursive: hole at stroke 1 still rejected by cursive coverage");
+
+        List<List<Geom.Point>> cpPts = pointsOf(cursivePair);
+        boolean[] guardCp = TextRunGuard.acceptable(cpPts, cpStart, cpEnd, 0, 1);
+        check(guardCp.length == 2 && guardCp[0] && guardCp[1],
+                "fix3 cursive: TextRunGuard accepts valid shared-stroke cursive pair");
+
+        // Invalid single-glyph overlap split (gongStrokes 100x100 mapped as 2 overlapping chars)
+        // must still be rejected by TextRunGuard and Converter!
+        boolean[] guardBadSplit = TextRunGuard.acceptable(
+                pointsOf(gongStrokes()), new int[]{0, 1}, new int[]{1, 2}, 0, 1);
+        check(guardBadSplit.length == 2 && !guardBadSplit[0] && !guardBadSplit[1],
+                "fix3 cursive: single-glyph overlap split still rejected by TextRunGuard");
+
+        // OcrTextAligner aligns OCR across shared-stroke cursive span without hwr_map_overlap.
+        LineImage cpImg = OcrLineRenderer.render(cpPts);
+        check(cpImg != null, "fix3 cursive: cursive pair renders");
+        float cx0 = cpImg.projectX(142.5f);
+        float cx1 = cpImg.projectX(227.5f);
+        OcrResult cpOcr = ocrFromCenters("我们", 0.94f, new float[]{cx0, cx1}, 0.94f);
+        Converter.Recognition cpHwr = hwr("我门", cpStart, cpEnd);
+        OcrTextAligner.Result cpAligned = OcrTextAligner.align(
+                cpHwr, cpPts, OcrResponse.ok(cpOcr), cpImg);
+        check(cpAligned.applied && "aligned".equals(cpAligned.reason),
+                "fix3 cursive: OcrTextAligner aligns shared-stroke cursive span");
+        checkEq(cpAligned.recognition.text, "我们",
+                "fix3 cursive: shared-stroke span refined from 我门 -> 我们");
+        check(cpAligned.recognition.ocrCorroborated,
+                "fix3 cursive: aligned recognition marked ocrCorroborated");
+
+        // Converter converts the shared-stroke cursive pair cleanly (auto & selection paths).
+        Fixture cpAuto = new Fixture(cursivePair);
+        cpAuto.recText = "我们";
+        cpAuto.recStart = cpStart;
+        cpAuto.recEnd = cpEnd;
+        Converter.Outcome cpAutoOut = cpAuto.run();
+        check(cpAutoOut.converted && cpAutoOut.removed == 3,
+                "fix3 cursive: Converter.convertLine converts shared-stroke cursive pair");
+
+        Fixture cpSel = new Fixture(cursivePair);
+        cpSel.recText = "我们";
+        cpSel.recStart = cpStart;
+        cpSel.recEnd = cpEnd;
+        Converter.SelectionOutcome<Stroke> cpSelOut = cpSel.runSelection(false, true);
+        check(cpSelOut.outcome.converted && cpSelOut.outcome.removed == 3
+                        && cpSelOut.kept.isEmpty(),
+                "fix3 cursive: Converter.convertSelectionLine converts shared-stroke cursive pair");
+
+        // 5. N-best HWR (cands[1..4]) + OCR consensus rescue (both per-char and spatialFallback).
+        List<List<Geom.Point>> pts3 = threeCharPoints();
+        LineImage img3 = OcrLineRenderer.render(pts3);
+        check(img3 != null, "fix3 nbest: threeCharPoints renders");
+        float[] c3 = new float[3];
+        for (int i = 0; i < 3; i++) c3[i] = img3.projectX(Geom.bbox(pts3.get(i)).centerX());
+        // Moderate OCR confidence/margin on char 2: 0.52 / 0.22 (below standalone 0.60 / 0.35).
+        OcrResult modOcr = new OcrResult("我们好", 0.80f,
+                new float[]{0.95f, 0.95f, 0.52f},
+                new float[]{0.85f, 0.85f, 0.22f},
+                new float[]{c3[0] - 0.02f, c3[1] - 0.02f, c3[2] - 0.02f},
+                new float[]{c3[0] + 0.02f, c3[1] + 0.02f, c3[2] + 0.02f});
+        Converter.Recognition hwrNoCand = hwr("我们清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        OcrTextAligner.Result noCandRes = OcrTextAligner.align(
+                hwrNoCand, pts3, OcrResponse.ok(modOcr), img3);
+        check(!noCandRes.applied && "low_char_confidence".equals(noCandRes.reason),
+                "fix3 nbest: without N-best consensus, 0.52 char conf is rejected");
+
+        Converter.Recognition hwrWithCand = hwr("我们清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        hwrWithCand.candidates = new String[]{"我们清", "我们好", "我们请"};
+        OcrTextAligner.Result withCandRes = OcrTextAligner.align(
+                hwrWithCand, pts3, OcrResponse.ok(modOcr), img3);
+        check(withCandRes.applied && "我们好".equals(withCandRes.recognition.text),
+                "fix3 nbest: cands[1] + OCR consensus rescues moderate-confidence cursive char");
+
+        // Whole-line spatialFallback consensus rescue when cands[0] has wrong count/non-CJK
+        // but cands[1] matches OCR at moderate 0.72 line / 0.70 char / 0.38 margin confidence.
+        OcrResult modFbOcr = new OcrResult("我们好", 0.72f,
+                new float[]{0.70f, 0.72f, 0.74f},
+                new float[]{0.38f, 0.40f, 0.42f},
+                new float[]{c3[0] - 0.02f, c3[1] - 0.02f, c3[2] - 0.02f},
+                new float[]{c3[0] + 0.02f, c3[1] + 0.02f, c3[2] + 0.02f});
+        Converter.Recognition badHwrNoCand = hwr("wM", new int[]{0, 1}, new int[]{0, 2});
+        OcrTextAligner.Result fbNoCand = OcrTextAligner.align(
+                badHwrNoCand, pts3, OcrResponse.ok(modFbOcr), img3);
+        check(!fbNoCand.applied && "low_line_confidence".equals(fbNoCand.fallbackCategory),
+                "fix3 nbest fallback: without consensus, 0.72 line conf rejected");
+
+        Converter.Recognition badHwrWithCand = hwr("wM", new int[]{0, 1}, new int[]{0, 2});
+        badHwrWithCand.candidates = new String[]{"wM", "我们好"};
+        OcrTextAligner.Result fbWithCand = OcrTextAligner.align(
+                badHwrWithCand, pts3, OcrResponse.ok(modFbOcr), img3);
+        check(fbWithCand.applied && fbWithCand.fallbackAccepted
+                        && "我们好".equals(fbWithCand.recognition.text),
+                "fix3 nbest fallback: cands[1] + OCR consensus rescues spatialFallback");
+
+        // Single continuous stroke cursive pair mapped by spatialFallback.
+        Stroke oneStrokePair = new Stroke("one_cur", Arrays.asList(
+                new Geom.Point(100, 105), new Geom.Point(160, 110),
+                new Geom.Point(130, 165), new Geom.Point(210, 115),
+                new Geom.Point(270, 110), new Geom.Point(250, 168)), 0xFF111111);
+        List<List<Geom.Point>> oneStrokePts = pointsOf(Arrays.asList(oneStrokePair));
+        LineImage oneImg = OcrLineRenderer.render(oneStrokePts);
+        check(oneImg != null, "fix3 cursive 1-stroke: renders");
+        float ox0 = oneImg.projectX(142.5f);
+        float ox1 = oneImg.projectX(227.5f);
+        OcrResult oneOcr = ocrFromCenters("我们", 0.92f, new float[]{ox0, ox1}, 0.92f);
+        Converter.Recognition oneHwr = hwr("x", new int[]{0}, new int[]{0});
+        OcrTextAligner.Result oneFb = OcrTextAligner.align(
+                oneHwr, oneStrokePts, OcrResponse.ok(oneOcr), oneImg);
+        check(oneFb.applied && oneFb.fallbackAccepted
+                        && "我们".equals(oneFb.recognition.text)
+                        && oneFb.recognition.start[0] == 0 && oneFb.recognition.end[0] == 0
+                        && oneFb.recognition.start[1] == 0 && oneFb.recognition.end[1] == 0,
+                "fix3 cursive 1-stroke: spatialFallback maps wide continuous cursive stroke");
+
+        // 6. OCR-corroborated wider cursive overlap (38%: between 0.30 and 0.45).
+        List<List<Geom.Point>> ov38 = new ArrayList<List<Geom.Point>>();
+        ov38.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        ov38.add(Arrays.asList(new Geom.Point(37, 100), new Geom.Point(97, 160))); // 23/60 = 38.3%
+        int[] idx2 = new int[]{0, 1};
+        boolean[] strictOv = TextRunGuard.acceptable(ov38, idx2, idx2, 0, 1);
+        check(!strictOv[0] && !strictOv[1],
+                "fix3 overlap: strict 0.30 guard still rejects 38.3% overlap");
+        boolean[] cursiveOv = TextRunGuard.acceptable(ov38, idx2, idx2, 0, 1,
+                TextRunGuard.CURSIVE_MAX_OVERLAP_RATIO);
+        check(cursiveOv[0] && cursiveOv[1],
+                "fix3 overlap: OCR-corroborated 0.45 guard accepts 38.3% cursive overlap");
+
+        List<List<Geom.Point>> ov55 = new ArrayList<List<Geom.Point>>();
+        ov55.add(Arrays.asList(new Geom.Point(0, 100), new Geom.Point(60, 160)));
+        ov55.add(Arrays.asList(new Geom.Point(27, 100), new Geom.Point(87, 160))); // 33/60 = 55%
+        boolean[] heavyOv = TextRunGuard.acceptable(ov55, idx2, idx2, 0, 1,
+                TextRunGuard.CURSIVE_MAX_OVERLAP_RATIO);
+        check(!heavyOv[0] && !heavyOv[1],
+                "fix3 overlap: heavy 55% overlap still rejected even with cursive tolerance");
     }
 }
