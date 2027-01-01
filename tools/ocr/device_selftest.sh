@@ -62,7 +62,7 @@ echo "== launching $ACT"
 "$ADB" shell am start -n "$ACT" >/dev/null
 echo "== capturing FangSong log for 20s (Ctrl-C to stop early)"
 set +e
-timeout 20 "$ADB" logcat -s FangSong:*
+timeout 20 "$ADB" logcat -s 'FangSong:*'
 rc=$?
 set -e
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 130 ]; then

@@ -32,7 +32,9 @@ public class OcrSelfTestActivity extends Activity {
     private static final String TAG = "FangSong";
     private TextView output;
     private final StringBuilder report = new StringBuilder();
-    private OcrRemoteClient client;
+    private volatile OcrRemoteClient client;
+    private volatile boolean destroyed;
+    private volatile Thread selfTestThread;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -51,7 +53,17 @@ public class OcrSelfTestActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (client != null) client.warmUp();
+        destroyed = true;
+        Thread worker = selfTestThread;
+        selfTestThread = null;
+        if (worker != null) {
+            worker.interrupt();
+        }
+        OcrRemoteClient current = client;
+        client = null;
+        if (current != null) {
+            current.close();
+        }
         super.onDestroy();
     }
 
@@ -62,38 +74,52 @@ public class OcrSelfTestActivity extends Activity {
     }
 
     private void runSelfTest() {
-        // The self-test runs off the main thread so the bounded wait is allowed
-        // and the UI can keep painting.
+        // 自检在后台线程运行，避免阻塞主线程并允许有界等待。
         Thread worker = new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     doSelfTest();
                 } catch (Throwable t) {
-                    post("自检异常: " + t.getClass().getSimpleName()
-                            + (t.getMessage() == null ? "" : ": " + t.getMessage()));
+                    if (!destroyed) {
+                        post("自检异常: " + t.getClass().getSimpleName()
+                                + (t.getMessage() == null ? "" : ": " + t.getMessage()));
+                    }
                 }
             }
         }, "FangSongSelfTest");
         worker.setDaemon(true);
+        selfTestThread = worker;
+        if (destroyed) {
+            selfTestThread = null;
+            return;
+        }
         worker.start();
     }
 
     private void post(final String line) {
+        if (destroyed) return;
         runOnUiThread(new Runnable() {
             @Override public void run() {
-                append(line);
+                if (!destroyed) append(line);
             }
         });
     }
 
     private void doSelfTest() {
-        client = new OcrRemoteClient(this);
-        client.ensureBound();
-        // Wait for the bind callback (delivered on the main thread) with a bound.
+        if (destroyed) return;
+        OcrRemoteClient localClient = new OcrRemoteClient(this);
+        client = localClient;
+        if (destroyed) {
+            client = null;
+            localClient.close();
+            return;
+        }
+        localClient.ensureBound();
+        // 有界等待主线程派发服务绑定回调。
         long deadline = System.currentTimeMillis() + 8000L;
         OcrResponse warm = null;
-        while (System.currentTimeMillis() < deadline) {
-            warm = client.recognize(syntheticLine("测试"), 1500L);
+        while (!destroyed && System.currentTimeMillis() < deadline) {
+            warm = localClient.recognize(syntheticLine("测试"), 1500L);
             if (warm != null && warm.isOk()) break;
             if (warm != null && warm.status == OcrProtocol.STATUS_UNAVAILABLE
                     && "not-bound".equals(warm.detail)) {
@@ -116,6 +142,7 @@ public class OcrSelfTestActivity extends Activity {
             }
             break;
         }
+        if (destroyed) return;
         if (warm == null || !warm.isOk()) {
             post("绑定/推理未就绪: " + (warm == null ? "null"
                     : warm.status + " " + warm.detail));
@@ -125,11 +152,15 @@ public class OcrSelfTestActivity extends Activity {
         post("IPC 与 JNI 就绪：模型已在 :ocr 进程加载并返回结果");
         reportOnce("预热", warm.result);
 
-        OcrResponse again = client.recognize(syntheticLine("测试"), 1500L);
+        if (destroyed) return;
+        OcrResponse again = localClient.recognize(syntheticLine("测试"), 1500L);
+        if (destroyed) return;
         if (again != null && again.isOk()) reportOnce("第二次", again.result);
         else post("第二次请求失败: " + (again == null ? "null" : again.status + " " + again.detail));
 
-        OcrResponse timeout = client.recognize(syntheticLine("测试"), 1L);
+        if (destroyed) return;
+        OcrResponse timeout = localClient.recognize(syntheticLine("测试"), 1L);
+        if (destroyed) return;
         post("1ms 超时用例: " + (timeout == null ? "null"
                 : timeout.status + " " + timeout.detail
                 + (timeout.status == OcrProtocol.STATUS_OK ? "（已缓存，正常）" : "")));

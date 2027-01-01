@@ -66,7 +66,7 @@ def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
     as real files; large read-only assets/third_party directories are symlinked.
     """
     dest.mkdir(parents=True, exist_ok=True)
-    for rel_file in ("AndroidManifest.xml", "build.sh", "THIRD_PARTY.md"):
+    for rel_file in ("AndroidManifest.xml", "build.sh", "test.sh", "THIRD_PARTY.md"):
         shutil.copy2(REPO_ROOT / rel_file, dest / rel_file)
 
     shutil.copytree(REPO_ROOT / "src", dest / "src")
@@ -84,8 +84,9 @@ def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
         REPO_ROOT / "tools/check_control_security.sh",
         tools_dir / "check_control_security.sh",
     )
-    for rel_tool in ("extract_kalam_formula.py", "ocr", "preview"):
-        os.symlink(REPO_ROOT / "tools" / rel_tool, tools_dir / rel_tool)
+    os.symlink(REPO_ROOT / "tools/extract_kalam_formula.py", tools_dir / "extract_kalam_formula.py")
+    for rel_tool_dir in ("ocr", "preview"):
+        shutil.copytree(REPO_ROOT / "tools" / rel_tool_dir, tools_dir / rel_tool_dir)
 
     for ro_dir in ("third_party", "licenses", "evidence"):
         os.symlink(REPO_ROOT / ro_dir, dest / ro_dir)
@@ -289,6 +290,108 @@ class TestCheckControlSecurity(unittest.TestCase):
         target.write_text(mutated, encoding="utf-8")
         self._assert_rejected(r"unexpected XposedBridge\.hookMethod outside FangSongModule\.java")
 
+    def test_static_import_hook_method_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/SamsungBridge.java"
+        src = target.read_text(encoding="utf-8")
+        pkg_end = src.index("\n") + 1
+        with_import = (
+            src[:pkg_end]
+            + "import static de.robv.android.xposed.XposedBridge.hookMethod;\n"
+            + src[pkg_end:]
+        )
+        idx = with_import.rfind("}")
+        mutated = (
+            with_import[:idx]
+            + "\n    private static void rogueStaticImportHook() {\n"
+            + "        hookMethod(null, null);\n"
+            + "    }\n}\n"
+        )
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"unexpected XposedBridge\.hookMethod outside FangSongModule\.java")
+
+    def test_multiline_dot_hook_method_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/SamsungBridge.java"
+        src = target.read_text(encoding="utf-8")
+        idx = src.rfind("}")
+        mutated = (
+            src[:idx]
+            + "\n    private static void rogueMultilineHook() {\n"
+            + "        de.robv.android.xposed.XposedBridge\n"
+            + "            .hookMethod(null, null);\n"
+            + "    }\n}\n"
+        )
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"unexpected XposedBridge\.hookMethod outside FangSongModule\.java")
+
+    def test_conversion_icon_view_deferred_reprobe_missing_panel_refresh_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        anchor = "        private void scheduleDeferredThemeReprobe() {"
+        start = src.index(anchor)
+        next_method = src.index("        @Override protected void onDetachedFromWindow() {", start)
+        segment = src[start:next_method]
+        mutated_segment = segment.replace("                        refreshShowingDetailPanelIfAny();\n", "", 1)
+        self.assertNotEqual(segment, mutated_segment)
+        target.write_text(src[:start] + mutated_segment + src[next_method:], encoding="utf-8")
+        self._assert_rejected(r"scheduleDeferredThemeReprobe must cancel pending task")
+
+    def test_conversion_icon_view_on_detach_missing_cancel_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        anchor = "        @Override protected void onDetachedFromWindow() {"
+        start = src.index(anchor)
+        next_method = src.index("        @Override protected void onConfigurationChanged(Configuration newConfig) {", start)
+        segment = src[start:next_method]
+        mutated_segment = segment.replace("            cancelPendingThemeReprobe();\n", "", 1)
+        self.assertNotEqual(segment, mutated_segment)
+        target.write_text(src[:start] + mutated_segment + src[next_method:], encoding="utf-8")
+        self._assert_rejected(r"ConversionIconView\.onDetachedFromWindow must cancel pending reprobe callback")
+
+    def test_conversion_icon_view_on_draw_probing_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
+        src = target.read_text(encoding="utf-8")
+        cls_idx = src.index("class ConversionIconView")
+        on_draw_idx = src.index("        @Override protected void onDraw(Canvas canvas) {", cls_idx)
+        marker = "            if (w <= 0 || h <= 0) return;\n"
+        pos = src.index(marker, on_draw_idx)
+        mutated = (
+            src[: pos + len(marker)]
+            + "            detectDarkToolbarFromContainer(null);\n"
+            + src[pos + len(marker) :]
+        )
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"ConversionIconView\.onDraw must never perform cross-process bitmap loading or container probing")
+
+    def test_offline_network_api_violations_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/SamsungBridge.java"
+        orig_src = target.read_text(encoding="utf-8")
+        idx = orig_src.rfind("}")
+        cases = (
+            ("DatagramChannel", "java.nio.channels.DatagramChannel.open();"),
+            ("javax.net", "javax.net.ssl.SSLContext.getDefault();"),
+            ("SocketChannel", "java.nio.channels.SocketChannel.open();"),
+            ("ServerSocketChannel", "java.nio.channels.ServerSocketChannel.open();"),
+            ("AsynchronousSocketChannel", "java.nio.channels.AsynchronousSocketChannel.open();"),
+            ("android.webkit.WebView", "Object v = android.webkit.WebView.class;"),
+            ("android.app.DownloadManager", "Object v = android.app.DownloadManager.class;"),
+            ("android.net.http", "String s = \"android.net.http\";"),
+            ("okhttp3", "String s = \"okhttp3.OkHttpClient\";"),
+            ("retrofit2", "String s = \"retrofit2.Retrofit\";"),
+        )
+        for expected_token, stmt in cases:
+            with self.subTest(token=expected_token):
+                mutated = (
+                    orig_src[:idx]
+                    + "\n    private static void rogueNet() throws Exception {\n"
+                    + f"        {stmt}\n"
+                    + "    }\n}\n"
+                )
+                target.write_text(mutated, encoding="utf-8")
+                self._assert_rejected(
+                    rf"v116 OCR must remain offline: {expected_token}.*SamsungBridge\.java"
+                )
+        target.write_text(orig_src, encoding="utf-8")
+
     def test_toolbar_master_click_remove_view_rejected(self) -> None:
         target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
         src = target.read_text(encoding="utf-8")
@@ -404,6 +507,60 @@ class TestCheckControlSecurity(unittest.TestCase):
             r"APK asset SHA-256 mismatch for assets/icons/toolbar_d_light\.png",
             env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)},
         )
+
+    def test_unquoted_find_in_test_sh_rejected(self) -> None:
+        target = self.workspace / "test.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            '    "${test_java[@]}"',
+            "    $(find tests -name '*.java' | sort)",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"test\.sh must not use unquoted \$\(find")
+
+    def test_unquoted_find_in_preview_script_rejected(self) -> None:
+        target = self.workspace / "tools/preview/render_r23_preview.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            '    "${core_java[@]}" \\',
+            "    $(find src/com/ruisui/fangsong/core -name '*.java' | sort) \\",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"render_r23_preview\.sh must not use unquoted \$\(find")
+
+    def test_unquoted_logcat_glob_in_device_selftest_rejected(self) -> None:
+        target = self.workspace / "tools/ocr/device_selftest.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "timeout 20 \"$ADB\" logcat -s 'FangSong:*'",
+            'timeout 20 "$ADB" logcat -s FangSong:*',
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"FangSong:\*")
+
+    def test_unsafe_work_bypass_in_run_device_probe_rejected(self) -> None:
+        target = self.workspace / "tools/ocr/run_device_probe.sh"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            'if [ -n "${WORK+x}" ]; then\n    validate_work_dir "$WORK"\nfi',
+            "# WORK validation disabled",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"run_device_probe\.sh must reject unsafe WORK")
+
+    def test_syntax_error_in_packaging_script_rejected(self) -> None:
+        target = self.workspace / "tools/ocr/check_android_packaging.sh"
+        src = target.read_text(encoding="utf-8")
+        target.write_text(src + "\nif then fi\n", encoding="utf-8")
+        self._assert_rejected(r"bash -n failed for tools/ocr/check_android_packaging\.sh")
 
 
 if __name__ == "__main__":
