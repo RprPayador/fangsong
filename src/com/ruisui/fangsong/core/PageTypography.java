@@ -331,9 +331,9 @@ public final class PageTypography<T> {
     /** Removes erased objects from stored character slots and drops empty lines. */
     public void onObjectsRemoved(List<?> removed, KeyOf<Object> keyOf) {
         if (removed == null || removed.isEmpty() || lines.isEmpty()) return;
-        ArrayList<PageTracker.ObjectKey> remKeys = new ArrayList<PageTracker.ObjectKey>(removed.size());
+        ObjectKeyIndex removedIndex = new ObjectKeyIndex(removed.size());
         for (Object o : removed) {
-            remKeys.add(keyOf != null ? keyOf.keyOf(o) : null);
+            removedIndex.add(o, keyOf != null ? keyOf.keyOf(o) : null);
         }
         for (int li = lines.size() - 1; li >= 0; li--) {
             LineRecord<T> r = lines.get(li);
@@ -342,7 +342,7 @@ public final class PageTypography<T> {
                 for (int oi = slot.objects.size() - 1; oi >= 0; oi--) {
                     T obj = slot.objects.get(oi);
                     PageTracker.ObjectKey ok = oi < slot.keys.size() ? slot.keys.get(oi) : null;
-                    if (matchesAny(obj, ok, removed, remKeys)) {
+                    if (removedIndex.matches(obj, ok)) {
                         slot.objects.remove(oi);
                         if (oi < slot.keys.size()) slot.keys.remove(oi);
                     }
@@ -360,13 +360,11 @@ public final class PageTypography<T> {
             lines.clear();
             return;
         }
-        ArrayList<PageTracker.ObjectKey> liveKeys = new ArrayList<PageTracker.ObjectKey>(liveObjects.size());
-        boolean anyValidLiveKey = false;
+        ObjectKeyIndex liveIndex = new ObjectKeyIndex(liveObjects.size());
         for (Object o : liveObjects) {
-            PageTracker.ObjectKey k = keyOf != null ? keyOf.keyOf(o) : null;
-            liveKeys.add(k);
-            if (k != null && k.valid()) anyValidLiveKey = true;
+            liveIndex.add(o, keyOf != null ? keyOf.keyOf(o) : null);
         }
+        boolean anyValidLiveKey = liveIndex.hasAnyValidKey();
         for (int li = lines.size() - 1; li >= 0; li--) {
             LineRecord<T> r = lines.get(li);
             for (int ci = r.chars.size() - 1; ci >= 0; ci--) {
@@ -374,7 +372,7 @@ public final class PageTypography<T> {
                 for (int oi = slot.objects.size() - 1; oi >= 0; oi--) {
                     T obj = slot.objects.get(oi);
                     PageTracker.ObjectKey ok = oi < slot.keys.size() ? slot.keys.get(oi) : null;
-                    if (!matchesAny(obj, ok, liveObjects, liveKeys)) {
+                    if (!liveIndex.matches(obj, ok)) {
                         // Only drop when either ref or valid key space is active.
                         if (anyValidLiveKey || ok == null || !ok.valid()) {
                             slot.objects.remove(oi);
@@ -386,18 +384,5 @@ public final class PageTypography<T> {
             }
             if (r.chars.isEmpty()) lines.remove(li);
         }
-    }
-
-    private static boolean matchesAny(Object target, PageTracker.ObjectKey targetKey,
-            List<?> candidates, List<PageTracker.ObjectKey> candidateKeys) {
-        for (int i = 0; i < candidates.size(); i++) {
-            Object c = candidates.get(i);
-            if (c == target) return true;
-            if (targetKey != null && targetKey.valid() && i < candidateKeys.size()) {
-                PageTracker.ObjectKey ck = candidateKeys.get(i);
-                if (ck != null && ck.valid() && targetKey.sameAs(ck)) return true;
-            }
-        }
-        return false;
     }
 }

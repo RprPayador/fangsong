@@ -121,28 +121,22 @@ public final class PendingBatch {
             clear();
             return new Resolved(out, had, false);
         }
-        ArrayList<PageTracker.ObjectKey> liveKeys =
-                new ArrayList<PageTracker.ObjectKey>(live.size());
-        boolean anyValidLiveKey = false;
-        for (Object o : live) {
-            PageTracker.ObjectKey k = safeKey(keyOf, o);
-            liveKeys.add(k);
-            if (k.valid()) anyValidLiveKey = true;
+        if (objects.isEmpty()) {
+            groupId = 0L;
+            return new Resolved(out, 0, false);
         }
+        ObjectKeyIndex liveIndex = new ObjectKeyIndex(live.size());
+        for (Object o : live) {
+            liveIndex.add(o, safeKey(keyOf, o));
+        }
+        boolean anyValidLiveKey = liveIndex.hasAnyValidKey();
         ArrayList<PageTracker.ObjectKey> keptKeys = new ArrayList<PageTracker.ObjectKey>();
         int dropped = 0;
         boolean identityUnusable = false;
         for (int i = 0; i < objects.size(); i++) {
             Object p = objects.get(i);
             PageTracker.ObjectKey pk = keys.get(i);
-            Object matched = null;
-            for (int j = 0; j < live.size(); j++) {
-                Object candidate = live.get(j);
-                if (candidate == p || (pk.valid() && pk.sameAs(liveKeys.get(j)))) {
-                    matched = candidate;
-                    break;
-                }
-            }
+            Object matched = liveIndex.findFirst(p, pk);
             if (matched != null) {
                 out.add(matched);
                 keptKeys.add(pk);

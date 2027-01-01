@@ -1454,10 +1454,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " pending=" + pending.size());
                 return;
             }
-            ArrayList<PageTracker.ObjectKey> objectKeys = new ArrayList<PageTracker.ObjectKey>(list.size());
-            for (Object o : list) objectKeys.add(SamsungBridge.objectKey(o));
+            final List<?> snapshotList = list;
             PageTracker.Observation observation = new PageTracker.Observation(
-                    p.thisObject, id, runtimeHandle, objectKeys);
+                    p.thisObject, id, runtimeHandle, snapshotList.size(),
+                    new PageTracker.ObjectKeyProvider() {
+                        @Override
+                        public List<PageTracker.ObjectKey> provide() {
+                            ArrayList<PageTracker.ObjectKey> objectKeys =
+                                    new ArrayList<PageTracker.ObjectKey>(snapshotList.size());
+                            for (Object o : snapshotList) {
+                                objectKeys.add(SamsungBridge.objectKey(o));
+                            }
+                            return objectKeys;
+                        }
+                    });
             PageTracker.Decision decision = pageTracker.onObservation(observation, autoEnabled);
             if (!decision.accepted) {
                 if (!decision.reason.contains("already-known")) {

@@ -142,6 +142,8 @@ public final class CoreTests {
         testHostLifecyclePolicy();
         testNoteListenerProxyHandler();
         testStrokeRenderPipelineOptimizations();
+        testPageTrackerLazyObjectKeyProvider();
+        testObjectKeyIndexAndCoreHashEquivalence();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -11593,6 +11595,458 @@ public final class CoreTests {
         scribbleGroup.add(line("sc_ref", 110, 110, 170, 165, 0xFF111111).pts);
         check(MarkerFilter.isAnnotation(scribble, scribbleGroup),
                 "MarkerFilter: high-reversal scribble detected as annotation");
+    }
+
+    private static void testPageTrackerLazyObjectKeyProvider() {
+        // 1. 首次加载与连续多次同身份快照均应 0 次调用惰性提供器
+        PageTracker lazyTracker = new PageTracker();
+        PageTracker eagerTracker = new PageTracker();
+        Object pageA1 = new Object();
+        Object pageA2 = new Object();
+        Object pageA3 = new Object();
+        final int[] calls1 = new int[1];
+        final int[] calls2 = new int[1];
+        final int[] calls3 = new int[1];
+        final List<PageTracker.ObjectKey> keys1 = Arrays.asList(
+                new PageTracker.ObjectKey("k1", 101),
+                new PageTracker.ObjectKey("k2", 102));
+        final List<PageTracker.ObjectKey> keys2 = Arrays.asList(
+                new PageTracker.ObjectKey("k1", 101),
+                new PageTracker.ObjectKey("k2", 102),
+                new PageTracker.ObjectKey("k3", 103));
+        final List<PageTracker.ObjectKey> keys3 = Arrays.asList(
+                new PageTracker.ObjectKey("k1", 101),
+                new PageTracker.ObjectKey("k2", 102),
+                new PageTracker.ObjectKey("k3", 103),
+                new PageTracker.ObjectKey("k4", 104));
+
+        PageTracker.Decision ld1 = lazyTracker.onObservation(
+                new PageTracker.Observation(pageA1, "page-a", 10, keys1.size(),
+                        new PageTracker.ObjectKeyProvider() {
+                            @Override public List<PageTracker.ObjectKey> provide() {
+                                calls1[0]++;
+                                return keys1;
+                            }
+                        }), true);
+        PageTracker.Decision ed1 = eagerTracker.onObservation(
+                new PageTracker.Observation(pageA1, "page-a", 10, keys1), true);
+        checkEq(calls1[0], 0, "惰性提供器：首次非空加载不应急切求值");
+        check(ld1.accepted == ed1.accepted && ld1.baseline == ed1.baseline
+                        && ld1.lastSeen == ed1.lastSeen && ld1.reason.equals(ed1.reason),
+                "惰性提供器：首次非空加载决策应与急切模式一致");
+
+        // 同 wrapper 重复快照
+        PageTracker.Decision ld2 = lazyTracker.onObservation(
+                new PageTracker.Observation(pageA1, "page-a", 10, keys2.size(),
+                        new PageTracker.ObjectKeyProvider() {
+                            @Override public List<PageTracker.ObjectKey> provide() {
+                                calls2[0]++;
+                                return keys2;
+                            }
+                        }), true);
+        PageTracker.Decision ed2 = eagerTracker.onObservation(
+                new PageTracker.Observation(pageA1, "page-a", 10, keys2), true);
+        checkEq(calls1[0], 0, "惰性提供器：同 wrapper 快照不应触发前次提供器");
+        checkEq(calls2[0], 0, "惰性提供器：同 wrapper 快照不应触发当前提供器");
+        check(ld2.accepted == ed2.accepted && !ld2.pageChanged
+                        && ld2.baseline == ed2.baseline && ld2.lastSeen == ed2.lastSeen
+                        && ld2.scheduleAuto == ed2.scheduleAuto,
+                "惰性提供器：同 wrapper 快照决策应与急切模式一致");
+
+        // 不同 wrapper 但同 pageId / runtimeHandle 命中 sameIdentity
+        PageTracker.Decision ld3 = lazyTracker.onObservation(
+                new PageTracker.Observation(pageA2, "page-a", 0, keys3.size(),
+                        new PageTracker.ObjectKeyProvider() {
+                            @Override public List<PageTracker.ObjectKey> provide() {
+                                calls3[0]++;
+                                return keys3;
+                            }
+                        }), true);
+        PageTracker.Decision ed3 = eagerTracker.onObservation(
+                new PageTracker.Observation(pageA2, "page-a", 0, keys3), true);
+        checkEq(calls1[0], 0, "惰性提供器：同 pageId 快照后首次提供器仍为 0 次调用");
+        checkEq(calls2[0], 0, "惰性提供器：同 pageId 快照后次次提供器仍为 0 次调用");
+        checkEq(calls3[0], 0, "惰性提供器：同 pageId 快照不应触发当前提供器");
+        check(ld3.groupId == ed3.groupId && ld3.lastSeen == ed3.lastSeen,
+                "惰性提供器：同 pageId 快照应复用活跃分组");
+
+        // 2. 跨身份空快照被忽略时不应触发任何提供器，也不得覆盖活跃分组提供器
+        final int[] emptyCalls = new int[1];
+        Object emptyOther = new Object();
+        PageTracker.Decision ldEmpty = lazyTracker.onObservation(
+                new PageTracker.Observation(emptyOther, "page-empty", 99, 0,
+                        new PageTracker.ObjectKeyProvider() {
+                            @Override public List<PageTracker.ObjectKey> provide() {
+                                emptyCalls[0]++;
+                                return new ArrayList<PageTracker.ObjectKey>();
+                            }
+                        }), true);
+        eagerTracker.onObservation(
+                new PageTracker.Observation(emptyOther, "page-empty", 99,
+                        new ArrayList<PageTracker.ObjectKey>()), true);
+        check(!ldEmpty.accepted, "惰性提供器：跨身份空快照应返回 accepted=false");
+        checkEq(emptyCalls[0], 0, "惰性提供器：空快照提供器不得被调用");
+        checkEq(calls3[0], 0, "惰性提供器：跨身份空快照不应触发活跃分组求值");
+
+        // 3. 跨身份非空快照且内容前缀匹配时，仅触发最新活跃提供器与新快照提供器各一次并合并同页
+        final int[] mergeCalls = new int[1];
+        final List<PageTracker.ObjectKey> keysMerge = Arrays.asList(
+                new PageTracker.ObjectKey("k1", 101),
+                new PageTracker.ObjectKey("k2", 102),
+                new PageTracker.ObjectKey("k3", 103),
+                new PageTracker.ObjectKey("k4", 104),
+                new PageTracker.ObjectKey("k5", 105));
+        PageTracker.Decision ldMerge = lazyTracker.onObservation(
+                new PageTracker.Observation(pageA3, "page-alias", 20, keysMerge.size(),
+                        new PageTracker.ObjectKeyProvider() {
+                            @Override public List<PageTracker.ObjectKey> provide() {
+                                mergeCalls[0]++;
+                                return keysMerge;
+                            }
+                        }), true);
+        PageTracker.Decision edMerge = eagerTracker.onObservation(
+                new PageTracker.Observation(pageA3, "page-alias", 20, keysMerge), true);
+        checkEq(calls1[0], 0, "惰性提供器：被覆盖的旧快照提供器1不应被调用");
+        checkEq(calls2[0], 0, "惰性提供器：被覆盖的旧快照提供器2不应被调用");
+        checkEq(calls3[0], 1, "惰性提供器：跨身份比对时最新活跃快照提供器应仅求值一次");
+        checkEq(mergeCalls[0], 1, "惰性提供器：跨身份比对时新快照提供器应仅求值一次");
+        check(!ldMerge.pageChanged && ldMerge.groupId == ld1.groupId
+                        && ldMerge.reason.equals(edMerge.reason)
+                        && ldMerge.baseline == edMerge.baseline
+                        && ldMerge.lastSeen == edMerge.lastSeen,
+                "惰性提供器：跨身份内容合并决策应与急切模式完全一致");
+
+        // 4. 跨身份非空快照内容不匹配时切页，且已物化键在新分组复用不重复求值
+        final int[] pageBCalls = new int[1];
+        final List<PageTracker.ObjectKey> keysB = Arrays.asList(
+                new PageTracker.ObjectKey("b1", 201),
+                new PageTracker.ObjectKey("b2", 202));
+        Object pageB = new Object();
+        PageTracker.Decision ldSwitch = lazyTracker.onObservation(
+                new PageTracker.Observation(pageB, "page-b", 30, keysB.size(),
+                        new PageTracker.ObjectKeyProvider() {
+                            @Override public List<PageTracker.ObjectKey> provide() {
+                                pageBCalls[0]++;
+                                return keysB;
+                            }
+                        }), true);
+        PageTracker.Decision edSwitch = eagerTracker.onObservation(
+                new PageTracker.Observation(pageB, "page-b", 30, keysB), true);
+        checkEq(mergeCalls[0], 1, "惰性提供器：已物化活跃内容键不应重复求值");
+        checkEq(pageBCalls[0], 1, "惰性提供器：跨身份切页快照应仅求值一次");
+        check(ldSwitch.pageChanged && ldSwitch.clearUndo
+                        && ldSwitch.reason.equals(edSwitch.reason)
+                        && ldSwitch.baseline == edSwitch.baseline
+                        && ldSwitch.lastSeen == edSwitch.lastSeen,
+                "惰性提供器：跨身份切页决策应与急切模式完全一致");
+
+        // 再次跨身份进入页面 C，应直接复用页面 B 已物化的 contentKeys，不再重复调用 pageBCalls
+        final int[] pageCCalls = new int[1];
+        final List<PageTracker.ObjectKey> keysC = Arrays.asList(
+                new PageTracker.ObjectKey("c1", 301));
+        Object pageC = new Object();
+        PageTracker.Decision ldSwitchC = lazyTracker.onObservation(
+                new PageTracker.Observation(pageC, "page-c", 40, keysC.size(),
+                        new PageTracker.ObjectKeyProvider() {
+                            @Override public List<PageTracker.ObjectKey> provide() {
+                                pageCCalls[0]++;
+                                return keysC;
+                            }
+                        }), true);
+        checkEq(pageBCalls[0], 1, "惰性提供器：切页后的新分组已物化内容键不应再次触发提供器");
+        checkEq(pageCCalls[0], 1, "惰性提供器：新跨身份快照应求值一次");
+        check(ldSwitchC.pageChanged, "惰性提供器：不匹配内容应触发切页");
+
+        // 5. 验证 forceBaseline / onUserAppend（含重锚与缩小再追加）/ onObjectAddedEvent / adoptPendingStart / onObjectRemovedEvent 均清空待物化提供器
+        for (int mode = 0; mode < 7; mode++) {
+            PageTracker t = new PageTracker();
+            Object w1 = new Object();
+            Object w2 = new Object();
+            final int[] staleCalls = new int[1];
+            final List<PageTracker.ObjectKey> staleKeys = (mode == 6)
+                    ? Arrays.asList(
+                            new PageTracker.ObjectKey("s1", 501),
+                            new PageTracker.ObjectKey("s2", 502),
+                            new PageTracker.ObjectKey("s3", 503),
+                            new PageTracker.ObjectKey("s4", 504))
+                    : Arrays.asList(
+                            new PageTracker.ObjectKey("s1", 501),
+                            new PageTracker.ObjectKey("s2", 502));
+            if (mode == 6) {
+                t.forceBaseline(w1, "p1", 50, 2, "init-baseline");
+            }
+            t.onObservation(new PageTracker.Observation(w1, "p1", 50, staleKeys.size(),
+                    new PageTracker.ObjectKeyProvider() {
+                        @Override public List<PageTracker.ObjectKey> provide() {
+                            staleCalls[0]++;
+                            return staleKeys;
+                        }
+                    }), true);
+            if (mode == 0) {
+                t.forceBaseline(w1, "p1", 50, 2, "history-restore");
+            } else if (mode == 1) {
+                t.onUserAppend(new Object(), "p-new", 51, 0, 1, true);
+            } else if (mode == 2) {
+                // baseline=2 > before=0 触发基线重锚
+                t.onObjectAddedEvent(w1, "p1", 50, 1, 1, PageTracker.HISTORY_COMMIT, true);
+            } else if (mode == 3) {
+                t.adoptPendingStart(new Object(), "p-adopt", 52, 0, 1, true);
+            } else if (mode == 4) {
+                t.onObjectRemovedEvent(w1, "p1", 50, 1, 1, 0);
+            } else if (mode == 5) {
+                // 同页 onUserAppend：baseline=2 > newObjectIndex=1 触发基线重锚分支
+                t.onUserAppend(w1, "p1", 50, 1, 2, true);
+            } else {
+                // 同页 onUserAppend：baseline=2 <= newObjectIndex=2 且 totalCount=3 < lastSeen=4 触发缩小再追加分支
+                t.onUserAppend(w1, "p1", 50, 2, 3, true);
+            }
+            final int[] nextCalls = new int[1];
+            PageTracker.Decision after = t.onObservation(
+                    new PageTracker.Observation(w2, "p-other", 60, staleKeys.size(),
+                            new PageTracker.ObjectKeyProvider() {
+                                @Override public List<PageTracker.ObjectKey> provide() {
+                                    nextCalls[0]++;
+                                    return staleKeys;
+                                }
+                            }), true);
+            checkEq(staleCalls[0], 0,
+                    "惰性提供器清空路径 mode=" + mode + "：旧快照提供器必须已清空且不被调用");
+            checkEq(nextCalls[0], 0,
+                    "惰性提供器清空路径 mode=" + mode + "：无旧内容键时新快照也无需急切求值");
+            check(after.pageChanged,
+                    "惰性提供器清空路径 mode=" + mode + "：清空后跨身份快照不应误用旧内容键合并");
+        }
+    }
+
+    private static void testObjectKeyIndexAndCoreHashEquivalence() {
+        // 1. 直接验证 ObjectKeyIndex 与 ObjectKey.sameAs + 引用相等严格等价
+        final Object refOnly = new Object();
+        final Object uuidOnly = new Object();
+        final Object uuidAndHandleA = new Object();
+        final Object noIdHandle200 = new Object();
+        final Object dupHandleLaterRef = new Object();
+
+        ObjectKeyIndex idx = new ObjectKeyIndex(5);
+        idx.add(refOnly, new PageTracker.ObjectKey(null, 0));
+        idx.add(uuidOnly, new PageTracker.ObjectKey("u-1", 0));
+        idx.add(uuidAndHandleA, new PageTracker.ObjectKey("u-2", 100));
+        idx.add(noIdHandle200, new PageTracker.ObjectKey(null, 200));
+        idx.add(dupHandleLaterRef, new PageTracker.ObjectKey("u-3", 200));
+
+        check(idx.hasAnyValidKey(), "ObjectKeyIndex：存在有效键时 hasAnyValidKey 应为 true");
+        checkEq(idx.findFirstIndex(refOnly, new PageTracker.ObjectKey(null, 0)), 0,
+                "ObjectKeyIndex：仅引用相等应命中索引 0");
+        check(idx.findFirst(new Object(), new PageTracker.ObjectKey(null, 0)) == null,
+                "ObjectKeyIndex：无效键且不同引用不应命中");
+        check(idx.findFirst(new Object(), new PageTracker.ObjectKey("u-1", 999)) == uuidOnly,
+                "ObjectKeyIndex：同 UUID 不同句柄应命中");
+        // 关键边界：不同 UUID 但同 runtimeHandle 绝不能匹配！
+        check(!idx.matches(new Object(), new PageTracker.ObjectKey("u-other", 100)),
+                "ObjectKeyIndex：双非空不同 UUID 即使 runtimeHandle 相同也不应匹配");
+        // 目标无 UUID 时，可匹配有 UUID 且同 runtimeHandle 的候选（走 handleAny）
+        check(idx.findFirst(new Object(), new PageTracker.ObjectKey(null, 100)) == uuidAndHandleA,
+                "ObjectKeyIndex：目标无 UUID 应通过 handleAny 匹配同句柄候选");
+        // 目标有 UUID 且句柄匹配无 UUID 候选（走 handleNoId）
+        check(idx.findFirst(new Object(), new PageTracker.ObjectKey("u-brand-new", 200)) == noIdHandle200,
+                "ObjectKeyIndex：目标有 UUID 应通过 handleNoId 匹配无 UUID 同句柄候选");
+        // 多命中首个顺序：索引 3 命中 handleNoId，索引 4 命中引用相等，必须返回首个命中索引 3
+        check(idx.findFirst(dupHandleLaterRef, new PageTracker.ObjectKey("u-3", 200)) == noIdHandle200,
+                "ObjectKeyIndex：多命中时必须严格返回列表中首个命中对象");
+        // 空有效键索引
+        ObjectKeyIndex invalidOnlyIdx = new ObjectKeyIndex(1);
+        invalidOnlyIdx.add(refOnly, new PageTracker.ObjectKey(null, 0));
+        check(!invalidOnlyIdx.hasAnyValidKey(), "ObjectKeyIndex：全无效键时 hasAnyValidKey 应为 false");
+
+        // 2. PageTypography.onObjectsRemoved 与 pruneMissing 边界 + 大规模等价性验证
+        PageTypography<Object> typo = new PageTypography<Object>();
+        final Object sRef = new Object();
+        final Object sUuid = new Object();
+        final Object sDiffUuidSameHandle = new Object();
+        final Object sNoIdHandle = new Object();
+        final Object sMissing = new Object();
+
+        List<PageTypography.CharSlot<Object>> slots = new ArrayList<PageTypography.CharSlot<Object>>();
+        slots.add(new PageTypography.CharSlot<Object>(100f,
+                Arrays.asList(sRef),
+                Arrays.asList(new PageTracker.ObjectKey(null, 0))));
+        slots.add(new PageTypography.CharSlot<Object>(160f,
+                Arrays.asList(sUuid),
+                Arrays.asList(new PageTracker.ObjectKey("t-uuid", 301))));
+        slots.add(new PageTypography.CharSlot<Object>(220f,
+                Arrays.asList(sDiffUuidSameHandle),
+                Arrays.asList(new PageTracker.ObjectKey("t-keep", 302))));
+        slots.add(new PageTypography.CharSlot<Object>(280f,
+                Arrays.asList(sNoIdHandle),
+                Arrays.asList(new PageTracker.ObjectKey(null, 303))));
+        slots.add(new PageTypography.CharSlot<Object>(340f,
+                Arrays.asList(sMissing),
+                Arrays.asList(new PageTracker.ObjectKey("t-gone", 304))));
+        typo.recordLine(60f, 120f, slots);
+        checkEq(typo.lineCount(), 1, "PageTypography：初始记录 1 行");
+
+        // onObjectsRemoved：移除不同 UUID 同句柄对象时，不应误删 t-keep
+        final Object fakeSameHandle = new Object();
+        final Object fakeRemoveNoId = new Object();
+        typo.onObjectsRemoved(Arrays.asList(fakeSameHandle, fakeRemoveNoId),
+                new PageTypography.KeyOf<Object>() {
+                    @Override public PageTracker.ObjectKey keyOf(Object obj) {
+                        if (obj == fakeSameHandle) return new PageTracker.ObjectKey("t-other", 302);
+                        if (obj == fakeRemoveNoId) return new PageTracker.ObjectKey("t-any", 303);
+                        return new PageTracker.ObjectKey(null, 0);
+                    }
+                });
+        checkEq(typo.lineCount(), 1, "PageTypography.onObjectsRemoved：行仍应保留");
+
+        // pruneMissing：当 liveObjects 全无有效键时，保留有有效键的槽位（anyValidLiveKey 保护分支），仅清理无效键且未命中引用的槽位
+        final Object unrelatedLive = new Object();
+        typo.pruneMissing(Arrays.asList(unrelatedLive), new PageTypography.KeyOf<Object>() {
+            @Override public PageTracker.ObjectKey keyOf(Object obj) {
+                return new PageTracker.ObjectKey(null, 0);
+            }
+        });
+        checkEq(typo.lineCount(), 1,
+                "PageTypography.pruneMissing：live 无有效键时应触发 anyValidLiveKey 保护保留有效键行");
+
+        // pruneMissing：live 存在有效键时，保留 sUuid 与 sDiffUuidSameHandle（通过同 UUID / 引用），清理缺失槽位
+        final Object liveUuidWrapper = new Object();
+        final Object liveWrongUuidSameHandle = new Object();
+        typo.pruneMissing(Arrays.asList(liveUuidWrapper, liveWrongUuidSameHandle),
+                new PageTypography.KeyOf<Object>() {
+                    @Override public PageTracker.ObjectKey keyOf(Object obj) {
+                        if (obj == liveUuidWrapper) return new PageTracker.ObjectKey("t-uuid", 999);
+                        if (obj == liveWrongUuidSameHandle) return new PageTracker.ObjectKey("t-other", 302);
+                        return new PageTracker.ObjectKey(null, 0);
+                    }
+                });
+        // sUuid 存活（centerX=160），sDiffUuidSameHandle 因不同 UUID 同句柄未命中被清理，故行尾应回到 160
+        Geom.LineAnchor anchorAfterPrune = typo.resolveAnchor("工",
+                new Geom.Box[]{new Geom.Box(190f, 90f, 250f, 150f)});
+        check(anchorAfterPrune != null && Math.abs(anchorAfterPrune.centerY - 120f) < 1f,
+                "PageTypography.pruneMissing：仅保留匹配 UUID 的槽位并维持行锚点");
+
+        // 3. PendingBatch.resolveAgainst 首个命中顺序、不同 UUID 同句柄边界与 identityUnusable 语义
+        PendingBatch batch = new PendingBatch();
+        final Object p1 = new Object();
+        final Object p2 = new Object();
+        final Object p3 = new Object();
+        batch.add(1L, Arrays.asList(p1, p2, p3), new PendingBatch.KeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                if (o == p1) return new PageTracker.ObjectKey("pb-1", 401);
+                if (o == p2) return new PageTracker.ObjectKey("pb-2", 402);
+                return new PageTracker.ObjectKey(null, 403);
+            }
+        });
+        // live[0] 为无 UUID 同句柄 401（应先于 live[1]==p1 命中！），live[2] 为不同 UUID 同句柄 402（不应命中 p2），live[3] 有 UUID 同句柄 403（应命中 p3）
+        final Object live0 = new Object();
+        final Object live2 = new Object();
+        final Object live3 = new Object();
+        PendingBatch.Resolved res = batch.resolveAgainst(
+                Arrays.asList(live0, p1, live2, live3),
+                new PendingBatch.KeyOf() {
+                    @Override public PageTracker.ObjectKey keyOf(Object o) {
+                        if (o == live0) return new PageTracker.ObjectKey(null, 401);
+                        if (o == p1) return new PageTracker.ObjectKey("pb-1", 401);
+                        if (o == live2) return new PageTracker.ObjectKey("pb-other", 402);
+                        if (o == live3) return new PageTracker.ObjectKey("pb-3-live", 403);
+                        return new PageTracker.ObjectKey(null, 0);
+                    }
+                });
+        check(!res.identityUnusable, "PendingBatch.resolveAgainst：存在有效键时 identityUnusable 应为 false");
+        checkEq(res.strokes.size(), 2, "PendingBatch.resolveAgainst：应保留 p1 与 p3、丢弃不同 UUID 同句柄的 p2");
+        checkEq(res.dropped, 1, "PendingBatch.resolveAgainst：dropped 计数应为 1");
+        check(res.strokes.get(0) == live0,
+                "PendingBatch.resolveAgainst：必须严格返回 live 中首个命中对象（live0 而非靠后的 p1）");
+        check(res.strokes.get(1) == live3,
+                "PendingBatch.resolveAgainst：无 UUID 待处理笔画应通过 handleAny 命中带 UUID 的 live3");
+
+        // identityUnusable 失败关闭语义
+        PendingBatch unusableBatch = new PendingBatch();
+        final Object pu1 = new Object();
+        unusableBatch.add(2L, Arrays.asList(pu1), new PendingBatch.KeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey("pu-1", 410);
+            }
+        });
+        PendingBatch.Resolved unusableRes = unusableBatch.resolveAgainst(
+                Arrays.asList(new Object(), new Object()),
+                new PendingBatch.KeyOf() {
+                    @Override public PageTracker.ObjectKey keyOf(Object o) {
+                        return new PageTracker.ObjectKey(null, 0);
+                    }
+                });
+        check(unusableRes.identityUnusable && unusableRes.strokes.isEmpty() && unusableRes.dropped == 1,
+                "PendingBatch.resolveAgainst：live 无有效键且未命中引用时应触发 identityUnusable 失败关闭");
+
+        // 4. 大规模（2000 对象）PageTypography 与 PendingBatch 哈希索引等价性验证
+        final int totalLive = 2000;
+        final ArrayList<Object> largeLive = new ArrayList<Object>(totalLive);
+        final java.util.IdentityHashMap<Object, PageTracker.ObjectKey> keyMap =
+                new java.util.IdentityHashMap<Object, PageTracker.ObjectKey>(totalLive * 2);
+        for (int i = 0; i < totalLive; i++) {
+            Object obj = new Object();
+            largeLive.add(obj);
+            PageTracker.ObjectKey k = (i % 5 == 0)
+                    ? new PageTracker.ObjectKey(null, 10000 + i)
+                    : new PageTracker.ObjectKey("lg-" + i, 10000 + i);
+            keyMap.put(obj, k);
+        }
+        PageTypography<Object> largeTypo = new PageTypography<Object>();
+        for (int lineIdx = 0; lineIdx < 50; lineIdx++) {
+            List<PageTypography.CharSlot<Object>> lineSlots =
+                    new ArrayList<PageTypography.CharSlot<Object>>();
+            for (int c = 0; c < 10; c++) {
+                int idNum = lineIdx * 10 + c;
+                int liveIdx = idNum * 2 + 1;
+                Object wrapper = new Object();
+                // 偶数行存在（同时覆盖同 UUID 与无 UUID 句柄回退），奇数行仅与有非空 UUID 的 live 对象同句柄但不同 UUID（不应匹配）
+                PageTracker.ObjectKey sk;
+                if (lineIdx % 2 == 0) {
+                    sk = new PageTracker.ObjectKey("lg-" + liveIdx, 10000 + liveIdx);
+                } else {
+                    int nonNullUuidLiveIdx = (liveIdx % 5 == 0) ? liveIdx + 1 : liveIdx;
+                    sk = new PageTracker.ObjectKey("missing-" + idNum, 10000 + nonNullUuidLiveIdx);
+                }
+                lineSlots.add(new PageTypography.CharSlot<Object>(
+                        100f + c * 60f, Arrays.asList(wrapper), Arrays.asList(sk)));
+            }
+            largeTypo.recordLine(50f, 100f + lineIdx * 80f, lineSlots);
+        }
+        largeTypo.pruneMissing(largeLive, new PageTypography.KeyOf<Object>() {
+            @Override public PageTracker.ObjectKey keyOf(Object obj) {
+                return keyMap.get(obj);
+            }
+        });
+        checkEq(largeTypo.lineCount(), 25,
+                "PageTypography.pruneMissing 大规模验证：应精确保留 25 个存活偶数行并清理 25 个失效奇数行");
+
+        PendingBatch largeBatch = new PendingBatch();
+        ArrayList<Object> largePending = new ArrayList<Object>(PendingBatch.MAX_PENDING);
+        for (int i = 0; i < PendingBatch.MAX_PENDING; i++) {
+            Object pw = new Object();
+            largePending.add(pw);
+            // 前 256 个命中（混合 UUID 与无 UUID 句柄），后 256 个未命中
+            if (i < 256) {
+                int targetIdx = i * 5; // 均为无 UUID 句柄 10000 + targetIdx
+                keyMap.put(pw, new PageTracker.ObjectKey("pending-u-" + i, 10000 + targetIdx));
+            } else {
+                keyMap.put(pw, new PageTracker.ObjectKey("erased-" + i, 999999));
+            }
+        }
+        largeBatch.add(7L, largePending, new PendingBatch.KeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return keyMap.get(o);
+            }
+        });
+        PendingBatch.Resolved largeRes = largeBatch.resolveAgainst(largeLive, new PendingBatch.KeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return keyMap.get(o);
+            }
+        });
+        check(!largeRes.identityUnusable && largeRes.strokes.size() == 256 && largeRes.dropped == 256,
+                "PendingBatch.resolveAgainst 大规模验证：512 待处理笔画对 2000 存活对象应精确命中 256 并丢弃 256");
+        check(largeRes.strokes.get(0) == largeLive.get(0)
+                        && largeRes.strokes.get(255) == largeLive.get(255 * 5),
+                "PendingBatch.resolveAgainst 大规模验证：返回存活对象实例与书写顺序保持一致");
     }
 
     private static void testHostLifecyclePolicy() {
