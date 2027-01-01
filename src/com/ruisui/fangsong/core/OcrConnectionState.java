@@ -68,6 +68,7 @@ public final class OcrConnectionState<C, B, D> {
     private B activeBinder;
     private D activeDeathRecipient;
     private long bindStartedAtMs = -1L;
+    private boolean closed = false;
 
     public OcrConnectionState() {
         this(OcrProtocol.BIND_TIMEOUT_MS);
@@ -93,11 +94,15 @@ public final class OcrConnectionState<C, B, D> {
     }
 
     public synchronized boolean isBinding() {
-        return state == State.BINDING;
+        return !closed && state == State.BINDING;
     }
 
     public synchronized boolean isConnected() {
-        return state == State.CONNECTED && activeBinder != null;
+        return !closed && state == State.CONNECTED && activeBinder != null;
+    }
+
+    public synchronized boolean isClosed() {
+        return closed;
     }
 
     public synchronized C activeConnection() {
@@ -125,6 +130,9 @@ public final class OcrConnectionState<C, B, D> {
      * 用于热路径避免无效分配新的连接对象与 Intent。
      */
     public synchronized boolean shouldStartBind(long nowMs) {
+        if (closed) {
+            return false;
+        }
         if (state == State.CONNECTED && activeBinder != null) {
             return false;
         }
@@ -136,10 +144,14 @@ public final class OcrConnectionState<C, B, D> {
 
     /**
      * 原子决定本次绑定动作：复用活跃连接、等待未超时绑定，或淘汰超时旧连接并签发新代数。
+     * 若状态机已进入终态关闭，则拒绝发起绑定。
      */
     public synchronized BindPlan<C> requestBind(C newConnection, long nowMs) {
         if (newConnection == null) {
             throw new IllegalArgumentException("newConnection 不能为空");
+        }
+        if (closed) {
+            return new BindPlan<C>(false, generation, null);
         }
         if (state == State.CONNECTED && activeBinder != null) {
             return new BindPlan<C>(false, generation, null);
@@ -177,7 +189,7 @@ public final class OcrConnectionState<C, B, D> {
      * 拒绝空 Binder、非当前活跃连接以及重复连接回调。
      */
     public synchronized boolean onConnected(C connection, B binder, D deathRecipient) {
-        if (connection == null || binder == null) {
+        if (closed || connection == null || binder == null) {
             return false;
         }
         if (state != State.BINDING || activeConnection != connection) {
@@ -226,6 +238,31 @@ public final class OcrConnectionState<C, B, D> {
             return null;
         }
         return dropActiveLocked(reason, true, true);
+    }
+
+    /**
+     * 显式可复用解绑：清理当前活跃连接并回到 {@link State#IDLE}，保持未关闭状态以支持后续重连。
+     */
+    public synchronized DropPlan<C, B, D> unbind(String reason) {
+        String effectiveReason = (reason == null || reason.isEmpty()) ? "unbind" : reason;
+        if (activeConnection == null && activeBinder == null) {
+            resetToIdleLocked();
+            return null;
+        }
+        return dropActiveLocked(effectiveReason, true, true);
+    }
+
+    /**
+     * 终态关闭：标记状态机已关闭并清理当前活跃连接；关闭后拒绝后续绑定与延迟到达的连接回调。
+     */
+    public synchronized DropPlan<C, B, D> close(String reason) {
+        closed = true;
+        String effectiveReason = (reason == null || reason.isEmpty()) ? "close" : reason;
+        if (activeConnection == null && activeBinder == null) {
+            resetToIdleLocked();
+            return null;
+        }
+        return dropActiveLocked(effectiveReason, true, true);
     }
 
     private boolean isBindTimedOutLocked(long nowMs) {

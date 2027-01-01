@@ -59,10 +59,34 @@ def sha_zip_entry(zf, entry_name):
             h.update(chunk)
     return h.hexdigest()
 
+_JAVA_BRACE_LEX_RE = re.compile(
+    r"//[^\n]*"
+    r"|/\*.*?\*/"
+    r'|"(?:\\.|[^"\\])*"'
+    r"|'(?:\\.|[^'\\])*'"
+    r"|[{}]",
+    re.S,
+)
+
 def method_body(text, header_pattern):
-    m = re.search(header_pattern + r"[^{]*\{(.*?)\n    \}", text, re.S)
+    m = re.search(header_pattern, text, re.S)
     assert m is not None, "method not found: " + header_pattern
-    return m.group(1)
+    body_start = None
+    depth = 0
+    for tok_match in _JAVA_BRACE_LEX_RE.finditer(text, m.end()):
+        tok = tok_match.group(0)
+        if tok == "{":
+            if body_start is None:
+                body_start = tok_match.end()
+                depth = 1
+            else:
+                depth += 1
+        elif tok == "}":
+            if body_start is not None:
+                depth -= 1
+                if depth == 0:
+                    return text[body_start:tok_match.start()]
+    assert False, "method body end not found: " + header_pattern
 
 # 1. Manifest: signature-level custom permission requested by the module app.
 tree = ET.parse(root / "AndroidManifest.xml")
@@ -142,7 +166,7 @@ assert "register4.invoke(appCtx, receiver, filter, ControlProtocol.PERMISSION, m
 # (host selection observer), HwToolbarOrderManager.buildItemViewByOrder (real
 # toolbar chain entry). No hookAllMethods and no XposedHelpers alias hooks.
 module_code_n = norm(strip_java_comments_and_strings(module))
-assert len(re.findall(r"\bXposedBridge\.hookMethod\s*\(", module_code_n)) == 6, \
+assert len(re.findall(r"\bhookMethod\s*\(", module_code_n)) == 6, \
     "expected six targeted public hooks in FangSongModule.java (page snapshot, append x2, selection tool type, selection observer, toolbar chain entry)"
 assert len(re.findall(r"\bhookAllConstructors\s*\(", module_code_n)) == 1, \
     "only SpenWNote constructors may be hooked for the public listener"
@@ -485,7 +509,7 @@ for java_path in src_files:
             "forbidden Xposed hook API %s in %s" % (forbidden_hook, rel_path)
     assert "XposedBridge.hookAllMethods" not in cleaned_code, \
         "forbidden XposedBridge.hookAllMethods in %s" % rel_path
-    hm_count = len(re.findall(r"\bXposedBridge\.hookMethod\s*\(", cleaned_code))
+    hm_count = len(re.findall(r"\bhookMethod\s*\(", cleaned_code))
     hc_count = len(re.findall(r"\bhookAllConstructors\s*\(", cleaned_code))
     if rel_path != module_rel:
         assert hm_count == 0, "unexpected XposedBridge.hookMethod outside FangSongModule.java: %s (%d)" % (rel_path, hm_count)
@@ -684,9 +708,29 @@ for path in sorted((root / "src").rglob("*.java")):
 code = "\n".join(code_only).replace("详情", "")
 for ch in ("情", "倩", "卢", "玉"):
     assert ch not in code, "no per-character/name hardcoding in src code: " + ch
-for bad in ("java.net", "HttpURLConnection", "Socket", "URLConnection", "INTERNET"):
-    assert bad not in "\n".join(p.read_text(encoding="utf-8") for p in (root / "src").rglob("*.java")), \
-        "v116 OCR must remain offline: " + bad
+OFFLINE_NETWORK_BANNED_TOKENS = (
+    "java.net",
+    "HttpURLConnection",
+    "AsynchronousSocketChannel",
+    "ServerSocketChannel",
+    "SocketChannel",
+    "DatagramChannel",
+    "Socket",
+    "URLConnection",
+    "INTERNET",
+    "javax.net",
+    "android.webkit.WebView",
+    "android.app.DownloadManager",
+    "android.net.http",
+    "okhttp3",
+    "retrofit2",
+)
+for java_path in src_files:
+    rel_path = java_path.relative_to(root)
+    java_text = java_path.read_text(encoding="utf-8")
+    for bad in OFFLINE_NETWORK_BANNED_TOKENS:
+        assert bad not in java_text, \
+            "v116 OCR must remain offline: %s in %s" % (bad, rel_path)
 service_src = read("src/com/ruisui/fangsong/OcrService.java")
 guard_src = read("src/com/ruisui/fangsong/OcrAccessGuard.java")
 policy_src = read("src/com/ruisui/fangsong/core/OcrAccessPolicy.java")
@@ -1547,9 +1591,8 @@ assert "cancelPendingThemeReprobe();" in on_detach_body, \
 assert "detectDarkToolbarFromContainer(" in attach_body \
     and "syncToolbarEntryTheme(" in attach_body, \
     "toolbar theme: attachToolbarEntryToOrder must probe container and sync icon theme on reuse"
-on_draw_idx = module.index("protected void onDraw(Canvas canvas)", module.index("class ConversionIconView"))
-on_draw_end = module.index("\n    }", on_draw_idx)
-on_draw_body = module[on_draw_idx:on_draw_end]
+conversion_icon_view_body = method_body(module, r"class ConversionIconView")
+on_draw_body = method_body(conversion_icon_view_body, r"protected void onDraw\(Canvas canvas\)")
 assert "ensureToolbarIconBitmapsLoaded(" not in on_draw_body \
     and "detectDarkToolbarFromContainer(" not in on_draw_body, \
     "toolbar theme: ConversionIconView.onDraw must never perform cross-process bitmap loading or container probing"
@@ -1576,13 +1619,34 @@ assert 'applyConversionSettingsLocked("master")' in master_click_body, \
     "prefs async: onToolbarMasterClick must persist settings via applyConversionSettingsLocked"
 
 # Build and device script hardening: bash syntax, asset checksums, quoting, cleanup, and error propagation.
-for script_rel in ("build.sh", "tools/ocr/run_device_probe.sh", "tools/ocr/device_selftest.sh"):
+for script_rel in (
+    "build.sh",
+    "test.sh",
+    "tools/ocr/run_device_probe.sh",
+    "tools/ocr/device_selftest.sh",
+    "tools/ocr/check_android_packaging.sh",
+    "tools/preview/render_r23_preview.sh",
+    "tools/preview/render_r24_preview.sh",
+    "evidence/appearance-v112/harness/run.sh",
+):
     syntax_res = subprocess.run(
         ["bash", "-n", str(root / script_rel)],
         capture_output=True,
         text=True,
     )
     assert syntax_res.returncode == 0, f"bash -n failed for {script_rel}: {syntax_res.stderr}"
+
+for find_script_rel in (
+    "test.sh",
+    "tools/preview/render_r23_preview.sh",
+    "tools/preview/render_r24_preview.sh",
+    "evidence/appearance-v112/harness/run.sh",
+):
+    find_script_src = read(find_script_rel)
+    assert "mapfile -d ''" in find_script_src and "-print0 | sort -z" in find_script_src, \
+        f"{find_script_rel} must use null-delimited sorted find arrays (mapfile -d '' and -print0 | sort -z)"
+    assert "$(find " not in find_script_src, \
+        f"{find_script_rel} must not use unquoted $(find ...) expansion"
 
 assets_sums_path = root / "assets/SHA256SUMS"
 assert assets_sums_path.is_file(), "assets/SHA256SUMS missing"
@@ -1605,7 +1669,8 @@ for env_default in ('BT="${BT:-', 'AJ="${AJ:-', 'API_JAR="${API_JAR:-', 'R8_JAR=
     assert env_default in build_src, f"build.sh missing env override: {env_default}"
 assert "find src -name '*.java' -print0 | sort -z" in build_src \
     and "find build/classes -name '*.class' -print0 | sort -z" in build_src \
-    and "mapfile -d ''" in build_src, \
+    and "mapfile -d ''" in build_src \
+    and "$(find " not in build_src, \
     "build.sh must use null-delimited sorted find arrays"
 
 probe_script = read("tools/ocr/run_device_probe.sh")
@@ -1615,18 +1680,80 @@ assert "trap cleanup_work EXIT" in probe_script and "KEEP_WORK" in probe_script,
     "run_device_probe.sh must register EXIT cleanup honoring KEEP_WORK"
 assert '"${probe_args[@]}"' in probe_script and "$EXTRA_PGM" not in probe_script, \
     "run_device_probe.sh must pass probe_args as a quoted Bash array"
-assert "mapfile -d ''" in probe_script and "-print0 | sort -z" in probe_script, \
+assert "mapfile -d ''" in probe_script and "-print0 | sort -z" in probe_script \
+    and "$(find " not in probe_script, \
     "run_device_probe.sh must use null-delimited sorted find arrays"
+
+with tempfile.TemporaryDirectory(prefix="fangsong-probe-work-check-") as probe_tmp:
+    probe_tmp_path = pathlib.Path(probe_tmp)
+    real_target = probe_tmp_path / "real_target"
+    real_target.mkdir()
+    sentinel = real_target / "sentinel.txt"
+    sentinel.write_text("keep\n", encoding="utf-8")
+    work_link = probe_tmp_path / "work_link"
+    work_link.symlink_to(real_target)
+    custom_tmpdir = probe_tmp_path / "custom_tmp"
+    custom_tmpdir.mkdir()
+    fake_home = probe_tmp_path / "fake_home"
+    fake_home.mkdir()
+
+    unsafe_work_cases = (
+        "",
+        "/",
+        ".",
+        "..",
+        str(fake_home),
+        str(fake_home) + "/",
+        "/tmp",
+        "/tmp/",
+        str(custom_tmpdir),
+        str(custom_tmpdir) + "/",
+        str(root),
+        str(root) + "/",
+        str(root.parent),
+        str(work_link),
+        str(work_link) + "/",
+    )
+    for unsafe_work in unsafe_work_cases:
+        probe_env = dict(
+            os.environ,
+            WORK=unsafe_work,
+            HOME=str(fake_home),
+            TMPDIR=str(custom_tmpdir),
+        )
+        probe_res = subprocess.run(
+            ["bash", str(root / "tools/ocr/run_device_probe.sh")],
+            env=probe_env,
+            capture_output=True,
+            text=True,
+        )
+        assert probe_res.returncode != 0 \
+            and "WORK" in probe_res.stderr \
+            and "missing APK" not in probe_res.stderr, \
+            f"run_device_probe.sh must reject unsafe WORK={unsafe_work!r} before device checks, " \
+            f"got rc={probe_res.returncode} stderr={probe_res.stderr!r}"
+    assert work_link.is_symlink() and real_target.is_dir() and sentinel.is_file() \
+        and sentinel.read_text(encoding="utf-8") == "keep\n", \
+        "run_device_probe.sh must not delete symlink target directory when rejecting unsafe WORK"
+    assert custom_tmpdir.is_dir() and fake_home.is_dir(), \
+        "run_device_probe.sh must not delete TMPDIR or HOME when rejecting unsafe WORK"
 
 selftest_script = read("tools/ocr/device_selftest.sh")
 assert "|| true" not in selftest_script, \
     "device_selftest.sh must not swallow adb failures with || true"
+assert "logcat -s 'FangSong:*'" in selftest_script or 'logcat -s "FangSong:*"' in selftest_script, \
+    "device_selftest.sh must quote FangSong:* in adb logcat invocation"
 with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
     stub_adb = pathlib.Path(tmpdir) / "stub_adb.sh"
     stub_adb.write_text(
         "#!/bin/bash\n"
         "if [ \"${1:-}\" = \"shell\" ]; then exit 0; fi\n"
-        "if [ \"${1:-}\" = \"logcat\" ]; then exit \"${STUB_LOGCAT_RC:-0}\"; fi\n"
+        "if [ \"${1:-}\" = \"logcat\" ]; then\n"
+        "    if [ -n \"${STUB_LOGCAT_ARGS_FILE:-}\" ]; then\n"
+        "        printf '%s\\n' \"$@\" > \"$STUB_LOGCAT_ARGS_FILE\"\n"
+        "    fi\n"
+        "    exit \"${STUB_LOGCAT_RC:-0}\"\n"
+        "fi\n"
         "exit 0\n",
         encoding="utf-8",
     )
@@ -1641,6 +1768,28 @@ with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
         )
         assert res.returncode == 0, \
             f"device_selftest.sh --run should allow logcat rc={ok_rc}, got {res.returncode}: {res.stderr}"
+    glob_cwd = pathlib.Path(tmpdir) / "glob_cwd"
+    glob_cwd.mkdir()
+    (glob_cwd / "FangSong:dummy").write_text("dummy\n", encoding="utf-8")
+    args_file = pathlib.Path(tmpdir) / "logcat_args.txt"
+    glob_env = dict(
+        os.environ,
+        ADB=str(stub_adb),
+        STUB_LOGCAT_RC="0",
+        STUB_LOGCAT_ARGS_FILE=str(args_file),
+    )
+    glob_res = subprocess.run(
+        ["bash", str(root / "tools/ocr/device_selftest.sh"), "--run"],
+        cwd=str(glob_cwd),
+        env=glob_env,
+        capture_output=True,
+        text=True,
+    )
+    assert glob_res.returncode == 0, \
+        f"device_selftest.sh --run failed in glob_cwd: {glob_res.stderr}"
+    captured_args = args_file.read_text(encoding="utf-8").splitlines()
+    assert captured_args == ["logcat", "-s", "FangSong:*"], \
+        f"device_selftest.sh must pass literal FangSong:* even when FangSong:dummy exists, got {captured_args!r}"
     for fail_rc in ("1", "127"):
         env = dict(os.environ, ADB=str(stub_adb), STUB_LOGCAT_RC=fail_rc)
         res = subprocess.run(
@@ -1662,6 +1811,41 @@ with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
     )
     assert missing_res.returncode == 127 and missing_res.stderr.strip(), \
         f"device_selftest.sh --run must exit 127 when ADB is missing, got {missing_res.returncode}"
+
+# Debounce task identity checks and per-invocation append hook state isolation.
+auto_sched_body = norm(method_body(module, r"private static void scheduleAutoLocked\(long delayMs\)"))
+assert "final Runnable[] selfRef = new Runnable[1];" in auto_sched_body, \
+    "scheduleAutoLocked must capture task identity via final Runnable[] selfRef"
+assert "if (pendingTask != selfRef[0]) return;" in auto_sched_body, \
+    "scheduleAutoLocked must verify pendingTask == selfRef[0] under lock"
+auto_run_body = auto_sched_body[auto_sched_body.index("synchronized (lock)"):]
+assert auto_run_body.index("if (pendingTask != selfRef[0]) return;") \
+    < auto_run_body.index("pendingTask = null;") < auto_run_body.index("processNewGroupLocked()"), \
+    "scheduleAutoLocked must verify task identity under lock before clearing pendingTask and calling processNewGroupLocked"
+assert "autoBaseline = -1;" in auto_run_body and "cancelPendingLocked();" in auto_run_body, \
+    "scheduleAutoLocked must preserve exception baseline reset and cancelPendingLocked fallback"
+assert auto_sched_body.index("pendingTask = task;") < auto_sched_body.index("mainHandler.postDelayed(task, delayMs)"), \
+    "scheduleAutoLocked must publish pendingTask under lock before postDelayed"
+
+sel_body = norm(method_body(module, r"private static void onHostObjectSelected\(Object\[\] args\)"))
+assert "final Runnable[] selfRef = new Runnable[1];" in sel_body, \
+    "onHostObjectSelected must capture task identity via final Runnable[] selfRef"
+assert "if (pendingSelectionTask != selfRef[0]) return;" in sel_body, \
+    "onHostObjectSelected must verify pendingSelectionTask == selfRef[0] under lock"
+sel_run_body = sel_body[sel_body.index("Runnable task = new Runnable()"):]
+assert sel_run_body.index("synchronized (lock)") < sel_run_body.index("if (pendingSelectionTask != selfRef[0]) return;") \
+    < sel_run_body.index("pendingSelectionTask = null;"), \
+    "onHostObjectSelected must verify task identity under lock before clearing pendingSelectionTask"
+assert sel_body.index("pendingSelectionTask = task;") < sel_body.index("mainHandler.postDelayed(task, SELECTION_SETTLE_MS)"), \
+    "onHostObjectSelected must bind pendingSelectionTask under lock before postDelayed"
+
+assert "appendBeforePage" not in module and "appendBeforeCount" not in module, \
+    "hookUserAppend must not share static appendBeforePage/appendBeforeCount fields"
+append_hook_body = norm(method_body(module, r"private static void hookUserAppend\(Class<\?> wp\)"))
+assert "setObjectExtra(" in append_hook_body and "getObjectExtra(" in append_hook_body, \
+    "hookUserAppend must isolate pre-append count per invocation via MethodHookParam setObjectExtra/getObjectExtra"
+assert "if (modifying) return;" in append_hook_body, \
+    "hookUserAppend must keep modifying guard in both before and after hooks"
 
 # OCR 连接状态机与超时回收防回归检查：纯 Java 状态机、单调时钟绑定超时、锁外系统调用与 API 23 兼容。
 assert "BIND_TIMEOUT_MS" in protocol_src, \
@@ -1702,5 +1886,5 @@ assert "if (dropped == null) return;" in drop_conn_body \
 assert re.search(r"synchronized\s*\(\s*lock\s*\)\s*\{[^}]*(?:unlinkToDeath|unbindService)\s*\(", drop_conn_body) is None, \
     "ocr connection state: dropConnection 必须在同步锁外执行 unlinkToDeath 与 unbindService"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, ocr_connection_state_machine (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine (source/static only)")
 PY
