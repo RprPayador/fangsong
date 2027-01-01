@@ -12,6 +12,17 @@ public final class StrokeSpec {
 
     public StrokeSpec(String penName, int color, float penSize,
             float[] xs, float[] ys, float[] pressures, int[] timestamps) {
+        this(penName, color, penSize, xs, ys, pressures, timestamps, true);
+    }
+
+    /** 包内私有构造路径：调用方独占数组所有权时跳过防御性克隆。 */
+    static StrokeSpec wrapOwned(String penName, int color, float penSize,
+            float[] xs, float[] ys, float[] pressures, int[] timestamps) {
+        return new StrokeSpec(penName, color, penSize, xs, ys, pressures, timestamps, false);
+    }
+
+    private StrokeSpec(String penName, int color, float penSize,
+            float[] xs, float[] ys, float[] pressures, int[] timestamps, boolean copyArrays) {
         if (penName == null || penName.length() == 0) throw new IllegalArgumentException("penName");
         if (!Geom.finite(penSize) || penSize <= 0f || penSize > 100f) {
             throw new IllegalArgumentException("penSize");
@@ -35,9 +46,9 @@ public final class StrokeSpec {
         this.penName = penName;
         this.color = color;
         this.penSize = penSize;
-        this.xs = xs.clone();
-        this.ys = ys.clone();
-        this.pressures = pressures.clone();
-        this.timestamps = timestamps.clone();
+        this.xs = copyArrays ? xs.clone() : xs;
+        this.ys = copyArrays ? ys.clone() : ys;
+        this.pressures = copyArrays ? pressures.clone() : pressures;
+        this.timestamps = copyArrays ? timestamps.clone() : timestamps;
     }
 }

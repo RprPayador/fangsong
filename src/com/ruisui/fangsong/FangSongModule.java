@@ -694,6 +694,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Method recClear;
     static Method recAdd;
     static Method recRecognize;
+    static Class<?> recResultClass;
+    static Method recResultGetCandidates;
+    static Method recResultGetStartStrokeIndex;
+    static Method recResultGetEndStrokeIndex;
 
     static final ArrayList<UndoEntry> undoStack = new ArrayList<UndoEntry>();
     static final PendingBatch pending = new PendingBatch();
@@ -2181,12 +2185,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             float penSize) {
         if (glyphs == null) throw new IllegalStateException("glyph repository not loaded");
         List<List<Geom.Point>> strokes = glyphs.getGlyph(ch);
-        ArrayList<StrokeSpec> out = new ArrayList<StrokeSpec>();
-        if (strokes == null || strokes.isEmpty()) return out;
+        if (strokes == null || strokes.isEmpty()) return new ArrayList<StrokeSpec>();
+        ArrayList<StrokeSpec> out = new ArrayList<StrokeSpec>(strokes.size());
+        BrushProfile brush = BrushProfile.forPenName(activeSourcePenName);
         for (List<Geom.Point> logical : strokes) {
             if (logical == null || logical.size() < 2) continue;
             List<Geom.Point> placed = placeSkeletonStroke(logical, cell);
-            BrushProfile brush = BrushProfile.forPenName(activeSourcePenName);
             placed = brush.transform(placed, cell);
             StrokeSpec spec = HandStrokeBuilder.build(placed, cell, color, inkStyle, handStyle,
                     penSize, brush);
@@ -4990,7 +4994,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
             log("recog: null result");
             return out;
         }
-        String[] cands = (String[]) res.getClass().getMethod("getCandidates").invoke(res);
+        Class<?> resClass = res.getClass();
+        Method getCandidates = recResultGetCandidates;
+        Method gs = recResultGetStartStrokeIndex;
+        Method ge = recResultGetEndStrokeIndex;
+        if (recResultClass != resClass || getCandidates == null) {
+            getCandidates = resClass.getMethod("getCandidates");
+            recResultClass = resClass;
+            recResultGetCandidates = getCandidates;
+            recResultGetStartStrokeIndex = null;
+            recResultGetEndStrokeIndex = null;
+            gs = null;
+            ge = null;
+        }
+        String[] cands = (String[]) getCandidates.invoke(res);
         if (cands == null) cands = new String[0];
         if (cands.length > 0 && cands[0] != null) out.text = cands[0];
         ArrayList<String> topCands = new ArrayList<String>(Math.min(5, cands.length));
@@ -5002,8 +5019,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
             int len = out.text.length();
             out.start = new int[len];
             out.end = new int[len];
-            Method gs = res.getClass().getMethod("getStartStrokeIndex", int.class);
-            Method ge = res.getClass().getMethod("getEndStrokeIndex", int.class);
+            if (gs == null || ge == null) {
+                gs = resClass.getMethod("getStartStrokeIndex", int.class);
+                ge = resClass.getMethod("getEndStrokeIndex", int.class);
+                recResultGetStartStrokeIndex = gs;
+                recResultGetEndStrokeIndex = ge;
+            }
             int startIndexFailures = 0;
             int endIndexFailures = 0;
             String firstIndexErr = null;
