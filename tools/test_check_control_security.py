@@ -609,6 +609,30 @@ class TestCheckControlSecurity(unittest.TestCase):
         target.write_text(src + "\nif then fi\n", encoding="utf-8")
         self._assert_rejected(r"bash -n failed for tools/ocr/check_android_packaging\.sh")
 
+    def test_ocr_connection_state_android_import_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/core/OcrConnectionState.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "package com.ruisui.fangsong.core;",
+            "package com.ruisui.fangsong.core;\nimport android.os.SystemClock;",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrConnectionState 必须保持纯 Java")
+
+    def test_ocr_ensure_bound_bind_service_inside_lock_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrRemoteClient.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "            plan = connectionState.requestBind(candidate, nowMs);\n        }",
+            "            plan = connectionState.requestBind(candidate, nowMs);\n            appCtx.bindService(null, candidate, 0);\n        }",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"ensureBound 必须在同步锁外调用 bindService")
+
     def test_missing_process_name_filter_rejected(self) -> None:
         target = self.workspace / "src/com/ruisui/fangsong/FangSongModule.java"
         src = target.read_text(encoding="utf-8")
