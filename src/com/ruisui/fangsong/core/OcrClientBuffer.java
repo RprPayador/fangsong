@@ -332,17 +332,22 @@ public final class OcrClientBuffer {
         private B activeBinder;
         private D activeDeathRecipient;
         private boolean binding;
+        private boolean closed;
 
         public synchronized long currentGeneration() {
             return generation;
         }
 
         public synchronized boolean isBound() {
-            return activeBinder != null;
+            return !closed && activeBinder != null;
         }
 
         public synchronized boolean isBindingOrBound() {
-            return binding || activeBinder != null;
+            return !closed && (binding || activeBinder != null);
+        }
+
+        public synchronized boolean isClosed() {
+            return closed;
         }
 
         public synchronized C activeConnection() {
@@ -358,12 +363,14 @@ public final class OcrClientBuffer {
         }
 
         /**
-         * Records a newly initiated bind attempt and advances the connection
-         * generation.
+         * 记录新的绑定尝试并递增连接代数；若状态机已关闭则拒绝绑定并返回 {@code -1L}。
          */
         public synchronized long beginBind(C connection) {
             if (connection == null) {
                 throw new IllegalArgumentException("connection must not be null");
+            }
+            if (closed) {
+                return -1L;
             }
             generation++;
             activeConnection = connection;
@@ -374,17 +381,31 @@ public final class OcrClientBuffer {
         }
 
         /**
-         * Transitions the active connection to bound state if and only if
-         * {@code connection} is still the active connection instance.
+         * 仅当状态机未关闭且 {@code connection} 仍是当前活跃连接实例时，切换为已绑定状态。
          */
         public synchronized boolean onConnected(C connection, B binder, D deathRecipient) {
-            if (connection == null || activeConnection != connection) {
+            if (closed || connection == null || activeConnection != connection) {
                 return false;
             }
             binding = false;
             activeBinder = binder;
             activeDeathRecipient = binder != null ? deathRecipient : null;
             return true;
+        }
+
+        /**
+         * 显式可复用解绑：清理当前连接状态但保持未关闭，允许后续重新 {@link #beginBind(Object)}。
+         */
+        public synchronized DropResult<C, B, D> unbind(String reason) {
+            return drop(null, null, reason == null || reason.isEmpty() ? "unbind" : reason);
+        }
+
+        /**
+         * 终态关闭：标记状态机已关闭并清理当前活跃连接；关闭后拒绝后续绑定与异步到达的连接回调。
+         */
+        public synchronized DropResult<C, B, D> close(String reason) {
+            closed = true;
+            return drop(null, null, reason == null || reason.isEmpty() ? "close" : reason);
         }
 
         /**
