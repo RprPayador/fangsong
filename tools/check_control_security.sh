@@ -244,10 +244,12 @@ assert "onFormulaFailure(" in module_n
 assert "root=" in module and "formula: failed stage=" in module
 converter_src = read("src/com/ruisui/fangsong/core/Converter.java")
 converter_n = norm(converter_src)
+formula_helper_src = read("src/com/ruisui/fangsong/core/FormulaExecutionHelper.java")
+formula_helper_n = norm(formula_helper_src)
 assert "interface Diagnostics" in converter_n
-assert 'report("recognize", t)' in converter_n
-assert 'report("build", t)' in converter_n
-assert 'report("box", bad)' in converter_n
+assert 'report("recognize", t)' in formula_helper_n
+assert 'report("build", t)' in formula_helper_n
+assert 'report("box", bad)' in formula_helper_n
 bridge_src = read("src/com/ruisui/fangsong/SamsungBridge.java")
 bridge_n = norm(bridge_src)
 # v118: formula must be rendered as real strokes; no image/bitmap objects.
@@ -357,7 +359,7 @@ assert "formulaEnabled = prefs.getBoolean(\"formula\", false)" in module_n, "for
 assert "InkStyle.byKey(prefs.getString(\"inkStyle\", InkStyle.KEY_STANDARD))" in module_n
 assert "renderGlyphLocked(ch, cell, color" in module_n
 assert "FormulaGate.isUsableLayout" in module_n
-assert "FormulaGate.isPlausible" in read("src/com/ruisui/fangsong/core/Converter.java")
+assert "FormulaGate.isPlausible" in formula_helper_src
 assert "SpenHmeRecognizerLatex" in module and "SpenHmeRenderer" in module
 assert "SpenObjectImage" not in module and "createFormulaImage" not in module, \
     "v118 formula path must not insert image/bitmap objects"
@@ -374,7 +376,7 @@ assert "MixedPlanner.plan(" in converter_n
 assert "MappingCoverage.fullCoverage(" in converter_n, \
     "whole-line CJK replacement must prove full map coverage"
 assert 'if (!hasCjk && formulaEnabled && formula != null)' in converter_n
-assert "FormulaGate.isPlausible(latex" in converter_n, "HME latex must still be gated"
+assert "FormulaGate.isPlausible(latex" in formula_helper_n, "HME latex must still be gated"
 assert "formula gate rejected" not in converter_n, \
     "weak HWR text must not block the HME call"
 coverage_src = read("src/com/ruisui/fangsong/core/MappingCoverage.java")
@@ -1236,67 +1238,81 @@ assert "planGroup(" in batch_src, "v118 selection: whole-group math plan hook mi
 # v118 explicit-selection math protection + OCR prewarm.
 conv_src = read("src/com/ruisui/fangsong/core/Converter.java")
 conv_n = norm(conv_src)
-assert "convertSelectionWholeGroupFormula(" in conv_n
-assert "convertSelectionLine(" in conv_n
-assert "SelectionMath.protectedMask(" in conv_n
-assert "convertSelectionGroup(" in conv_src
-assert "convertSelectionLine(line, allowFormula, ignoreMathMask)" in module_n
-assert "FormulaPlacement.fitWithin(" in conv_n or "FormulaPlacement.fitWithin(" in module_n
+sel_planner_src = read("src/com/ruisui/fangsong/core/SelectionPlanner.java")
+sel_planner_n = norm(sel_planner_src)
+sel_ctx_src = read("src/com/ruisui/fangsong/core/SelectionRecognitionContext.java")
+sel_ctx_n = norm(sel_ctx_src)
+sel_core_src = conv_src + "\n" + sel_planner_src + "\n" + formula_helper_src
+sel_core_n = norm(sel_core_src)
+assert "convertSelectionWholeGroupFormula(" not in conv_n, \
+    "dead zero-caller convertSelectionWholeGroupFormula must be removed"
+assert "containsIdentity(" not in sel_core_n, \
+    "O(N*M) linear containsIdentity scan must be replaced with IdentityHashMap"
+assert "IdentityHashMap<T, Boolean>" in sel_planner_n, \
+    "SelectionPlanner must use IdentityHashMap for O(1) complement and coverage checks"
+assert "matchesStrokes(" in sel_ctx_n and "withRefined(" in sel_ctx_n, \
+    "SelectionRecognitionContext must provide stroke matching and immutable refinement"
+assert "selectionGroupRecognitionContext = null;" in module_n, \
+    "FangSongModule must clear selectionGroupRecognitionContext in finally"
+assert "convertSelectionLine(" in conv_n and "convertSelectionLine(" in sel_planner_n
+assert "convertSelectionGroup(" in conv_src and "convertSelectionGroup(" in sel_planner_src
+assert "convertSelectionLine( line, allowFormula, ignoreMathMask, selectionGroupRecognitionContext)" in module_n
+assert "FormulaPlacement.fitWithin(" in sel_core_n or "FormulaPlacement.fitWithin(" in module_n
 assert "fitWithin(" in read("src/com/ruisui/fangsong/core/FormulaPlacement.java")
 assert "autoEnabledBeforeArea = autoEnabled;" in module_n
 assert "selection: line plan mode=" in module and "covered=" in module
 assert 'text=\\"' not in module, "v118 diagnostics must not log user text"
 
-assert "SelectionMath.hasMathContext(" in conv_n, \
+assert "SelectionMath.hasMathContext(" in sel_planner_n, \
     "v118: math context must gate per-line formulas"
 assert "selectionGroupHasMath" in module_n
 assert "selection: group math-context" in module
 assert "reason=weak-math-context" not in module
 assert "public static boolean hasMathContext(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
 
-assert "SelectionMath.wholeGroupEligible(" in conv_n
+assert "SelectionMath.wholeGroupEligible(" in sel_planner_n
 assert "MAX_WHOLE_STROKES" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
-assert "textRuns(" in conv_n and "withUnmappedProtected(" in conv_n
+assert "textRuns(" in sel_planner_n and "withUnmappedProtected(" in sel_planner_n
 assert "group-partial-coverage" in batch_src
 guard_src = read("src/com/ruisui/fangsong/core/TextRunGuard.java")
 assert "acceptable(" in guard_src and "MAX_OVERLAP_RATIO" in guard_src
-assert "TextRunGuard.acceptable(" in conv_n
-assert "SelectionMath.textDominantReading(" in conv_n and "SelectionMath.textDominantReading(" in module_n
-assert "SelectionMath.singleRowTextLine(" in conv_n and "SelectionMath.singleRowTextLine(" in module_n
-assert "SelectionMath.annotationMask(" in conv_n, \
+assert "TextRunGuard.acceptable(" in sel_planner_n
+assert "SelectionMath.textDominantReading(" in sel_planner_n and "SelectionMath.textDominantReading(" in module_n
+assert "SelectionMath.singleRowTextLine(" in sel_planner_n and "SelectionMath.singleRowTextLine(" in module_n
+assert "SelectionMath.annotationMask(" in sel_planner_n, \
     "v118: annotation strokes must be excluded from recognition input"
-assert "annotation line; keep whole line" in conv_src, \
+assert "annotation line; keep whole line" in sel_planner_src, \
     "v118: annotated single row must be kept whole (device-verified wrong writes)"
-assert "convertTextLineWithoutAnnotations(" not in conv_n
-assert "onCleanLine" in module and "onCleanLine" in conv_src
+assert "convertTextLineWithoutAnnotations(" not in sel_core_n
+assert "onCleanLine" in module and "onCleanLine" in sel_core_src
 assert "selection: line annotation-excluded annotations=" in module
 assert "public static boolean[] annotationMask(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
 assert "mathMask(strokes)" in read("src/com/ruisui/fangsong/core/SelectionMath.java"), \
     "v118: CJK evidence split must use bound math anchors"
 assert "sizeOk" in read("src/com/ruisui/fangsong/core/TextRunGuard.java"), \
     "v118: TextRunGuard must reject outliers before overlap checks"
-assert "SelectionMath.cjkEvidenceSplit(" in conv_n, \
+assert "SelectionMath.cjkEvidenceSplit(" in sel_planner_n, \
     "v118: fake CJK inside the math cluster must not veto whole-group HME"
-assert "onCjkSplit" in module and "onCjkSplit" in conv_src
+assert "onCjkSplit" in module and "onCjkSplit" in sel_core_src
 assert "selectionGroupIsText" in module_n
-assert "ignoreMathMask" in conv_n and "ignoreMathMask" in module_n
+assert "ignoreMathMask" in sel_core_n and "ignoreMathMask" in module_n
 assert "selection: group reading decision objects=" in module, \
     "v118: decision log must report the selected object count"
-assert "onSelectionDecision" in conv_src and "onSelectionDecision" in module
+assert "onSelectionDecision" in sel_core_src and "onSelectionDecision" in module
 assert "cjkMapped=" in module and "singleRowText=" in module
 assert "public static boolean singleRowTextLine(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
-assert "SelectionMath.separatedOutside(" not in conv_n, \
+assert "SelectionMath.separatedOutside(" not in sel_core_n, \
     "v118: geometric cluster splitting must not rewrite a trusted expression"
-assert "textEvidence" in conv_n and "cjkMapped" in conv_n
-assert "mixed math and text; keep whole group" in conv_src
+assert "textEvidence" in sel_planner_n and "cjkMapped" in sel_planner_n
+assert "mixed math and text; keep whole group" in sel_planner_src
 assert "public static boolean textDominantReading(" in read("src/com/ruisui/fangsong/core/SelectionMath.java")
 assert "selection: group text decision" in module
-assert "formula+kept" not in conv_src, "v118: no geometric subset write-back"
+assert "formula+kept" not in sel_core_src, "v118: no geometric subset write-back"
 
 
-assert "SelectionMath.isCredibleMath(" in conv_n
-assert "convertTextRunsOnly(" in conv_n
-assert "mathDominant" in conv_n
+assert "SelectionMath.isCredibleMath(" in formula_helper_n
+assert "convertTextRunsOnly(" in sel_planner_n
+assert "mathDominant" in sel_planner_n
 math_src = read("src/com/ruisui/fangsong/core/SelectionMath.java")
 assert "hasLatexCommand(" in math_src and "protectedMask(" in math_src
 assert "strongMask(" in math_src and "hasTwoDimensionalStructure(" in math_src
@@ -1304,7 +1320,7 @@ assert "planSelectionGroupFormulaLocked(" in module_n
 assert "selection: group plan mode=" in module
 assert "selection: action kept math structure" in module
 assert "warmOcrForAreaLocked(" in module_n and "prefetchSelectionOcrLocked(" in module_n
-assert "convertSelectionLine(line, allowFormula, ignoreMathMask)" in module_n
+assert "convertSelectionLine( line, allowFormula, ignoreMathMask, selectionGroupRecognitionContext)" in module_n
 # r20 follow-up: applyConversionSettingsLocked must persist desired auto/formula
 # preferences, not the master-off runtime gate, and loadSettingsLocked stays intact.
 apply_body = norm(method_body(module, r"private static void applyConversionSettingsLocked\(String reason\)"))
@@ -1341,20 +1357,20 @@ for bad in ("sdoc.db", "screenrecord", "sendevent", "input tap", "input swipe"):
     assert bad not in module and bad not in activity, "v118 forbidden device token: " + bad
 
 # r21: selection conversion root-cause fixes and bounded diagnostics.
-line_body = norm(method_body(conv_src, r"public SelectionOutcome<T> convertSelectionLine\(List<T> line, boolean allowFormula,"))
+line_body = norm(method_body(sel_planner_src, r"public Converter\.SelectionOutcome<T> convertSelectionLine\(List<T> line, boolean allowFormula,"))
 assert "boolean formulaAttempted = false;" in line_body, \
     "r21: formula fallthrough must avoid a duplicate HME attempt"
 assert "convertWholeSelectionFormula( valid, allPoints, stacked, simpleFormula, t0, reason)" in line_body, \
     "r21: simpleFormula evidence must be passed separately from stacked geometry"
 assert "if (probe.strong && probe.boundCount >= 2)" in line_body, \
     "r21: only proven strong 2D math may keep the whole line after untrusted HME"
-assert "!SelectionMath.hasLatexCommand(latex) && !stacked && !allowSimpleFormula" in conv_n, \
+assert "!SelectionMath.hasLatexCommand(latex) && !stacked && !allowSimpleFormula" in formula_helper_n, \
     "r21: credible simple HME result without backslash/stack must be accepted"
-assert "onFormulaDecision" in conv_src and "onFormulaDecision" in module, \
+assert "onFormulaDecision" in sel_core_src and "onFormulaDecision" in module, \
     "r21: formula decision sink missing"
 assert "selection: formula decision scope=" in module, \
     "r21: bounded formula null reason log missing"
-assert "allowSimpleFormula" in conv_src and "reasonOut" in conv_src
+assert "allowSimpleFormula" in sel_core_src and "reasonOut" in sel_planner_src
 assert "FALLBACK_MIN_LINE_CONFIDENCE = 0.80f" in align_src and \
        "FALLBACK_MIN_CHAR_CONFIDENCE = 0.80f" in align_src and \
        "FALLBACK_MIN_CHAR_MARGIN = 0.50f" in align_src, \
@@ -1955,6 +1971,54 @@ assert "if (dropped == null) return;" in drop_conn_body \
 assert re.search(r"synchronized\s*\(\s*lock\s*\)\s*\{[^}]*(?:unlinkToDeath|unbindService)\s*\(", drop_conn_body) is None, \
     "ocr connection state: dropConnection 必须在同步锁外执行 unlinkToDeath 与 unbindService"
 
+# Guarded internal getObjectList() read boundary: all 3 internal reflective reads
+# must delegate to readPageObjectListLocked, which saves/restores modifying in try/finally.
+read_page_list_body = norm(strip_java_comments(method_body(
+    module, r"private static List<\?> readPageObjectListLocked\(Object pageObj\)")))
+assert "boolean previous = modifying;" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must save previous modifying state"
+assert "modifying = true;" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must set modifying = true"
+assert "try {" in read_page_list_body and "finally { modifying = previous; }" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must restore modifying in finally"
+assert read_page_list_body.index("modifying = true;") < read_page_list_body.index("try {"), \
+    "guarded getObjectList: readPageObjectListLocked must set modifying = true before try"
+assert "pageGetObjectListMethod" in read_page_list_body \
+    and 'getMethod("getObjectList")' in read_page_list_body \
+    and "m.invoke(pageObj)" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must reuse cached pageGetObjectListMethod with fallback"
+
+page_objects_of_match = re.search(
+    r"static final SelectionPages\.PageObjects PAGE_OBJECTS_OF\b[^{]*\{(.*?)\n    \};",
+    module, re.S)
+assert page_objects_of_match is not None, "guarded getObjectList: PAGE_OBJECTS_OF not found"
+page_objects_of_body = norm(strip_java_comments(page_objects_of_match.group(1)))
+assert "readPageObjectListLocked(pageObj)" in page_objects_of_body, \
+    "guarded getObjectList: PAGE_OBJECTS_OF must delegate to readPageObjectListLocked"
+assert 'getMethod("getObjectList")' not in page_objects_of_body and ".invoke(" not in page_objects_of_body, \
+    "guarded getObjectList: PAGE_OBJECTS_OF must not call getMethod(\"getObjectList\") directly"
+
+refresh_last_list_body = norm(strip_java_comments(method_body(
+    module, r"private static void refreshLastListForceLocked\(\)")))
+assert "readPageObjectListLocked(page)" in refresh_last_list_body, \
+    "guarded getObjectList: refreshLastListForceLocked must delegate to readPageObjectListLocked"
+assert 'getMethod("getObjectList")' not in refresh_last_list_body and ".invoke(" not in refresh_last_list_body, \
+    "guarded getObjectList: refreshLastListForceLocked must not call getMethod(\"getObjectList\") directly"
+
+perform_sel_body = norm(strip_java_comments(method_body(
+    module, r"private static void performSelectionConversionLocked\(")))
+assert "readPageObjectListLocked(pageObj)" in perform_sel_body, \
+    "guarded getObjectList: performSelectionConversionLocked must delegate to readPageObjectListLocked"
+assert 'getMethod("getObjectList")' not in perform_sel_body, \
+    "guarded getObjectList: performSelectionConversionLocked must not call getMethod(\"getObjectList\") directly"
+assert "liveReadFailed = true;" in perform_sel_body \
+    and "FaultLogPolicy.safeExceptionName(t)" in perform_sel_body, \
+    "guarded getObjectList: performSelectionConversionLocked must preserve liveReadFailed and safeExceptionName"
+
+module_no_comments_n = norm(strip_java_comments(module))
+assert module_no_comments_n.count('getMethod("getObjectList")') == 2, \
+    "guarded getObjectList: FangSongModule.java must only call getMethod(\"getObjectList\") in hook setup and readPageObjectListLocked"
+
 # 笔记监听动态代理处理器防回归门禁：
 # 确认 FangSongModule 使用纯 Java 的 NoteListenerProxyHandler，且处理器覆盖 Object 基础方法与基本类型默认值兜底。
 reg_listener_body = norm(method_body(
@@ -1979,5 +2043,5 @@ for prim_type in ("boolean.class", "byte.class", "short.class", "char.class",
     assert prim_type in proxy_handler_n, \
         f"NoteListenerProxyHandler.defaultReturnValue 缺少基本类型兜底: {prim_type}"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine, note_listener_proxy_handler (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine, guarded_page_object_list_reads, note_listener_proxy_handler (source/static only)")
 PY
