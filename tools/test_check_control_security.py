@@ -508,6 +508,53 @@ class TestCheckControlSecurity(unittest.TestCase):
             env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)},
         )
 
+    def test_ocr_engine_missing_model_sha256_check_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrEngine.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "if (!OcrProtocol.MODEL_SHA256.equals(modelSha)) {",
+            "if (false) {",
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrEngine must verify OcrProtocol\.MODEL_SHA256")
+
+    def test_ocr_engine_missing_dict_sha256_check_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrEngine.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "if (!OcrProtocol.DICT_SHA256.equals(dictSha)) {",
+            "if (false) {",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrEngine must verify OcrProtocol\.DICT_SHA256")
+
+    def test_ocr_engine_external_cache_dir_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrEngine.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "base = app.getCacheDir();",
+            "base = app.getCacheDir();\n            File ext = app.getExternalCacheDir();",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrEngine must never load or cache models on external storage")
+
+    def test_ocr_engine_missing_path_create_session_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrEngine.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "session = env.createSession(modelPath, options);",
+            "session = env.createSession(new byte[0], options);",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrEngine must load the verified model from app-private cache by file path")
+
     def test_unquoted_find_in_test_sh_rejected(self) -> None:
         target = self.workspace / "test.sh"
         src = target.read_text(encoding="utf-8")

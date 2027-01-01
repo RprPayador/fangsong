@@ -10,11 +10,14 @@ import android.content.Context;
 import android.util.Log;
 import com.ruisui.fangsong.core.OcrCtcDecoder;
 import com.ruisui.fangsong.core.OcrDictionary;
+import com.ruisui.fangsong.core.OcrModelCache;
 import com.ruisui.fangsong.core.OcrPreprocessor;
 import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrResult;
+import com.ruisui.fangsong.core.OcrScratchBuffer;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.nio.FloatBuffer;
 import java.security.MessageDigest;
@@ -26,46 +29,43 @@ import java.util.Map;
  * Lazy PP-OCRv5 Mobile text-line recognizer inside the module's own :ocr
  * process. Assets are read from the module APK only; SHA-256, byte length,
  * dictionary count and ONNX output dimension are verified before inference.
+ * Production loads stream-verify the model into app-private cache and open the
+ * session by file path so no 15.77 MiB Java heap array is allocated.
  * No network or off-device request is made.
  */
 final class OcrEngine {
     private static final String TAG = "FangSong";
     /** A failed model load is retried after this cooldown, never cached forever. */
     static final long LOAD_RETRY_COOLDOWN_MS = 2000L;
+    private static final String MODEL_CACHE_SUBDIR = "ocr_model_cache";
+    private static final String MODEL_CACHE_FILE =
+            "ppocrv5_" + OcrProtocol.MODEL_SHA256.substring(0, 16) + ".onnx";
 
     /** Where model/dictionary bytes come from: APK assets in production. */
     interface AssetSource {
         byte[] read(String path) throws Exception;
     }
 
-    private static final class ContextAssets implements AssetSource {
+    /** Streaming extension used by production APK asset loading. */
+    interface StreamingAssetSource extends AssetSource {
+        InputStream open(String path) throws Exception;
+    }
+
+    private static final class ContextAssets implements StreamingAssetSource {
         private static final int MAX_ASSET_BYTES = 24 * 1024 * 1024;
         private final Context ctx;
         ContextAssets(Context ctx) { this.ctx = ctx; }
+
+        @Override public InputStream open(String path) throws Exception {
+            return ctx.getAssets().open(path);
+        }
+
         @Override public byte[] read(String path) throws Exception {
             InputStream in = null;
             try {
-                in = ctx.getAssets().open(path);
-                if (OcrProtocol.MODEL_ASSET.equals(path)
-                        && OcrProtocol.MODEL_BYTES > 0
-                        && OcrProtocol.MODEL_BYTES <= MAX_ASSET_BYTES) {
-                    int expected = (int) OcrProtocol.MODEL_BYTES;
-                    byte[] exact = new byte[expected];
-                    int offset = 0;
-                    while (offset < expected) {
-                        int n = in.read(exact, offset, expected - offset);
-                        if (n < 0) {
-                            return java.util.Arrays.copyOf(exact, offset);
-                        }
-                        offset += n;
-                    }
-                    if (in.read() >= 0) {
-                        throw new IllegalStateException("asset too large");
-                    }
-                    return exact;
-                }
+                in = open(path);
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
+                byte[] buf = new byte[OcrModelCache.STREAM_BUFFER_BYTES];
                 int n;
                 int total = 0;
                 while ((n = in.read(buf)) > 0) {
@@ -81,6 +81,8 @@ final class OcrEngine {
     }
 
     private final AssetSource assets;
+    private final File privateCacheDir;
+    private final OcrScratchBuffer scratch = new OcrScratchBuffer();
     private OrtEnvironment env;
     private OrtSession session;
     private String inputName;
@@ -92,11 +94,24 @@ final class OcrEngine {
     OcrEngine(Context ctx) {
         Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
         this.assets = new ContextAssets(app);
+        this.privateCacheDir = resolvePrivateCacheDir(app);
     }
 
     /** Test/probe seam: reads the same asset paths from another source. */
     OcrEngine(AssetSource source) {
         this.assets = source;
+        this.privateCacheDir = null;
+    }
+
+    private static File resolvePrivateCacheDir(Context app) {
+        File base = null;
+        try {
+            base = app.getCodeCacheDir();
+        } catch (Throwable ignored) {}
+        if (base == null) {
+            base = app.getCacheDir();
+        }
+        return base == null ? null : new File(base, MODEL_CACHE_SUBDIR);
     }
 
     private static void logInfo(String message) {
@@ -134,15 +149,6 @@ final class OcrEngine {
         }
         long t0 = now;
         try {
-            byte[] modelBytes = assets.read(OcrProtocol.MODEL_ASSET);
-            if (modelBytes == null || modelBytes.length != OcrProtocol.MODEL_BYTES) {
-                throw new IllegalStateException("model size mismatch: "
-                        + (modelBytes == null ? -1 : modelBytes.length));
-            }
-            String modelSha = sha256Hex(modelBytes);
-            if (!OcrProtocol.MODEL_SHA256.equals(modelSha)) {
-                throw new IllegalStateException("model sha256 mismatch");
-            }
             byte[] dictBytes = assets.read(OcrProtocol.DICT_ASSET);
             String dictSha = sha256Hex(dictBytes);
             if (!OcrProtocol.DICT_SHA256.equals(dictSha)) {
@@ -153,16 +159,52 @@ final class OcrEngine {
             if (dict.size() != OcrProtocol.DICT_ENTRIES) {
                 throw new IllegalStateException("dict size mismatch: " + dict.size());
             }
-            int modelByteCount = modelBytes.length;
             env = OrtEnvironment.getEnvironment("fangsong-ocr");
             OrtSession.SessionOptions options = new OrtSession.SessionOptions();
+            long modelByteCount = OcrProtocol.MODEL_BYTES;
+            boolean cacheHit = false;
             try {
                 options.setIntraOpNumThreads(2);
                 options.setInterOpNumThreads(1);
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-                session = env.createSession(modelBytes, options);
+                if (privateCacheDir != null && assets instanceof StreamingAssetSource) {
+                    final StreamingAssetSource streamAssets = (StreamingAssetSource) assets;
+                    OcrModelCache.VerifiedModel verified = OcrModelCache.ensureCachedModel(
+                            privateCacheDir,
+                            MODEL_CACHE_FILE,
+                            OcrProtocol.MODEL_BYTES,
+                            OcrProtocol.MODEL_SHA256,
+                            new OcrModelCache.StreamOpener() {
+                                @Override public InputStream open() throws Exception {
+                                    return streamAssets.open(OcrProtocol.MODEL_ASSET);
+                                }
+                            });
+                    String modelSha = verified.sha256;
+                    if (!OcrProtocol.MODEL_SHA256.equals(modelSha)) {
+                        throw new IllegalStateException("model sha256 mismatch");
+                    }
+                    modelByteCount = verified.byteCount;
+                    cacheHit = verified.cacheHit;
+                    String modelPath = verified.canonicalPath;
+                    session = env.createSession(modelPath, options);
+                } else {
+                    byte[] modelBytes = assets.read(OcrProtocol.MODEL_ASSET);
+                    try {
+                        if (modelBytes == null || modelBytes.length != OcrProtocol.MODEL_BYTES) {
+                            throw new IllegalStateException("model size mismatch: "
+                                    + (modelBytes == null ? -1 : modelBytes.length));
+                        }
+                        String modelSha = sha256Hex(modelBytes);
+                        if (!OcrProtocol.MODEL_SHA256.equals(modelSha)) {
+                            throw new IllegalStateException("model sha256 mismatch");
+                        }
+                        modelByteCount = modelBytes.length;
+                        session = env.createSession(modelBytes, options);
+                    } finally {
+                        modelBytes = null;
+                    }
+                }
             } finally {
-                modelBytes = null;
                 try { options.close(); } catch (Throwable ignored) {}
             }
             Map<String, NodeInfo> inputs = session.getInputInfo();
@@ -188,6 +230,7 @@ final class OcrEngine {
             lastError = "";
             logInfo("ocr-engine loaded model=" + OcrProtocol.MODEL_VERSION
                     + " bytes=" + modelByteCount
+                    + " cacheHit=" + cacheHit
                     + " dict=" + dict.size()
                     + " outDim=" + outShape[2]
                     + " ms=" + (System.currentTimeMillis() - t0));
@@ -236,14 +279,13 @@ final class OcrEngine {
         int resizedW = OcrPreprocessor.resizedWidth(width, height);
         long[] shape = OcrPreprocessor.inputShape(resizedW);
         int paddedW = (int) shape[3];
-        float[] input = OcrPreprocessor.preprocess(gray, width, height, resizedW);
-        if (input.length != 3 * OcrProtocol.INPUT_HEIGHT * paddedW) {
+        FloatBuffer buffer = OcrPreprocessor.preprocess(gray, width, height, resizedW, scratch);
+        if (buffer.remaining() != 3 * OcrProtocol.INPUT_HEIGHT * paddedW || !buffer.isDirect()) {
             throw new IllegalStateException("preprocess size mismatch");
         }
         OnnxTensor tensor = null;
         OrtSession.Result result = null;
         try {
-            FloatBuffer buffer = FloatBuffer.wrap(input);
             tensor = OnnxTensor.createTensor(env, buffer, shape);
             result = session.run(Collections.singletonMap(inputName, tensor));
             OnnxValue value = result.get(0);
@@ -272,7 +314,7 @@ final class OcrEngine {
             if (fb.remaining() < expected) {
                 throw new IllegalStateException("output element count mismatch");
             }
-            OcrResult decoded = OcrCtcDecoder.decode(fb, timeSteps, classes, dict);
+            OcrResult decoded = OcrCtcDecoder.decode(fb, timeSteps, classes, dict, scratch);
             logInfo("ocr-engine recognize w=" + width + " h=" + height
                     + " modelW=" + paddedW + " T=" + timeSteps
                     + " chars=" + decoded.text.length()
@@ -307,5 +349,6 @@ final class OcrEngine {
         dict = null;
         inputName = null;
         loaded = false;
+        scratch.clear();
     }
 }
