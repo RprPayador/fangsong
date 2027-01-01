@@ -28,11 +28,15 @@ mkdir -p "$OUT" "$BUILD/classes" "$BUILD/dex" "$LIB_DIR" "$BUILD/android-data/da
 unzip -oq "$NOTES_APK" 'lib/arm64-v8a/*' -d "$BUILD/lib-extract"
 cp -f "$BUILD"/lib-extract/lib/arm64-v8a/*.so "$LIB_DIR"/
 
+core_java=()
+mapfile -d '' -t core_java < <(find "$PROJECT/src/com/ruisui/fangsong/core" -name '*.java' -print0 | sort -z)
+harness_java=()
+mapfile -d '' -t harness_java < <(find "$HERE/src" -name '*.java' -print0 | sort -z)
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
     -d "$BUILD/classes" \
-    $(find "$PROJECT/src/com/ruisui/fangsong/core" -name '*.java' | sort) \
+    "${core_java[@]}" \
     "$PROJECT/src/com/ruisui/fangsong/SamsungBridge.java" \
-    $(find "$HERE/src" -name '*.java' | sort)
+    "${harness_java[@]}"
 
 # Prove the compiled generator classes are byte-identical to the APK build output.
 for cls in HandStyle HandStrokeBuilder HandWrittenGlyphs InkStyle StrokeSpec Geom; do
@@ -47,8 +51,10 @@ for cls in HandStyle HandStrokeBuilder HandWrittenGlyphs InkStyle StrokeSpec Geo
     fi
 done
 
+class_files=()
+mapfile -d '' -t class_files < <(find "$BUILD/classes" -name '*.class' -print0 | sort -z)
 java -cp "$R8_JAR" com.android.tools.r8.D8 --lib "$ANDROID_JAR" --min-api 24 \
-    --output "$BUILD/dex" $(find "$BUILD/classes" -name '*.class' | sort)
+    --output "$BUILD/dex" "${class_files[@]}"
 
 export ANDROID_DATA="$BUILD/android-data"
 unset LD_LIBRARY_PATH LD_PRELOAD
