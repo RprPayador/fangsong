@@ -30,6 +30,7 @@ public class OcrService extends Service {
     private static final String TAG = "FangSong";
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
     private final AtomicBoolean pendingReclaim = new AtomicBoolean(false);
+    private final AtomicBoolean destroyed = new AtomicBoolean(false);
     private final OcrBinder binder = new OcrBinder();
     private OcrEngine engine;
 
@@ -61,8 +62,35 @@ public class OcrService extends Service {
     }
 
     @Override public void onDestroy() {
-        pendingReclaim.set(false);
-        if (engine != null) engine.close();
+        destroyed.set(true);
+        pendingReclaim.set(true);
+        final OcrEngine target = engine;
+        if (target != null && inFlight.compareAndSet(false, true)) {
+            // 空闲时在短生命周期后台守护线程释放引擎，避免阻塞 :ocr 主线程。
+            Thread closer = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (pendingReclaim.getAndSet(false)) {
+                            target.close();
+                            Log.i(TAG, "ocr-service reclaimed engine (destroy-async)");
+                        }
+                    } finally {
+                        inFlight.set(false);
+                    }
+                }
+            }, "FangSongOcrDestroy");
+            closer.setDaemon(true);
+            try {
+                closer.start();
+            } catch (Throwable t) {
+                inFlight.set(false);
+                Log.w(TAG, "ocr-service async destroy thread start failed: "
+                        + t.getClass().getSimpleName());
+            }
+        } else if (target != null) {
+            // 存在在途请求时立即返回主线程，由 finishInFlight() 在 Binder 线程完成后回收引擎。
+            Log.i(TAG, "ocr-service deferred engine reclaim (destroy)");
+        }
         Log.i(TAG, "ocr-service destroyed");
         super.onDestroy();
     }
@@ -133,6 +161,11 @@ public class OcrService extends Service {
 
     private boolean handleWarmup(Parcel data, Parcel reply) {
         data.enforceInterface(OcrProtocol.DESCRIPTOR);
+        if (destroyed.get()) {
+            reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+            reply.writeString("destroyed");
+            return true;
+        }
         if (!inFlight.compareAndSet(false, true)) {
             reply.writeInt(OcrProtocol.STATUS_BUSY);
             reply.writeString("busy");
@@ -140,6 +173,11 @@ public class OcrService extends Service {
         }
         long t0 = SystemClock.elapsedRealtime();
         try {
+            if (destroyed.get()) {
+                reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+                reply.writeString("destroyed");
+                return true;
+            }
             engine.ensureLoaded();
             reply.writeInt(OcrProtocol.STATUS_OK);
             reply.writeString("ok");
@@ -159,6 +197,11 @@ public class OcrService extends Service {
 
     private boolean handleRecognize(Parcel data, Parcel reply) {
         data.enforceInterface(OcrProtocol.DESCRIPTOR);
+        if (destroyed.get()) {
+            reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+            reply.writeString("destroyed");
+            return true;
+        }
         int width = data.readInt();
         int height = data.readInt();
         int declared = data.readInt();
@@ -179,6 +222,11 @@ public class OcrService extends Service {
         }
         long t0 = SystemClock.elapsedRealtime();
         try {
+            if (destroyed.get()) {
+                reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+                reply.writeString("destroyed");
+                return true;
+            }
             byte[] gray = data.createByteArray();
             if (gray == null || gray.length != declared) {
                 reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);

@@ -21,6 +21,12 @@ public final class MixedFormulaPlanner {
     public static final int MIN_FORMULA_CHARS = 1;
     /** Max horizontal gap between whitespace-split formula parts, in line heights. */
     public static final float MERGE_GAP_FACTOR = 1.0f;
+    /** 同行空白分隔公式段允许的最大水平轻微重叠比例（以行高为单位）。 */
+    public static final float MERGE_MAX_OVERLAP_FACTOR = 0.5f;
+    /** 同行空白分隔公式段允许的最大垂直间隔比例（以行高为单位）。 */
+    public static final float MERGE_MAX_VERTICAL_GAP_FACTOR = 0.35f;
+    /** 同行空白分隔公式段允许的最大垂直中心距比例（以行高为单位）。 */
+    public static final float MERGE_MAX_CENTER_DY_FACTOR = 0.85f;
 
     private MixedFormulaPlanner() {}
 
@@ -355,7 +361,12 @@ public final class MixedFormulaPlanner {
 
     private static boolean onlyWhitespace(String text, int from, int toExclusive) {
         for (int i = from; i < toExclusive; i++) {
-            if (!Character.isWhitespace(text.charAt(i))) return false;
+            char c = text.charAt(i);
+            // 拒绝跨越显式换行符进行公式段合并
+            if (c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029'
+                    || !Character.isWhitespace(c)) {
+                return false;
+            }
         }
         return true;
     }
@@ -368,7 +379,15 @@ public final class MixedFormulaPlanner {
         if (prevBox == null || nextBox == null) return false;
         float lineH = Math.max(Math.max(prevBox.height(), nextBox.height()), Geom.MIN_CELL);
         float gap = nextBox.left - prevBox.right;
-        return gap <= lineH * MERGE_GAP_FACTOR;
+        // 限制负水平间距下界（仅允许手写倾斜造成的轻微重叠）与水平间隔上界
+        if (gap < -lineH * MERGE_MAX_OVERLAP_FACTOR || gap > lineH * MERGE_GAP_FACTOR) {
+            return false;
+        }
+        // 校验垂直对齐：两段须在垂直方向重叠或处于同行阈值内，阻止跨行折返与纵向分离片段误合并
+        float verticalGap = Math.max(nextBox.top - prevBox.bottom, prevBox.top - nextBox.bottom);
+        float centerDy = Math.abs(nextBox.centerY() - prevBox.centerY());
+        return verticalGap <= lineH * MERGE_MAX_VERTICAL_GAP_FACTOR
+                && centerDy <= lineH * MERGE_MAX_CENTER_DY_FACTOR;
     }
 
     private static Geom.Box unionBox(BoxLookup boxes, int start, int end) {
