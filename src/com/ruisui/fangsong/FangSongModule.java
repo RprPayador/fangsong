@@ -1071,7 +1071,13 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 clearPendingAddedLocked();
                 pageTypography.ensureGroup(decision.groupId);
             }
-            recordPendingAddedLocked(decision.groupId, (List<?>) listObj);
+            boolean autoActive = autoEnabled
+                    && conversionSettings.shouldRunAutoConversion(pendingSelectionTask != null);
+            if (autoActive) {
+                recordPendingAddedLocked(decision.groupId, (List<?>) listObj);
+            } else if (!pending.isEmpty()) {
+                clearPendingAddedLocked();
+            }
             refreshLastListForceLocked();
             if (decision.clearUndo && !undoStack.isEmpty()) {
                 undoStack.clear();
@@ -1082,7 +1088,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     + " id=" + id + " added=" + added + " after=" + after
                     + " baseline=" + decision.baseline + " pending=" + pending.size()
                     + " reason=" + decision.reason);
-            if (decision.scheduleAuto) {
+            if (decision.scheduleAuto && autoActive) {
                 log("auto: object added " + decision.baseline + "->" + decision.lastSeen
                         + ", wait " + AUTO_DEBOUNCE_MS + " ms");
                 scheduleAutoLocked(AUTO_DEBOUNCE_MS);
@@ -1157,7 +1163,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (remainingPending == 0 || decision.lastSeen <= decision.baseline) {
                 cancelPendingLocked();
                 clearPendingAddedLocked();
-            } else if (autoEnabled) {
+            } else if (autoEnabled
+                    && conversionSettings.shouldRunAutoConversion(pendingSelectionTask != null)) {
                 scheduleAutoLocked(AUTO_DEBOUNCE_MS);
             }
             log("object removed: removed=" + removed + " after=" + after
@@ -1298,7 +1305,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         log("append: wrapper=@" + Integer.toHexString(System.identityHashCode(pageObj))
                 + " id=" + id + " before=" + before + " after=" + after
                 + " baseline=" + decision.baseline + " reason=" + decision.reason);
-        if (decision.scheduleAuto) {
+        if (decision.scheduleAuto && autoEnabled
+                && conversionSettings.shouldRunAutoConversion(pendingSelectionTask != null)) {
             log("auto: append " + decision.baseline + "->" + decision.lastSeen
                     + ", wait " + AUTO_DEBOUNCE_MS + " ms");
             scheduleAutoLocked(AUTO_DEBOUNCE_MS);
@@ -1457,12 +1465,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + (list.isEmpty() ? " (empty page)" : "")
                         + " reason=" + decision.reason);
             } else {
+                boolean autoActive = autoEnabled
+                        && conversionSettings.shouldRunAutoConversion(pendingSelectionTask != null);
                 if (list.size() < previousLastSeen || list.size() < previousBaseline) {
                     prunePendingAgainstLastListLocked();
                     if (suppressed || list.size() <= decision.baseline) {
                         cancelPendingLocked();
                         clearPendingAddedLocked();
-                    } else if (autoEnabled) {
+                    } else if (autoActive) {
                         cancelOcrPrefetchLocked();
                         log("auto: shrunk with remaining strokes " + decision.baseline + "->"
                                 + list.size() + ", reschedule " + AUTO_DEBOUNCE_MS
@@ -1491,7 +1501,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     lastSeenSize = list.size();
                     log("auto: suppressed after history; adopted restored baseline="
                             + list.size() + " reason=" + decision.reason);
-                } else if (decision.scheduleAuto) {
+                } else if (decision.scheduleAuto && autoActive) {
                     log("auto: strokes " + decision.baseline + "->" + list.size()
                             + ", wait " + AUTO_DEBOUNCE_MS + " ms reason=" + decision.reason);
                     scheduleAutoLocked(AUTO_DEBOUNCE_MS);
@@ -1852,19 +1862,18 @@ public class FangSongModule implements IXposedHookLoadPackage {
             clearPendingAddedLocked();
             return;
         }
-        if (SelectionMode.isAreaMode(selectionMode)) {
-            // Area selection mode pauses automatic per-stroke / debounce
-            // conversion so selected strokes are converted only by the explicit
-            // selection action in one transaction.
-            cancelPendingLocked();
-            clearPendingAddedLocked();
-            if (page != null) {
-                refreshLastListForceLocked();
-                int n = livePageCountLocked();
-                autoBaseline = n;
-                lastSeenSize = n;
-                pageTracker.updateBaseline(n, n);
+        if (!conversionSettings.shouldRunAutoConversion(pendingSelectionTask != null)) {
+            // Auto off or an active selection settlement is in flight: cancel
+            // only auto debounce without disturbing any selection OCR prefetch.
+            if (pendingSelectionTask != null) {
+                if (pendingTask != null && mainHandler != null) {
+                    mainHandler.removeCallbacks(pendingTask);
+                }
+                pendingTask = null;
+            } else {
+                cancelPendingLocked();
             }
+            clearPendingAddedLocked();
             return;
         }
         if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
@@ -1942,8 +1951,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static OcrPrefetchRequest captureAutoOcrPrefetchLocked(long expectedGeneration) {
         try {
             if (ocrClient == null || lastList == null || modifying) return null;
-            if (!autoEnabled || !conversionSettings.conversionAllowed()) return null;
-            if (SelectionMode.isAreaMode(selectionMode)) return null;
+            if (!autoEnabled || !conversionSettings.shouldRunAutoConversion(
+                    pendingSelectionTask != null)) {
+                return null;
+            }
             int start = Math.max(0, autoBaseline);
             List<List<Geom.Point>> snapshot = snapshotStrokePointsLocked(lastList, start);
             if (snapshot.isEmpty()) return null;
@@ -1958,7 +1969,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
 
     private static void processNewGroupLocked() throws Exception {
         if (!autoEnabled || !bridgeReady || page == null || modifying) return;
-        if (SelectionMode.isAreaMode(selectionMode)) return;
+        if (!conversionSettings.shouldRunAutoConversion(pendingSelectionTask != null)) return;
         cancelOcrPrefetchLocked();
         long currentGroup = pageTracker.currentGroupId();
         if (historyGuard.isSuppressedFor(currentGroup)) {
@@ -3147,6 +3158,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
      * mode, auto conversion, formula and preferred native selection tool.
      */
     private static void applyConversionSettingsLocked(String reason) {
+        boolean previousSelection = SelectionMode.isAreaMode(selectionMode);
         boolean allowed = conversionSettings.conversionAllowed();
         selectionMode = allowed ? conversionSettings.selectionModeKey() : SelectionMode.OFF;
         autoEnabled = conversionSettings.runtimeAutoEnabled();
@@ -3184,7 +3196,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
             }
         }
-        if ((allowed && conversionSettings.selection) || "panel-preferred".equals(reason)) {
+        if (ConversionSettings.shouldApplyPreferredSelectionTool(
+                reason, allowed, previousSelection, conversionSettings.selection)) {
             applyPreferredSelectionToolLocked();
         }
         cancelPendingSelectionLocked();
@@ -3932,6 +3945,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 mainHandler.removeCallbacks(pendingSelectionTask);
                 pendingSelectionTask = null;
             }
+            if (pendingTask != null) {
+                mainHandler.removeCallbacks(pendingTask);
+                pendingTask = null;
+            }
+            clearPendingAddedLocked();
             pendingSelectionPages.clear();
             pendingSelectionPages.addAll(pages);
             pendingSelectionObjects.clear();
@@ -4122,6 +4140,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } else if (id != null) {
             lastPageId = id;
         }
+        cancelPendingLocked();
+        clearPendingAddedLocked();
         modifying = true;
         if (ocrClient != null) ocrClient.beginMainThreadBatch();
         try {
@@ -4895,8 +4915,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         String[] cands = (String[]) res.getClass().getMethod("getCandidates").invoke(res);
         if (cands == null) cands = new String[0];
-        out.candidates = cands;
         if (cands.length > 0 && cands[0] != null) out.text = cands[0];
+        ArrayList<String> topCands = new ArrayList<String>(Math.min(5, cands.length));
+        for (int i = 0; i < cands.length && topCands.size() < 5; i++) {
+            if (cands[i] != null && cands[i].length() > 0) topCands.add(cands[i]);
+        }
+        out.candidates = topCands.toArray(new String[topCands.size()]);
         if (out.text.length() > 0) {
             int len = out.text.length();
             out.start = new int[len];

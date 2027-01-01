@@ -41,6 +41,12 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
             report(false, "no_client", 0, 0L);
             return hwr;
         }
+        // Single-line 48px OCR must never run on multi-row selections; per-row
+        // line conversion invokes refine() cleanly on each single spatial row.
+        if (points != null && SelectionMath.spatialRows(points) > 1) {
+            report(false, "multi_row_skipped", 0, 0L);
+            return hwr;
+        }
         long t0 = System.nanoTime();
         LineImage image;
         try {
