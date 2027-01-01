@@ -159,6 +159,31 @@ public final class ConversionSettings {
         return enabled && formula;
     }
 
+    /**
+     * True when pen-up automatic conversion may run. Having selection
+     * conversion enabled alongside auto conversion must NOT suppress direct
+     * handwriting conversion; only master-off, auto-off, or an in-flight
+     * selection settlement pauses it.
+     */
+    public boolean shouldRunAutoConversion(boolean selectionSettlementInFlight) {
+        return enabled && auto && !selectionSettlementInFlight;
+    }
+
+    /**
+     * Policy for pushing Samsung Notes' native selection tool setting.
+     * Only runs when the user explicitly picks rect/lasso in the detail panel
+     * or explicitly switches selection conversion from off to on while enabled.
+     * Master, auto, formula, or init updates must never hijack the active pen.
+     */
+    public static boolean shouldApplyPreferredSelectionTool(String reason, boolean allowed,
+            boolean previousSelection, boolean currentSelection) {
+        if ("panel-preferred".equals(reason)) return true;
+        if (("panel-" + KEY_SELECTION).equals(reason)) {
+            return allowed && !previousSelection && currentSelection;
+        }
+        return false;
+    }
+
     private static boolean parse(String value) {
         return "on".equals(value) || "true".equals(value) || "1".equals(value);
     }

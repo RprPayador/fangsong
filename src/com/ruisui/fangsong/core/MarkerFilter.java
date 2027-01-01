@@ -22,8 +22,16 @@ public final class MarkerFilter {
         float longest = Math.max(box.width(), box.height());
         float shortest = Math.max(1f, Math.min(box.width(), box.height()));
 
-        if (!s.closed && s.reversals >= 3 && s.length > longest * 5.2f && longest > 50f) {
-            return true;
+        float aspect = longest / shortest;
+        if (!s.closed && longest > 50f) {
+            // Catch elongated zig-zag scribble-outs or extreme dense scratch-outs
+            // while preserving compact single-stroke cursive CJK characters.
+            boolean elongatedScribble = s.reversals >= 5 && s.length > longest * 6.0f
+                    && aspect >= 1.8f;
+            boolean denseScribble = s.reversals >= 7 && s.length > longest * 7.5f;
+            if (elongatedScribble || denseScribble) {
+                return true;
+            }
         }
 
         int groupSize = group == null ? 1 : group.size();
@@ -48,6 +56,11 @@ public final class MarkerFilter {
         if (all == null) return false;
 
         float charScale = estimateCharScale(stroke, group, shapes, all);
+
+        if (!s.closed && longest > 50f && s.reversals >= 4
+                && s.length > longest * 5.5f && longest > charScale * CIRCLE_SCALE_RATIO) {
+            return true;
+        }
 
         if (s.closed) {
             ArrayList<Geom.Box> enclosed = new ArrayList<Geom.Box>();
