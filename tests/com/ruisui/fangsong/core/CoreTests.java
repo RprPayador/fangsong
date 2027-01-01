@@ -133,6 +133,7 @@ public final class CoreTests {
         testTwoRowChineseInteriorHorizontalsAndFractions();
         testCursiveAndOcrPipelineImprovements();
         testMixedFormulaUnicodeSymbols();
+        testGuardedPageObjectListReadsPreventReentry();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -12757,6 +12758,236 @@ public final class CoreTests {
         check(flowFx.page.objects.contains(arrowStroke)
                 && !flowFx.page.ops.contains("remove:arr"),
                 "端到端 convertLine “步骤一 → 步骤二”应保留孤立箭头原墨迹");
+    }
+
+    private static void testGuardedPageObjectListReadsPreventReentry() {
+        // Simulates Xposed's afterHookedMethod on SpenWPage.getObjectList(),
+        // where every reflective getObjectList() call re-enters onPageObjects
+        // on the same thread unless modifying==true short-circuits it.
+        final class ReentryPage {
+            final String id;
+            final int handle;
+            final boolean valid;
+            final List<Stroke> objects;
+            final RuntimeException readError;
+
+            ReentryPage(String id, int handle, boolean valid, List<Stroke> objects,
+                    RuntimeException readError) {
+                this.id = id;
+                this.handle = handle;
+                this.valid = valid;
+                this.objects = objects;
+                this.readError = readError;
+            }
+        }
+        final class ModuleHarness {
+            final PageTracker tracker = new PageTracker();
+            final ArrayList<String> undoStack = new ArrayList<String>();
+            boolean modifying = false;
+            int reentryAttempts = 0;
+            int reentryHandled = 0;
+
+            List<PageTracker.ObjectKey> keysOf(List<Stroke> strokes) {
+                ArrayList<PageTracker.ObjectKey> keys =
+                        new ArrayList<PageTracker.ObjectKey>(strokes.size());
+                for (Stroke s : strokes) {
+                    keys.add(new PageTracker.ObjectKey("uuid-" + s.id, 0));
+                }
+                return keys;
+            }
+
+            void onPageObjects(ReentryPage p) {
+                reentryAttempts++;
+                if (modifying) return;
+                reentryHandled++;
+                PageTracker.Decision decision = tracker.onObservation(
+                        new PageTracker.Observation(p, p.id, p.handle, keysOf(p.objects)), true);
+                if (decision.accepted && decision.clearUndo && !undoStack.isEmpty()) {
+                    undoStack.clear();
+                }
+            }
+
+            List<Stroke> rawGetObjectList(ReentryPage p) {
+                if (p.readError != null) throw p.readError;
+                onPageObjects(p);
+                return p.objects;
+            }
+
+            List<?> readPageObjectListGuarded(ReentryPage p) {
+                if (p == null) return null;
+                boolean previous = modifying;
+                modifying = true;
+                try {
+                    return rawGetObjectList(p);
+                } finally {
+                    modifying = previous;
+                }
+            }
+        }
+
+        Stroke a1 = line("a1", 0, 0, 10, 10, 0xFF000000);
+        Stroke a2 = line("a2", 20, 0, 30, 10, 0xFF000000);
+        Stroke x1 = line("x1", 100, 0, 110, 10, 0xFF000000);
+        Stroke y1 = line("y1", 200, 0, 210, 10, 0xFF000000);
+        Stroke s1 = line("s1", 300, 0, 310, 10, 0xFF000000);
+        Stroke s2 = line("s2", 320, 0, 330, 10, 0xFF000000);
+
+        final ReentryPage activePage = new ReentryPage(
+                "page-active", 101, true, Arrays.asList(a1, a2), null);
+        final ReentryPage anonPageX = new ReentryPage(
+                null, 0, true, Arrays.asList(x1), null);
+        final ReentryPage anonPageY = new ReentryPage(
+                null, 0, true, Arrays.asList(y1), null);
+        final ReentryPage staleInactivePage = new ReentryPage(
+                "page-stale", 202, false, Arrays.asList(s1, s2), null);
+        final ReentryPage throwingPage = new ReentryPage(
+                "page-broken", 303, false, Arrays.asList(s1),
+                new IllegalStateException("closed-page"));
+
+        SelectionPages.Identity anonymousIds = new SelectionPages.Identity() {
+            @Override public PageTracker.ObjectKey keyOf(Object page) {
+                ReentryPage p = (ReentryPage) page;
+                return new PageTracker.ObjectKey(p.id, p.handle);
+            }
+        };
+        SelectionPages.ObjectKeyOf strokeKeys = new SelectionPages.ObjectKeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey("uuid-" + ((Stroke) o).id, 0);
+            }
+        };
+        SelectionBinding.KeyOf bindingKeys = new SelectionBinding.KeyOf() {
+            @Override public PageTracker.ObjectKey keyOf(Object o) {
+                return new PageTracker.ObjectKey("uuid-" + ((Stroke) o).id, 0);
+            }
+        };
+
+        // 1. Content-fallback normalization fails (cross-page): guarded reads must
+        //    not pollute PageTracker active page, baseline, or undoStack.
+        final ModuleHarness guarded = new ModuleHarness();
+        guarded.onPageObjects(activePage);
+        guarded.undoStack.add("undo-entry-active");
+        long initialGroupId = guarded.tracker.currentGroupId();
+        int initialBaseline = guarded.tracker.currentBaseline();
+        int initialLastSeen = guarded.tracker.currentLastSeen();
+        check(guarded.tracker.matchesActivePage(activePage, "page-active", 101),
+                "guarded reentry setup: activePage tracked");
+        checkEq(initialBaseline, 2, "guarded reentry setup: initial baseline");
+
+        SelectionPages.PageObjects guardedPageObjects = new SelectionPages.PageObjects() {
+            @Override public List<?> objectsOf(Object page) {
+                return guarded.readPageObjectListGuarded((ReentryPage) page);
+            }
+        };
+        List<Object> crossPages = Arrays.<Object>asList(anonPageX, anonPageY);
+        List<Stroke> crossSelected = Arrays.asList(x1, y1);
+        SelectionPages.Result crossNorm = SelectionPages.normalize(
+                crossPages, crossSelected.size(), anonymousIds, crossSelected,
+                guardedPageObjects, strokeKeys);
+        checkEq(crossNorm.error, "cross-page",
+                "guarded reentry cross-page: normalize rejects cross-page selection");
+        checkEq(crossNorm.distinctCount, 2,
+                "guarded reentry cross-page: distinctCount remains 2");
+        check(!guarded.modifying,
+                "guarded reentry cross-page: modifying restored to false");
+        check(guarded.reentryAttempts >= 3 && guarded.reentryHandled == 1,
+                "guarded reentry cross-page: re-entrant snapshots suppressed by modifying");
+        check(guarded.tracker.matchesActivePage(activePage, "page-active", 101),
+                "guarded reentry cross-page: activePage preserved");
+        checkEq(guarded.tracker.currentGroupId(), initialGroupId,
+                "guarded reentry cross-page: groupId unchanged");
+        checkEq(guarded.tracker.currentBaseline(), initialBaseline,
+                "guarded reentry cross-page: baseline unchanged");
+        checkEq(guarded.tracker.currentLastSeen(), initialLastSeen,
+                "guarded reentry cross-page: lastSeen unchanged");
+        checkEq(guarded.undoStack.size(), 1,
+                "guarded reentry cross-page: undoStack preserved");
+
+        // Negative control: without the modifying guard, the exact same cross-page
+        // normalization re-enters onPageObjects, hijacks PageTracker, and clears undo.
+        final ModuleHarness unguarded = new ModuleHarness();
+        unguarded.onPageObjects(activePage);
+        unguarded.undoStack.add("undo-entry-active");
+        SelectionPages.PageObjects unguardedPageObjects = new SelectionPages.PageObjects() {
+            @Override public List<?> objectsOf(Object page) {
+                return unguarded.rawGetObjectList((ReentryPage) page);
+            }
+        };
+        SelectionPages.normalize(crossPages, crossSelected.size(), anonymousIds,
+                crossSelected, unguardedPageObjects, strokeKeys);
+        check(!unguarded.tracker.matchesActivePage(activePage, "page-active", 101)
+                        && unguarded.undoStack.isEmpty(),
+                "unguarded control: unprotected getObjectList re-entry corrupts page & undo");
+
+        // 2. Inactive stale/invalid page rejection: live object list read via
+        //    guarded helper must not adopt staleInactivePage as active before
+        //    trackedActive / SelectionPolicy.check runs.
+        List<Object> stalePages = Arrays.<Object>asList(staleInactivePage, staleInactivePage);
+        List<Stroke> staleSelected = Arrays.asList(s1, s2);
+        SelectionPages.Result staleNorm = SelectionPages.normalize(
+                stalePages, staleSelected.size(), anonymousIds, staleSelected,
+                guardedPageObjects, strokeKeys);
+        checkEq(staleNorm.distinctCount, 1,
+                "guarded reentry inactive: single stale page normalized");
+        ReentryPage pageObj = (ReentryPage) staleNorm.distinctPages.get(0);
+        List<?> live = guarded.readPageObjectListGuarded(pageObj);
+        SelectionBinding.Result binding = SelectionBinding.resolve(
+                staleSelected, live, bindingKeys);
+        boolean trackedActive = guarded.tracker.matchesActivePage(
+                pageObj, pageObj.id, pageObj.handle);
+        boolean liveSameSpreadPage = pageObj.valid && binding.allLive
+                && binding.liveObjects.size() == staleSelected.size();
+        boolean sameActive = trackedActive || liveSameSpreadPage;
+        String rejected = SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE,
+                staleNorm.distinctCount, staleSelected.size(), staleSelected.size(),
+                sameActive, binding.allLive, binding.distinctResolved, false));
+        check(!trackedActive,
+                "guarded reentry inactive: trackedActive stays false");
+        check(!sameActive,
+                "guarded reentry inactive: sameActive stays false for stale page");
+        checkEq(rejected, "page-not-active",
+                "guarded reentry inactive: SelectionPolicy rejects with page-not-active");
+        check(!guarded.modifying,
+                "guarded reentry inactive: modifying restored to false");
+        check(guarded.tracker.matchesActivePage(activePage, "page-active", 101),
+                "guarded reentry inactive: activePage preserved");
+        checkEq(guarded.tracker.currentGroupId(), initialGroupId,
+                "guarded reentry inactive: groupId unchanged");
+        checkEq(guarded.tracker.currentBaseline(), initialBaseline,
+                "guarded reentry inactive: baseline unchanged");
+        checkEq(guarded.tracker.currentLastSeen(), initialLastSeen,
+                "guarded reentry inactive: lastSeen unchanged");
+        checkEq(guarded.undoStack.size(), 1,
+                "guarded reentry inactive: undoStack preserved");
+
+        // 3. Exception path: finally unconditionally restores modifying (from both
+        //    false and nested true) and SelectionPolicy reports page-object-list-failed.
+        boolean threw = false;
+        try {
+            guarded.readPageObjectListGuarded(throwingPage);
+        } catch (RuntimeException expected) {
+            threw = true;
+        }
+        check(threw && !guarded.modifying,
+                "guarded reentry exception: modifying restored to false after throw");
+        String failReason = SelectionPolicy.check(new SelectionPolicy.Observation(
+                SelectionMode.RECT, SelectionMode.TYPE_RECTANGLE,
+                1, 1, 1, false, false, 0, true));
+        checkEq(failReason, "page-object-list-failed",
+                "guarded reentry exception: SelectionPolicy reports page-object-list-failed");
+
+        guarded.modifying = true;
+        boolean nestedThrew = false;
+        try {
+            guarded.readPageObjectListGuarded(throwingPage);
+        } catch (RuntimeException expected) {
+            nestedThrew = true;
+        }
+        check(nestedThrew && guarded.modifying,
+                "guarded reentry nested exception: modifying restored to previous true");
+        guarded.modifying = false;
+        checkEq(guarded.undoStack.size(), 1,
+                "guarded reentry exception: undoStack still preserved");
     }
 
     private static void testSelectionAutoCoexistenceAndToolPolicy() {

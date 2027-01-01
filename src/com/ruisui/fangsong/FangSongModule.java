@@ -709,12 +709,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     };
     static final SelectionPages.PageObjects PAGE_OBJECTS_OF = new SelectionPages.PageObjects() {
         @Override public List<?> objectsOf(Object pageObj) throws Exception {
-            Method m = (pageClass != null && pageClass.isInstance(pageObj)
-                    && pageGetObjectListMethod != null)
-                    ? pageGetObjectListMethod
-                    : pageObj.getClass().getMethod("getObjectList");
-            Object v = m.invoke(pageObj);
-            return v instanceof List ? (List<?>) v : null;
+            return readPageObjectListLocked(pageObj);
         }
     };
     static final SelectionPages.ObjectKeyOf PAGE_OBJECT_KEY_OF =
@@ -2093,27 +2088,40 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     /**
-     * Re-reads the public object list unconditionally (including after erasures
-     * that shrink the page). Runs with modifying=true so the module's own read
-     * cannot re-enter the snapshot hook.
+     * Reads a page's public object list while holding {@code lock} with
+     * {@code modifying=true} so the module's own reflective call cannot
+     * re-enter the {@code getObjectList()} snapshot hook.
      */
-    private static void refreshLastListForceLocked() {
-        if (page == null) return;
+    private static List<?> readPageObjectListLocked(Object pageObj) throws Exception {
+        if (pageObj == null) return null;
         boolean previous = modifying;
         modifying = true;
         try {
-            Method m = (pageClass != null && pageClass.isInstance(page)
+            Method m = (pageClass != null && pageClass.isInstance(pageObj)
                     && pageGetObjectListMethod != null)
                     ? pageGetObjectListMethod
-                    : page.getClass().getMethod("getObjectList");
-            Object v = m.invoke(page);
-            if (v instanceof List) {
-                lastList = (List<?>) v;
+                    : pageObj.getClass().getMethod("getObjectList");
+            Object v = m.invoke(pageObj);
+            return v instanceof List ? (List<?>) v : null;
+        } finally {
+            modifying = previous;
+        }
+    }
+
+    /**
+     * Re-reads the public object list unconditionally (including after erasures
+     * that shrink the page). Delegates to {@link #readPageObjectListLocked} so
+     * the module's own read cannot re-enter the snapshot hook.
+     */
+    private static void refreshLastListForceLocked() {
+        if (page == null) return;
+        try {
+            List<?> list = readPageObjectListLocked(page);
+            if (list != null) {
+                lastList = list;
             }
         } catch (Throwable t) {
             logT("refreshLastList", t);
-        } finally {
-            modifying = previous;
         }
     }
 
@@ -4067,8 +4075,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         String liveReadError = "";
         if (pageObj != null) {
             try {
-                Object v = pageObj.getClass().getMethod("getObjectList").invoke(pageObj);
-                if (v instanceof List) live = (List<?>) v;
+                live = readPageObjectListLocked(pageObj);
             } catch (Throwable t) {
                 liveReadFailed = true;
                 liveReadError = FaultLogPolicy.safeExceptionName(t);

@@ -1955,5 +1955,53 @@ assert "if (dropped == null) return;" in drop_conn_body \
 assert re.search(r"synchronized\s*\(\s*lock\s*\)\s*\{[^}]*(?:unlinkToDeath|unbindService)\s*\(", drop_conn_body) is None, \
     "ocr connection state: dropConnection 必须在同步锁外执行 unlinkToDeath 与 unbindService"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine (source/static only)")
+# Guarded internal getObjectList() read boundary: all 3 internal reflective reads
+# must delegate to readPageObjectListLocked, which saves/restores modifying in try/finally.
+read_page_list_body = norm(strip_java_comments(method_body(
+    module, r"private static List<\?> readPageObjectListLocked\(Object pageObj\)")))
+assert "boolean previous = modifying;" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must save previous modifying state"
+assert "modifying = true;" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must set modifying = true"
+assert "try {" in read_page_list_body and "finally { modifying = previous; }" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must restore modifying in finally"
+assert read_page_list_body.index("modifying = true;") < read_page_list_body.index("try {"), \
+    "guarded getObjectList: readPageObjectListLocked must set modifying = true before try"
+assert "pageGetObjectListMethod" in read_page_list_body \
+    and 'getMethod("getObjectList")' in read_page_list_body \
+    and "m.invoke(pageObj)" in read_page_list_body, \
+    "guarded getObjectList: readPageObjectListLocked must reuse cached pageGetObjectListMethod with fallback"
+
+page_objects_of_match = re.search(
+    r"static final SelectionPages\.PageObjects PAGE_OBJECTS_OF\b[^{]*\{(.*?)\n    \};",
+    module, re.S)
+assert page_objects_of_match is not None, "guarded getObjectList: PAGE_OBJECTS_OF not found"
+page_objects_of_body = norm(strip_java_comments(page_objects_of_match.group(1)))
+assert "readPageObjectListLocked(pageObj)" in page_objects_of_body, \
+    "guarded getObjectList: PAGE_OBJECTS_OF must delegate to readPageObjectListLocked"
+assert 'getMethod("getObjectList")' not in page_objects_of_body and ".invoke(" not in page_objects_of_body, \
+    "guarded getObjectList: PAGE_OBJECTS_OF must not call getMethod(\"getObjectList\") directly"
+
+refresh_last_list_body = norm(strip_java_comments(method_body(
+    module, r"private static void refreshLastListForceLocked\(\)")))
+assert "readPageObjectListLocked(page)" in refresh_last_list_body, \
+    "guarded getObjectList: refreshLastListForceLocked must delegate to readPageObjectListLocked"
+assert 'getMethod("getObjectList")' not in refresh_last_list_body and ".invoke(" not in refresh_last_list_body, \
+    "guarded getObjectList: refreshLastListForceLocked must not call getMethod(\"getObjectList\") directly"
+
+perform_sel_body = norm(strip_java_comments(method_body(
+    module, r"private static void performSelectionConversionLocked\(")))
+assert "readPageObjectListLocked(pageObj)" in perform_sel_body, \
+    "guarded getObjectList: performSelectionConversionLocked must delegate to readPageObjectListLocked"
+assert 'getMethod("getObjectList")' not in perform_sel_body, \
+    "guarded getObjectList: performSelectionConversionLocked must not call getMethod(\"getObjectList\") directly"
+assert "liveReadFailed = true;" in perform_sel_body \
+    and "FaultLogPolicy.safeExceptionName(t)" in perform_sel_body, \
+    "guarded getObjectList: performSelectionConversionLocked must preserve liveReadFailed and safeExceptionName"
+
+module_no_comments_n = norm(strip_java_comments(module))
+assert module_no_comments_n.count('getMethod("getObjectList")') == 2, \
+    "guarded getObjectList: FangSongModule.java must only call getMethod(\"getObjectList\") in hook setup and readPageObjectListLocked"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine, guarded_page_object_list_reads (source/static only)")
 PY
