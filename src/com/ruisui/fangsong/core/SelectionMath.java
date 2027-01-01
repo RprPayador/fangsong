@@ -388,58 +388,39 @@ public final class SelectionMath {
     }
 
     /**
-     * True when a recognized character's ink lies completely outside the math
-     * cluster: such a character is genuine neighbouring text (a CJK word next
-     * to a formula), not a wrong reading of math ink. Only those characters may
-     * be converted while the math cluster stays untouched.
+     * True when a recognized character's ink lies completely outside every
+     * local protected math component: such a character is genuine neighbouring
+     * text (a CJK word next to a formula), not a wrong reading of math ink.
      */
     public static boolean hasTextOutsideCluster(List<List<Geom.Point>> strokes, boolean[] mask,
             String text, int[] start, int[] end) {
-        Geom.Box cluster = clusterBox(strokes, mask);
-        if (cluster == null || text == null || start == null || end == null) return false;
-        float margin = Math.max(2f, Math.min(cluster.width(), cluster.height()) * 0.05f);
+        List<Geom.Box> components = maskComponentBoxes(strokes, mask);
+        if (components.isEmpty() || text == null || start == null || end == null) return false;
         for (int i = 0; i < text.length() && i < start.length && i < end.length; i++) {
             if (!Converter.isCjkChar(text.charAt(i))) continue;
             int s = start[i];
             int e = end[i];
             if (s < 0 || e < s || e >= strokes.size()) continue;
-            Geom.Box charBox = null;
-            for (int k = s; k <= e; k++) {
-                List<Geom.Point> pts = strokes.get(k);
-                if (Geom.shapeOf(pts) == null) continue;
-                Geom.Box b;
-                try {
-                    b = Geom.bbox(pts);
-                } catch (IllegalArgumentException ex) {
-                    continue;
-                }
-                if (charBox == null) charBox = b.copy();
-                else charBox.include(b);
-            }
+            Geom.Box charBox = charRangeBox(strokes, s, e);
             if (charBox == null) continue;
-            boolean overlapsX = charBox.right > cluster.left - margin
-                    && charBox.left < cluster.right + margin;
-            boolean overlapsY = charBox.bottom > cluster.top - margin
-                    && charBox.top < cluster.bottom + margin;
-            if (!overlapsX || !overlapsY) return true;
+            if (!overlapsAnyBox(charBox, components)) return true;
         }
         return false;
     }
 
     /**
-     * Per-character flag: true when the character's ink overlaps the math
-     * cluster (so its reading is untrustworthy) or is unmapped.
+     * Per-character flag: true when the character's ink overlaps any local
+     * protected math component (so its reading is untrustworthy) or is unmapped.
      */
     public static boolean[] clusterCharacters(List<List<Geom.Point>> strokes, boolean[] mask,
             String text, int[] start, int[] end) {
         int n = text == null ? 0 : text.length();
         boolean[] out = new boolean[n];
-        Geom.Box cluster = clusterBox(strokes, mask);
-        if (cluster == null) {
+        List<Geom.Box> components = maskComponentBoxes(strokes, mask);
+        if (components.isEmpty()) {
             for (int i = 0; i < n; i++) out[i] = true;
             return out;
         }
-        float margin = Math.max(2f, Math.min(cluster.width(), cluster.height()) * 0.05f);
         for (int i = 0; i < n; i++) {
             int s = start != null && i < start.length ? start[i] : -1;
             int e = end != null && i < end.length ? end[i] : -1;
@@ -447,28 +428,12 @@ public final class SelectionMath {
                 out[i] = true;
                 continue;
             }
-            Geom.Box charBox = null;
-            for (int k = s; k <= e; k++) {
-                List<Geom.Point> pts = strokes.get(k);
-                if (Geom.shapeOf(pts) == null) continue;
-                Geom.Box b;
-                try {
-                    b = Geom.bbox(pts);
-                } catch (IllegalArgumentException ex) {
-                    continue;
-                }
-                if (charBox == null) charBox = b.copy();
-                else charBox.include(b);
-            }
+            Geom.Box charBox = charRangeBox(strokes, s, e);
             if (charBox == null) {
                 out[i] = true;
                 continue;
             }
-            boolean overlapsX = charBox.right > cluster.left - margin
-                    && charBox.left < cluster.right + margin;
-            boolean overlapsY = charBox.bottom > cluster.top - margin
-                    && charBox.top < cluster.bottom + margin;
-            out[i] = overlapsX && overlapsY;
+            out[i] = overlapsAnyBox(charBox, components);
         }
         return out;
     }
@@ -671,23 +636,44 @@ public final class SelectionMath {
         int outside = 0;
         int inside = 0;
         if (text == null || start == null || end == null) return new int[]{0, 0};
-        // Anchor box: the bound math evidence itself (a small glyph bound to a
-        // base glyph, or a fraction bar), NOT the grown cluster. The grown
-        // cluster can flood across a whole expression and swallow an adjacent
-        // connector character, which made a genuine mixed selection look like
-        // pure math and let HME rewrite the connector. A CJK character is
-        // "inside" only when its ink overlaps the anchor ink; otherwise it is
-        // independent text evidence.
+        // Anchor components: bound math evidence itself (a small glyph bound
+        // to a base glyph, or a fraction bar), grouped into local connected
+        // components rather than one global bounding box across all rows. A
+        // single global box over scattered math anchors across 6 rows would
+        // enclose unrelated CJK rows in between and hide real text evidence.
         boolean[] anchor = mathMask(strokes);
-        Geom.Box anchorBox = clusterBox(strokes, anchor);
+        boolean[] anchorColumn = anchor;
+        if (count(anchor) >= 2 && mask != null && mask.length >= anchor.length) {
+            // Include same-row, same-column strokes of the grown math cluster
+            // (e.g. top bar of a "lim" glyph directly above its bound bottom bar)
+            // without ever expanding horizontally into adjacent CJK text.
+            Geom.Box[] strokeBoxes = boxes(strokes);
+            int[] rowOf = assignSpatialRows(strokeBoxes, null);
+            anchorColumn = anchor.clone();
+            for (int i = 0; i < anchorColumn.length && i < strokeBoxes.length; i++) {
+                if (anchorColumn[i] || !mask[i] || strokeBoxes[i] == null) continue;
+                Geom.Box bi = strokeBoxes[i];
+                for (int j = 0; j < anchor.length && j < strokeBoxes.length; j++) {
+                    if (!anchor[j] || strokeBoxes[j] == null) continue;
+                    if (rowOf[i] != rowOf[j]) continue;
+                    Geom.Box bj = strokeBoxes[j];
+                    float overlapX = Math.min(bi.right, bj.right) - Math.max(bi.left, bj.left);
+                    float minW = Math.max(1f, Math.min(bi.width(), bj.width()));
+                    if (overlapX >= minW * OVERLAP_RATIO) {
+                        anchorColumn[i] = true;
+                        break;
+                    }
+                }
+            }
+        }
+        List<Geom.Box> anchorComponents = count(anchor) >= 2
+                ? maskComponentBoxes(strokes, anchorColumn)
+                : java.util.Collections.<Geom.Box>emptyList();
         boolean[] inCluster;
-        if (anchorBox == null || count(anchor) < 2) {
-            // No real anchor: fall back to the grown mask.
+        if (anchorComponents.isEmpty()) {
+            // No real anchor: fall back to the grown mask components.
             inCluster = clusterCharacters(strokes, mask, text, start, end);
         } else {
-            Geom.Box probe = clusterBox(strokes, mask);
-            float margin = Math.max(2f,
-                    Math.min(anchorBox.width(), anchorBox.height()) * 0.05f);
             inCluster = new boolean[text.length()];
             for (int i = 0; i < text.length() && i < start.length && i < end.length; i++) {
                 int s0 = start[i];
@@ -696,28 +682,12 @@ public final class SelectionMath {
                     inCluster[i] = true;
                     continue;
                 }
-                Geom.Box charBox = null;
-                for (int k = s0; k <= e0; k++) {
-                    List<Geom.Point> pts = strokes.get(k);
-                    if (Geom.shapeOf(pts) == null) continue;
-                    Geom.Box b;
-                    try {
-                        b = Geom.bbox(pts);
-                    } catch (IllegalArgumentException ex) {
-                        continue;
-                    }
-                    if (charBox == null) charBox = b.copy();
-                    else charBox.include(b);
-                }
+                Geom.Box charBox = charRangeBox(strokes, s0, e0);
                 if (charBox == null) {
                     inCluster[i] = true;
                     continue;
                 }
-                boolean overlapsAnchor = charBox.right > anchorBox.left - margin
-                        && charBox.left < anchorBox.right + margin
-                        && charBox.bottom > anchorBox.top - margin
-                        && charBox.top < anchorBox.bottom + margin;
-                inCluster[i] = overlapsAnchor;
+                inCluster[i] = overlapsAnyBox(charBox, anchorComponents);
             }
         }
         for (int i = 0; i < text.length() && i < start.length && i < end.length; i++) {
@@ -775,27 +745,113 @@ public final class SelectionMath {
         // Multiple vertical bands alone are NOT math evidence: a numbered CJK
         // title also spans bands. Besides a bound small glyph / fraction bar
         // (mathMask), separated stacked components (e.g. a standalone "lim"
-        // with overlapping ink underneath) count as math: those pairs have a
-        // real vertical gap and share a column, which side-by-side strokes of a
-        // normal CJK glyph never do.
+        // with overlapping ink underneath) count as math when boundCount < 2.
+        // When boundCount >= 2, seed strictly from proven bound strokes (base)
+        // so unrelated stacked horizontal strokes inside ordinary CJK glyphs on
+        // other rows never become math seeds.
         boolean[] stack = stackedPairs(boxes, lineSize);
         int stackCount = count(stack);
-        if (count(base) < 2 && stackCount < 2) {
+        if (boundCount < 2 && stackCount < 2) {
             return new Structure(base, false, bands, n, boundCount);
         }
-        boolean[] seed = base;
-        if (count(base) < 2) seed = stack;
-        else for (int i = 0; i < n; i++) if (stack[i]) seed[i] = true;
-        boolean[] grown = grow(seed, boxes, lineSize);
+        int[] rowCountOut = new int[1];
+        int[] rowOf = assignSpatialRows(boxes, rowCountOut);
+        int rows = rowCountOut[0];
+        float offsetScale = Math.max(lineSize, percentile(sizes, 0.70f));
+        float[] rowScale = new float[n];
+        float[] rowTopOf = new float[n];
+        float[] rowBottomOf = new float[n];
+        boolean[] hasRowBand = new boolean[n];
+        for (int i = 0; i < n; i++) rowScale[i] = offsetScale;
+        computeRowBands(boxes, offsetScale, rowScale, rowTopOf, rowBottomOf, hasRowBand);
+        boolean[] seed = boundCount >= 2 ? base.clone() : stack.clone();
+        boolean[] grown = grow(seed, boxes, rowOf, hasRowBand, rowScale, rows, lineSize);
         // A long expression (nested limits, several terms) is legitimately wider
         // than the compact cluster limit, so bound super/subscript or fraction
         // evidence (boundCount) is authoritative and never vetoed by width.
         // Without bound evidence, weak stackedPairs only count within a single
         // compact row (ordinary multi-row CJK glyphs must not be promoted).
-        if (boundCount < 2 && (spatialRows(strokes) > 1 || !compact(grown, boxes, lineSize))) {
+        if (boundCount < 2 && (rows > 1 || !compact(grown, boxes, lineSize))) {
             return new Structure(new boolean[n], false, bands, n, boundCount);
         }
         return new Structure(grown, true, bands, n, boundCount);
+    }
+
+    /**
+     * Visual row summary after merging writing-order spatial groups whose
+     * vertical spans overlap (e.g. a connector glyph written after a 2-row
+     * formula at the same Y as the top row stays in that visual row).
+     * Returns {@code {visualRows, unboundVisualRows}}.
+     */
+    public static int[] visualRowStats(List<List<Geom.Point>> strokes) {
+        if (strokes == null || strokes.isEmpty() || strokes.size() > MAX_STROKES) {
+            return new int[]{0, 0};
+        }
+        Geom.Box[] boxes = boxes(strokes);
+        ArrayList<Float> sizes = new ArrayList<Float>(boxes.length);
+        for (Geom.Box b : boxes) {
+            if (b != null) sizes.add(Math.max(b.width(), b.height()));
+        }
+        if (sizes.isEmpty()) return new int[]{0, 0};
+        float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
+        int[] rowCountOut = new int[1];
+        int[] rowOf = assignSpatialRows(boxes, rowCountOut);
+        int rawRows = rowCountOut[0];
+        if (rawRows <= 0) return new int[]{0, 0};
+        boolean[] anchor = mathMask(strokes);
+        Geom.Box[] groupBounds = new Geom.Box[rawRows];
+        boolean[] groupHasAnchor = new boolean[rawRows];
+        for (int i = 0; i < boxes.length; i++) {
+            int r = rowOf[i];
+            if (r < 0 || r >= rawRows || boxes[i] == null) continue;
+            if (groupBounds[r] == null) groupBounds[r] = boxes[i].copy();
+            else groupBounds[r].include(boxes[i]);
+            if (i < anchor.length && anchor[i]) groupHasAnchor[r] = true;
+        }
+        // Merge spatial groups that occupy the same visual vertical band.
+        int[] parent = new int[rawRows];
+        for (int r = 0; r < rawRows; r++) parent[r] = r;
+        for (int a = 0; a < rawRows; a++) {
+            if (groupBounds[a] == null) continue;
+            for (int b = a + 1; b < rawRows; b++) {
+                if (groupBounds[b] == null) continue;
+                Geom.Box ba = groupBounds[a];
+                Geom.Box bb = groupBounds[b];
+                float overlapY = Math.min(ba.bottom, bb.bottom) - Math.max(ba.top, bb.top);
+                float minH = Math.max(1f, Math.min(ba.height(), bb.height()));
+                boolean sameBand = overlapY >= minH * 0.35f
+                        || Math.abs(ba.centerY() - bb.centerY()) <= lineSize * BAND_RATIO;
+                if (sameBand) {
+                    int ra = findRoot(parent, a);
+                    int rb = findRoot(parent, b);
+                    if (ra != rb) parent[rb] = ra;
+                }
+            }
+        }
+        boolean[] rootPresent = new boolean[rawRows];
+        boolean[] rootHasAnchor = new boolean[rawRows];
+        for (int r = 0; r < rawRows; r++) {
+            if (groupBounds[r] == null) continue;
+            int root = findRoot(parent, r);
+            rootPresent[root] = true;
+            if (groupHasAnchor[r]) rootHasAnchor[root] = true;
+        }
+        int visualRows = 0;
+        int unboundRows = 0;
+        for (int r = 0; r < rawRows; r++) {
+            if (!rootPresent[r]) continue;
+            visualRows++;
+            if (!rootHasAnchor[r]) unboundRows++;
+        }
+        return new int[]{visualRows, unboundRows};
+    }
+
+    private static int findRoot(int[] parent, int x) {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
     }
 
     /**
@@ -904,21 +960,100 @@ public final class SelectionMath {
         return Math.abs(a.centerY() - b.centerY()) <= lineSize * BAND_RATIO;
     }
 
-    private static boolean[] grow(boolean[] mask, Geom.Box[] boxes, float lineSize) {
-        int n = mask.length;
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            for (int i = 0; i < n; i++) {
-                if (mask[i] || boxes[i] == null) continue;
-                for (int j = 0; j < n; j++) {
-                    if (!mask[j] || boxes[j] == null) continue;
-                    if (clusterNear(boxes[i], boxes[j], lineSize)) {
-                        mask[i] = true;
-                        changed = true;
-                        break;
+    private static boolean[] grow(boolean[] seed, Geom.Box[] boxes, int[] rowOf,
+            boolean[] hasRowBand, float[] rowScale, int rows, float lineSize) {
+        int n = seed.length;
+        boolean[] mask = new boolean[n];
+        float[] originLeft = new float[n];
+        float[] originRight = new float[n];
+        int[] queue = new int[n];
+        int qHead = 0;
+        int qTail = 0;
+
+        // 1. Group initial seed strokes into local same-row components so each
+        // multi-stroke math seed (e.g. fraction bar + numerator/denominator)
+        // defines one unified horizontal origin span [originLeft, originRight].
+        int[] compId = new int[n];
+        for (int i = 0; i < n; i++) compId[i] = -1;
+        int nextComp = 0;
+        ArrayList<Float> compLeft = new ArrayList<Float>();
+        ArrayList<Float> compRight = new ArrayList<Float>();
+        int[] bfs = new int[n];
+        for (int i = 0; i < n; i++) {
+            if (!seed[i] || boxes[i] == null || compId[i] >= 0) continue;
+            int cid = nextComp++;
+            float cLeft = boxes[i].left;
+            float cRight = boxes[i].right;
+            compId[i] = cid;
+            int bh = 0;
+            int bt = 0;
+            bfs[bt++] = i;
+            while (bh < bt) {
+                int u = bfs[bh++];
+                Geom.Box bu = boxes[u];
+                float uScale = Math.max(lineSize, rowScale[u]);
+                for (int v = 0; v < n; v++) {
+                    if (!seed[v] || boxes[v] == null || compId[v] >= 0) continue;
+                    if (rowOf[v] != rowOf[u]) continue;
+                    Geom.Box bv = boxes[v];
+                    float gapX = Math.max(bv.left - bu.right, bu.left - bv.right);
+                    float gapY = Math.max(bv.top - bu.bottom, bu.top - bv.bottom);
+                    if (gapX <= uScale * 1.5f && gapY <= lineSize * MAX_BAR_GAP_RATIO) {
+                        compId[v] = cid;
+                        if (bv.left < cLeft) cLeft = bv.left;
+                        if (bv.right > cRight) cRight = bv.right;
+                        bfs[bt++] = v;
                     }
                 }
+            }
+            compLeft.add(cLeft);
+            compRight.add(cRight);
+        }
+
+        for (int i = 0; i < n; i++) {
+            if (seed[i] && boxes[i] != null && compId[i] >= 0) {
+                mask[i] = true;
+                originLeft[i] = compLeft.get(compId[i]);
+                originRight[i] = compRight.get(compId[i]);
+                queue[qTail++] = i;
+            }
+        }
+
+        // 2. Bounded BFS growth from each seed component:
+        //    - Never bridge across spatial rows from a grown non-seed stroke
+        //      or into an established multi-character text row band.
+        //    - Within the same spatial row, require tight clusterNear spacing
+        //      and cap horizontal reach relative to the originating seed span
+        //      so adjacent wide CJK text cannot be flooded.
+        float reachFactor = rows <= 1 ? MAX_CLUSTER_WIDTH_RATIO : 2.0f;
+        while (qHead < qTail) {
+            int j = queue[qHead++];
+            Geom.Box bj = boxes[j];
+            float scale = Math.max(lineSize, rowScale[j]);
+            float maxReachX = scale * reachFactor + 0.01f;
+            float minAllowedX = originLeft[j] - maxReachX;
+            float maxAllowedX = originRight[j] + maxReachX;
+            for (int i = 0; i < n; i++) {
+                if (mask[i] || boxes[i] == null) continue;
+                Geom.Box bi = boxes[i];
+                if (rowOf[i] != rowOf[j]) {
+                    if (!seed[j] || hasRowBand[i]) continue;
+                    float gapY = Math.max(bj.top - bi.bottom, bi.top - bj.bottom);
+                    if (gapY > lineSize * MAX_STACK_GAP_RATIO) continue;
+                    if (Math.abs(bi.centerY() - bj.centerY()) > lineSize * MAX_STACK_CENTER_RATIO) {
+                        continue;
+                    }
+                    float overlapX = Math.min(bi.right, bj.right) - Math.max(bi.left, bj.left);
+                    float minW = Math.max(1f, Math.min(bi.width(), bj.width()));
+                    if (overlapX < minW * OVERLAP_RATIO) continue;
+                } else {
+                    if (!clusterNear(bi, bj, lineSize)) continue;
+                    if (bi.right > maxAllowedX || bi.left < minAllowedX) continue;
+                }
+                mask[i] = true;
+                originLeft[i] = originLeft[j];
+                originRight[i] = originRight[j];
+                queue[qTail++] = i;
             }
         }
         return mask;
@@ -947,19 +1082,135 @@ public final class SelectionMath {
 
     private static boolean clusterNear(Geom.Box a, Geom.Box b, float lineSize) {
         float gapX = Math.max(b.left - a.right, a.left - b.right);
-        if (gapX > lineSize * 0.75f) return false;
+        if (gapX > lineSize * 0.55f) return false;
         float gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
         if (gapY > lineSize * MAX_STACK_GAP_RATIO) return false;
         float overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
         float overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
         float minH = Math.max(1f, Math.min(a.height(), b.height()));
         float minW = Math.max(1f, Math.min(a.width(), b.width()));
-        if (overlapY >= minH * 0.25f) return true;
+        if (overlapY >= minH * 0.25f || (gapY <= 0f && Math.min(a.height(), b.height()) < 1f)) {
+            return true;
+        }
         if (Math.abs(a.centerY() - b.centerY()) > lineSize * MAX_STACK_CENTER_RATIO) {
             return false;
         }
         return overlapX >= minW * 0.25f
                 || (gapX <= lineSize * 0.35f && gapY <= lineSize * 0.25f);
+    }
+
+    private static int[] assignSpatialRows(final Geom.Box[] boxes, int[] rowCountOut) {
+        int n = boxes.length;
+        int[] rowOf = new int[n];
+        for (int i = 0; i < n; i++) rowOf[i] = -1;
+        ArrayList<Integer> indices = new ArrayList<Integer>(n);
+        for (int i = 0; i < n; i++) {
+            if (boxes[i] != null) indices.add(Integer.valueOf(i));
+        }
+        if (indices.isEmpty()) {
+            if (rowCountOut != null && rowCountOut.length > 0) rowCountOut[0] = 0;
+            return rowOf;
+        }
+        List<List<Integer>> groups = Geom.splitSpatialGroups(indices, new Geom.BoxOf<Integer>() {
+            @Override public Geom.Box boxOf(Integer item) {
+                return boxes[item.intValue()];
+            }
+        });
+        for (int r = 0; r < groups.size(); r++) {
+            for (Integer idx : groups.get(r)) {
+                rowOf[idx.intValue()] = r;
+            }
+        }
+        if (rowCountOut != null && rowCountOut.length > 0) rowCountOut[0] = groups.size();
+        return rowOf;
+    }
+
+    private static Geom.Box charRangeBox(List<List<Geom.Point>> strokes, int start, int end) {
+        Geom.Box charBox = null;
+        for (int k = start; k <= end; k++) {
+            List<Geom.Point> pts = strokes.get(k);
+            if (Geom.shapeOf(pts) == null) continue;
+            Geom.Box b;
+            try {
+                b = Geom.bbox(pts);
+            } catch (IllegalArgumentException ex) {
+                continue;
+            }
+            if (charBox == null) charBox = b.copy();
+            else charBox.include(b);
+        }
+        return charBox;
+    }
+
+    private static boolean overlapsAnyBox(Geom.Box charBox, List<Geom.Box> components) {
+        for (Geom.Box comp : components) {
+            float margin = Math.max(2f, Math.min(comp.width(), comp.height()) * 0.05f);
+            boolean overlapsX = charBox.right > comp.left - margin
+                    && charBox.left < comp.right + margin;
+            boolean overlapsY = charBox.bottom > comp.top - margin
+                    && charBox.top < comp.bottom + margin;
+            if (overlapsX && overlapsY) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Groups masked strokes into local connected component bounding boxes so
+     * separated math expressions (on different rows or opposite sides of a
+     * row) do not merge into one global rectangle covering unrelated CJK text.
+     */
+    private static List<Geom.Box> maskComponentBoxes(List<List<Geom.Point>> strokes,
+            boolean[] mask) {
+        ArrayList<Geom.Box> out = new ArrayList<Geom.Box>();
+        if (strokes == null || mask == null || mask.length == 0) return out;
+        int n = Math.min(strokes.size(), mask.length);
+        Geom.Box[] boxes = boxes(strokes);
+        ArrayList<Float> sizes = new ArrayList<Float>(n);
+        for (Geom.Box b : boxes) {
+            if (b != null) sizes.add(Math.max(b.width(), b.height()));
+        }
+        if (sizes.isEmpty()) return out;
+        float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
+        int[] rowOf = assignSpatialRows(boxes, null);
+        boolean[] visited = new boolean[n];
+        int[] bfs = new int[n];
+        for (int i = 0; i < n; i++) {
+            if (!mask[i] || boxes[i] == null || visited[i]) continue;
+            visited[i] = true;
+            Geom.Box comp = boxes[i].copy();
+            int bh = 0;
+            int bt = 0;
+            bfs[bt++] = i;
+            while (bh < bt) {
+                int u = bfs[bh++];
+                Geom.Box bu = boxes[u];
+                for (int v = 0; v < n; v++) {
+                    if (!mask[v] || boxes[v] == null || visited[v]) continue;
+                    Geom.Box bv = boxes[v];
+                    boolean connected;
+                    if (rowOf[u] == rowOf[v]) {
+                        float gapX = Math.max(bv.left - bu.right, bu.left - bv.right);
+                        float gapY = Math.max(bv.top - bu.bottom, bu.top - bv.bottom);
+                        connected = gapX <= lineSize * 1.5f
+                                && gapY <= lineSize * MAX_BAR_GAP_RATIO;
+                    } else {
+                        float gapY = Math.max(bv.top - bu.bottom, bu.top - bv.bottom);
+                        float overlapX = Math.min(bu.right, bv.right)
+                                - Math.max(bu.left, bv.left);
+                        float minW = Math.max(1f, Math.min(bu.width(), bv.width()));
+                        connected = gapY <= lineSize * MAX_BAR_GAP_RATIO
+                                && overlapX >= minW * 0.25f;
+                    }
+                    if (connected) {
+                        visited[v] = true;
+                        comp.include(bv);
+                        bfs[bt++] = v;
+                    }
+                }
+            }
+            out.add(comp);
+        }
+        return out;
     }
 
     public static boolean hasAny(boolean[] mask) {
