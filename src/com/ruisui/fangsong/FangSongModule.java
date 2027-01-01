@@ -734,6 +734,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static String recognizerEngineName = "";
     static String recognizerEngineVersion = "";
     static boolean recognizerIsV10;
+    static boolean recognizerV10Verified;
     static boolean recognizerPrimaryFallbackDone;
     static Class<?> recResultClass;
     static Method recResultGetCandidates;
@@ -5027,7 +5028,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
             Class<?> rc = Class.forName(primaryName, false, hostCl);
             rec = instantiateRecognizerLocked(rc, appCtx);
             String ver = tryV10 ? readRecognizerVersion(rc, rec) : "legacy";
-            configureRecognizerLanguage(rc, rec);
+            boolean langOk = configureRecognizerLanguage(rc, rec);
+            if (!langOk && tryV10) {
+                throw new IllegalStateException("SpenTextRecognizer setLanguage failed");
+            }
             configureRecognizerTypePlain(rc, rec);
             configureRecognizerStrokeMode(rc, rec);
             resolveRecognitionModes(rc);
@@ -5048,6 +5052,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             recognizerEngineName = tryV10 ? "SpenTextRecognizer" : "SpenHwrTextRecognizer";
             recognizerEngineVersion = ver;
             recognizerIsV10 = tryV10;
+            recognizerV10Verified = false;
             lastRecModeMulti = null;
             lastUserDictGroup = 0L;
             lastUserDictVersion = -1L;
@@ -5102,22 +5107,26 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
-    private static void configureRecognizerLanguage(Class<?> rc, Object rec) {
+    private static boolean configureRecognizerLanguage(Class<?> rc, Object rec) {
         try {
             Method setLang = rc.getMethod("setLanguage", String.class);
             try {
                 setLang.invoke(rec, "zh_CN");
                 log("recog language zh_CN");
+                return true;
             } catch (Throwable t) {
                 try {
                     setLang.invoke(rec, "en_US");
                     log("recog language en_US");
+                    return true;
                 } catch (Throwable t2) {
                     logT("recog setLanguage", t2);
+                    return false;
                 }
             }
         } catch (Throwable t) {
             logT("recog getMethod(setLanguage)", t);
+            return false;
         }
     }
 
@@ -5228,73 +5237,44 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
-    private static Converter.Recognition recognizeStrokes(List<Object> strokes) throws Exception {
-        return recognizeStrokes(strokes, false);
+    private static Object runRecognizeAttemptLocked(Object rec, List<Object> strokes,
+            boolean multiLine, int[] addedOut) throws Exception {
+        syncRecognizerConfigLocked(rec, multiLine);
+        recClear.invoke(rec);
+        int added = 0;
+        for (Object o : strokes) {
+            if (!SamsungBridge.isStroke(o)) continue;
+            recAdd.invoke(rec, o);
+            added++;
+        }
+        addedOut[0] = added;
+        if (added == 0) return null;
+        return recRecognize.invoke(rec);
     }
 
-    private static Converter.Recognition recognizeStrokes(
-            List<Object> strokes, boolean multiLine) throws Exception {
-        Converter.Recognition out = new Converter.Recognition();
-        Object rec = getRecognizerLocked();
-        Object res;
-        int added = 0;
-        try {
-            syncRecognizerConfigLocked(rec, multiLine);
-            recClear.invoke(rec);
-            for (Object o : strokes) {
-                if (!SamsungBridge.isStroke(o)) continue;
-                recAdd.invoke(rec, o);
-                added++;
-            }
-            if (added == 0) return out;
-            res = recRecognize.invoke(rec);
-        } catch (Throwable recogErr) {
-            if (recognizerIsV10 && !recognizerPrimaryFallbackDone) {
-                closeRecognizerSilently(rec);
-                resetRecognizerStateLocked();
-                recognizerPrimaryFallbackDone = true;
-                log("recog: SpenTextRecognizer runtime failed ("
-                        + FaultLogPolicy.safeExceptionName(recogErr)
-                        + "); falling back to SpenHwrTextRecognizer");
-                rec = initRecognizerLocked(false);
-                syncRecognizerConfigLocked(rec, multiLine);
-                recClear.invoke(rec);
-                added = 0;
-                for (Object o : strokes) {
-                    if (!SamsungBridge.isStroke(o)) continue;
-                    recAdd.invoke(rec, o);
-                    added++;
-                }
-                if (added == 0) return out;
-                res = recRecognize.invoke(rec);
-            } else {
-                if (recogErr instanceof Exception) throw (Exception) recogErr;
-                throw new IllegalStateException("recognize failed", recogErr);
-            }
-        }
-        if (res == null) {
-            log("recog: null result");
-            return out;
-        }
+    private static ArrayList<String> extractCandidatesLocked(Object res, String[] errOut)
+            throws Exception {
         Class<?> resClass = res.getClass();
         Method getCandidates = recResultGetCandidates;
-        Method gs = recResultGetStartStrokeIndex;
-        Method ge = recResultGetEndStrokeIndex;
         if (recResultClass != resClass || getCandidates == null) {
-            getCandidates = resClass.getMethod("getCandidates");
+            try {
+                getCandidates = resClass.getMethod("getCandidates");
+            } catch (Throwable resolveErr) {
+                errOut[0] = FaultLogPolicy.safeExceptionName(resolveErr);
+                return new ArrayList<String>(0);
+            }
             recResultClass = resClass;
             recResultGetCandidates = getCandidates;
             recResultGetStartStrokeIndex = null;
             recResultGetEndStrokeIndex = null;
-            gs = null;
-            ge = null;
         }
         String[] cands = null;
         try {
             Object rawCands = getCandidates.invoke(res);
             if (rawCands instanceof String[]) cands = (String[]) rawCands;
         } catch (Throwable candErr) {
-            log("recog: getCandidates failed: " + FaultLogPolicy.safeExceptionName(candErr));
+            errOut[0] = FaultLogPolicy.safeExceptionName(candErr);
+            return new ArrayList<String>(0);
         }
         if (cands == null) cands = new String[0];
         ArrayList<String> topCands = new ArrayList<String>(Math.min(MAX_HWR_CANDIDATES, cands.length));
@@ -5304,8 +5284,94 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 topCands.add(c);
             }
         }
-        if (!topCands.isEmpty()) out.text = topCands.get(0);
-        out.candidates = topCands.toArray(new String[topCands.size()]);
+        return topCands;
+    }
+
+    private static Converter.Recognition recognizeStrokes(List<Object> strokes) throws Exception {
+        return recognizeStrokes(strokes, false);
+    }
+
+    private static Converter.Recognition recognizeStrokes(
+            List<Object> strokes, boolean multiLine) throws Exception {
+        Converter.Recognition out = new Converter.Recognition();
+        Object rec = getRecognizerLocked();
+        Object res = null;
+        int[] addedOut = new int[1];
+        String v10FailureReason = null;
+        try {
+            res = runRecognizeAttemptLocked(rec, strokes, multiLine, addedOut);
+        } catch (Throwable recogErr) {
+            if (recognizerIsV10 && !recognizerPrimaryFallbackDone) {
+                v10FailureReason = "runtime-" + FaultLogPolicy.safeExceptionName(recogErr);
+            } else {
+                if (recogErr instanceof Exception) throw (Exception) recogErr;
+                throw new IllegalStateException("recognize failed", recogErr);
+            }
+        }
+        int added = addedOut[0];
+        if (added == 0 && v10FailureReason == null) return out;
+
+        ArrayList<String> topCands = null;
+        boolean needV10SilentCheck = recognizerIsV10
+                && !recognizerPrimaryFallbackDone && !recognizerV10Verified && added > 0;
+        if (v10FailureReason == null) {
+            if (res == null) {
+                if (needV10SilentCheck) {
+                    v10FailureReason = "null-result";
+                } else {
+                    log("recog: null result");
+                    return out;
+                }
+            } else {
+                String[] candErr = new String[1];
+                topCands = extractCandidatesLocked(res, candErr);
+                if (candErr[0] != null) {
+                    if (needV10SilentCheck) {
+                        v10FailureReason = "getCandidates-" + candErr[0];
+                    } else {
+                        log("recog: getCandidates failed: " + candErr[0]);
+                    }
+                } else if (topCands.isEmpty() && needV10SilentCheck) {
+                    v10FailureReason = "empty-candidates";
+                }
+            }
+        }
+
+        if (v10FailureReason != null && recognizerIsV10 && !recognizerPrimaryFallbackDone) {
+            closeRecognizerSilently(rec);
+            resetRecognizerStateLocked();
+            recognizerPrimaryFallbackDone = true;
+            recognizerV10Verified = false;
+            log("recog: SpenTextRecognizer fallback (" + v10FailureReason
+                    + "); retrying with SpenHwrTextRecognizer");
+            rec = initRecognizerLocked(false);
+            addedOut[0] = 0;
+            res = runRecognizeAttemptLocked(rec, strokes, multiLine, addedOut);
+            added = addedOut[0];
+            if (added == 0) return out;
+            if (res == null) {
+                log("recog: null result");
+                return out;
+            }
+            String[] legacyErr = new String[1];
+            topCands = extractCandidatesLocked(res, legacyErr);
+            if (legacyErr[0] != null) {
+                log("recog: getCandidates failed: " + legacyErr[0]);
+            }
+        }
+
+        if (topCands != null && !topCands.isEmpty()) {
+            out.text = topCands.get(0);
+            if (recognizerIsV10 && !out.text.isEmpty()) {
+                recognizerV10Verified = true;
+            }
+        }
+        out.candidates = topCands == null
+                ? new String[0]
+                : topCands.toArray(new String[topCands.size()]);
+        Class<?> resClass = res.getClass();
+        Method gs = recResultGetStartStrokeIndex;
+        Method ge = recResultGetEndStrokeIndex;
         if (out.text.length() > 0) {
             int len = out.text.length();
             out.start = new int[len];

@@ -881,9 +881,10 @@ assert rescore_body.index("inFlight.compareAndSet(false, true)") < rescore_body.
     "handleRescoreLm must acquire inFlight before createByteArray()"
 assert "OcrIpcCodec.decodeRescoreRequest(payload)" in rescore_body
 assert "TRANSACTION_RESCORE_LM" in service_src
-for primary_tok in ("SpenTextRecognizer", "SpenHwrTextRecognizer", "SINGLE_LINE", "MULTI_LINE",
-                    "setUserDictionary", "PageSemanticContext"):
+for primary_tok in ("SpenTextRecognizer", "SpenHwrTextRecognizer", "recognizerV10Verified",
+                    "SINGLE_LINE", "MULTI_LINE", "setUserDictionary", "PageSemanticContext"):
     assert primary_tok in module, "HWR primary upgrade missing token in FangSongModule: " + primary_tok
+assert "frequency >= 1" in read("licenses/LM-NOTICE.txt"), "LM-NOTICE.txt must state frequency >= 1"
 
 build_src = read("build.sh")
 assert "third_party/onnxruntime-android-1.19.2" in build_src

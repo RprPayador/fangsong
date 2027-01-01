@@ -11,7 +11,7 @@ Third-Party Notices for Offline Language Model & Lexicon Assets
 
 2. fxsjy/jieba (MIT License)
    - Asset:
-     - assets/lm/jieba_cjk_dict.tsv (348,811 CJK word entries with frequency >= 2,
+     - assets/lm/jieba_cjk_dict.tsv (348,811 CJK word entries with frequency >= 1,
        derived from fxsjy/jieba jieba/dict.txt)
    - Source: https://github.com/fxsjy/jieba
    - License: MIT (see licenses/MIT-jieba.txt)
