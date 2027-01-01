@@ -282,16 +282,28 @@ public final class PageTracker {
             return new Decision(true, true, true, autoEnabled, baseline, lastSeen,
                     currentGroupId, wrapper, "append-baseline-" + newObjectIndex);
         }
-        // Once a group has an authoritative baseline it never moves: a later
-        // event that re-reports already-known objects (for example a history
-        // COMMIT replay) must not lower the baseline and expose old ink.
+        boolean baselineReanchored = false;
         if (baseline < 0) baseline = newObjectIndex;
+        else if (baseline > newObjectIndex) {
+            // 页面实际对象数已低于旧基线（如擦除未命中移除事件），
+            // 重锚至真实追加前对象数，防止新笔迹被旧基线吞入。
+            baseline = newObjectIndex;
+            contentKeys.clear();
+            baselineReanchored = true;
+        }
+        boolean shrunkBeforeAppend = totalCount < lastSeen;
+        if (shrunkBeforeAppend) {
+            // 同页未低于基线但先缩小再追加时，旧对象键快照已过期，需同步 lastSeen。
+            contentKeys.clear();
+        }
         boolean grew = totalCount > lastSeen;
-        lastSeen = Math.max(lastSeen, totalCount);
+        lastSeen = totalCount;
+        boolean schedule = autoEnabled && totalCount > baseline
+                && (grew || shrunkBeforeAppend || baselineReanchored);
         authoritative = true;
         setActivePage(wrapper);
         addAlias(wrapper, id, runtimeHandle);
-        return new Decision(true, false, false, autoEnabled && grew,
+        return new Decision(true, false, false, schedule,
                 baseline, lastSeen, currentGroupId, wrapper, "append-same-page");
     }
 
@@ -477,7 +489,7 @@ public final class PageTracker {
             return PageBaseline.onSnapshot(true, currentWrapper, null, baseline, lastSeen,
                     currentWrapper, null, size, autoEnabled);
         }
-        int newBaseline = baseline < 0 ? size : baseline;
+        int newBaseline = (baseline < 0 || size < baseline) ? size : baseline;
         boolean grew = size > lastSeen;
         boolean schedule = autoEnabled && grew && size > newBaseline;
         return new PageBaseline.Decision(false, false, schedule, newBaseline, size);

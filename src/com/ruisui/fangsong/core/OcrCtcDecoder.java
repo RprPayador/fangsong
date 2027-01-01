@@ -53,6 +53,34 @@ public final class OcrCtcDecoder {
         return state.finish();
     }
 
+    /**
+     * Reusable-buffer overload of {@link #decode(FloatBuffer, int, int, List)}
+     * that avoids reallocating the per-call {@code float[classes]} frame buffer.
+     */
+    public static OcrResult decode(FloatBuffer logits, int timeSteps, int classes,
+            List<String> dict, OcrScratchBuffer scratch) {
+        if (scratch == null) {
+            throw new IllegalArgumentException("null scratch buffer");
+        }
+        if (logits == null || dict == null || dict.isEmpty()
+                || timeSteps <= 0 || timeSteps > OcrProtocol.MAX_TIME_STEPS
+                || classes <= 0 || classes != dict.size() + 2) {
+            throw new IllegalArgumentException("invalid ctc logits shape");
+        }
+        long expected = (long) timeSteps * (long) classes;
+        if (expected <= 0 || expected > Integer.MAX_VALUE || logits.remaining() < expected) {
+            throw new IllegalArgumentException("invalid ctc logits shape");
+        }
+        FloatBuffer cursor = logits.duplicate();
+        float[] frame = scratch.ctcFrame(classes);
+        DecoderState state = new DecoderState(timeSteps, dict);
+        for (int t = 0; t < timeSteps; t++) {
+            cursor.get(frame, 0, classes);
+            state.step(frame, 0, classes, t);
+        }
+        return state.finish();
+    }
+
     private static final class DecoderState {
         private final int timeSteps;
         private final List<String> dict;
