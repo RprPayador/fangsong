@@ -10,8 +10,10 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 import android.util.Log;
 import com.ruisui.fangsong.core.OcrIdlePolicy;
+import com.ruisui.fangsong.core.OcrIpcCodec;
 import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrResult;
+import com.ruisui.fangsong.core.SentenceCandidateRescorer;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
@@ -44,6 +46,7 @@ public class OcrService extends Service {
     private ScheduledThreadPoolExecutor lifecycleExecutor;
     private ScheduledFuture<?> idleUnloadTask;
     private OcrEngine engine;
+    private LmEngine lmEngine;
 
     public OcrService() {
         this(OcrIdlePolicy.DEFAULT_IDLE_UNLOAD_MS);
@@ -56,6 +59,7 @@ public class OcrService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         engine = new OcrEngine(this);
+        lmEngine = new LmEngine(this);
         ScheduledThreadPoolExecutor exec = new ScheduledThreadPoolExecutor(1, new ThreadFactory() {
             @Override public Thread newThread(Runnable r) {
                 Thread t = new Thread(r, "FangSongOcrLifecycle");
@@ -109,7 +113,7 @@ public class OcrService extends Service {
             } catch (Throwable ignored) {}
             exec.shutdown();
         }
-        if (!submitted && engine != null) {
+        if (!submitted && (engine != null || lmEngine != null)) {
             Thread closer = new Thread(new Runnable() {
                 @Override public void run() {
                     executeReclaimOnWorker("destroy-async");
@@ -163,7 +167,7 @@ public class OcrService extends Service {
     }
 
     private void reclaimEngineAsync(final String reason) {
-        if (engine == null) return;
+        if (engine == null && lmEngine == null) return;
         pendingReclaim.set(true);
         if (!idlePolicy.onMemoryPressure()) return;
         cancelIdleUnload();
@@ -186,7 +190,7 @@ public class OcrService extends Service {
     }
 
     private void executeReclaimOnWorker(String reason) {
-        if (engine == null) {
+        if (engine == null && lmEngine == null) {
             pendingReclaim.set(false);
             idlePolicy.consumePendingReclaim();
             return;
@@ -197,7 +201,14 @@ public class OcrService extends Service {
                 boolean policyPending = idlePolicy.consumePendingReclaim();
                 if (hadPending || policyPending) {
                     cancelIdleUnload();
-                    engine.close();
+                    if (engine != null) engine.close();
+                    if (lmEngine != null) {
+                        if (destroyed.get()) {
+                            lmEngine.close();
+                        } else {
+                            lmEngine.closeModel();
+                        }
+                    }
                     Log.i(TAG, "ocr-service reclaimed engine (" + reason + ")");
                 }
             } finally {
@@ -209,14 +220,18 @@ public class OcrService extends Service {
     }
 
     private void executeIdleUnloadOnWorker(long expectedGeneration) {
-        if (engine == null || !idlePolicy.shouldExecuteIdleUnload(expectedGeneration)) return;
+        if ((engine == null && lmEngine == null)
+                || !idlePolicy.shouldExecuteIdleUnload(expectedGeneration)) {
+            return;
+        }
         if (!inFlight.compareAndSet(false, true)) {
             return;
         }
         try {
             if (idlePolicy.shouldExecuteIdleUnload(expectedGeneration)) {
                 idlePolicy.onIdleUnloadCompleted(expectedGeneration);
-                engine.close();
+                if (engine != null) engine.close();
+                if (lmEngine != null) lmEngine.closeModel();
                 Log.i(TAG, "ocr-service unloaded engine (idle-timeout)");
             }
         } finally {
@@ -263,6 +278,8 @@ public class OcrService extends Service {
                     return handleWarmup(data, reply);
                 case OcrProtocol.TRANSACTION_RECOGNIZE:
                     return handleRecognize(data, reply);
+                case OcrProtocol.TRANSACTION_RESCORE_LM:
+                    return handleRescoreLm(data, reply);
                 default:
                     return super.onTransact(code, data, reply, flags);
             }
@@ -289,6 +306,7 @@ public class OcrService extends Service {
                 return true;
             }
             onRequestStart();
+            if (lmEngine != null) lmEngine.warmUpAsync();
             engine.ensureLoaded();
             reply.writeInt(OcrProtocol.STATUS_OK);
             reply.writeString("ok");
@@ -339,6 +357,7 @@ public class OcrService extends Service {
                 return true;
             }
             onRequestStart();
+            if (lmEngine != null) lmEngine.warmUpAsync();
             byte[] gray = data.createByteArray();
             if (gray == null || gray.length != declared) {
                 reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
@@ -364,6 +383,13 @@ public class OcrService extends Service {
             reply.writeFloatArray(result.charMargin);
             reply.writeFloatArray(result.charStartX);
             reply.writeFloatArray(result.charEndX);
+            if (result.hasTopK()) {
+                reply.writeInt(1);
+                reply.writeString(new String(result.topKChars));
+                reply.writeFloatArray(result.topKProbs);
+            } else {
+                reply.writeInt(0);
+            }
             Log.i(TAG, "ocr-ipc recognize ok chars=" + result.text.length()
                     + " conf=" + Math.round(result.confidence * 100f) / 100f
                     + " ms=" + (SystemClock.elapsedRealtime() - t0));
@@ -373,6 +399,64 @@ public class OcrService extends Service {
             reply.writeInt(OcrProtocol.STATUS_ERROR);
             reply.writeString(cat);
             Log.w(TAG, "ocr-ipc recognize failed: " + cat
+                    + " ms=" + (SystemClock.elapsedRealtime() - t0));
+        } finally {
+            finishInFlight();
+        }
+        return true;
+    }
+
+    private boolean handleRescoreLm(Parcel data, Parcel reply) {
+        data.enforceInterface(OcrProtocol.DESCRIPTOR);
+        if (destroyed.get() || lmEngine == null) {
+            reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+            reply.writeString("destroyed");
+            return true;
+        }
+        if (!inFlight.compareAndSet(false, true)) {
+            reply.writeInt(OcrProtocol.STATUS_BUSY);
+            reply.writeString("busy");
+            return true;
+        }
+        long t0 = SystemClock.elapsedRealtime();
+        try {
+            if (destroyed.get()) {
+                reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+                reply.writeString("destroyed");
+                return true;
+            }
+            onRequestStart();
+            byte[] payload = data.createByteArray();
+            if (payload == null || payload.length < 16
+                    || payload.length > OcrIpcCodec.MAX_PAYLOAD_BYTES) {
+                reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
+                reply.writeString("payload");
+                return true;
+            }
+            OcrIpcCodec.RescoreRequest req = OcrIpcCodec.decodeRescoreRequest(payload);
+            SentenceCandidateRescorer.RescoreOutput out = lmEngine.rescore(req);
+            byte[] outBytes = OcrIpcCodec.encodeRescoreResponse(out);
+            reply.writeInt(OcrProtocol.STATUS_OK);
+            reply.writeByteArray(outBytes);
+            Log.i(TAG, "ocr-ipc rescore ok chars=" + out.text.length()
+                    + " changed=" + out.changed
+                    + " lex=" + out.lexiconApplied
+                    + " lm=" + out.lmApplied
+                    + " reason=" + out.reason
+                    + " ms=" + (SystemClock.elapsedRealtime() - t0));
+        } catch (IllegalArgumentException bad) {
+            String cat = OcrEngine.safeCategory(bad.getClass().getSimpleName()
+                    + (bad.getMessage() == null ? "" : ": " + bad.getMessage()), 120);
+            reply.writeInt(OcrProtocol.STATUS_BAD_INPUT);
+            reply.writeString(cat);
+            Log.w(TAG, "ocr-ipc rescore bad-input: " + cat
+                    + " ms=" + (SystemClock.elapsedRealtime() - t0));
+        } catch (Throwable t) {
+            String cat = OcrEngine.safeCategory(t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : ": " + t.getMessage()), 140);
+            reply.writeInt(OcrProtocol.STATUS_ERROR);
+            reply.writeString(cat);
+            Log.w(TAG, "ocr-ipc rescore failed: " + cat
                     + " ms=" + (SystemClock.elapsedRealtime() - t0));
         } finally {
             finishInFlight();

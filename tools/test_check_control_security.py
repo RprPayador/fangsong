@@ -77,6 +77,7 @@ def _create_isolated_workspace(dest: pathlib.Path) -> pathlib.Path:
     shutil.copy2(REPO_ROOT / "assets/SHA256SUMS", assets_dir / "SHA256SUMS")
     os.symlink(REPO_ROOT / "assets/glyphs.txt", assets_dir / "glyphs.txt")
     os.symlink(REPO_ROOT / "assets/ocr", assets_dir / "ocr")
+    os.symlink(REPO_ROOT / "assets/lm", assets_dir / "lm")
 
     tools_dir = dest / "tools"
     tools_dir.mkdir()
@@ -104,6 +105,9 @@ def _create_synthetic_apk(
     real_entries = {
         "assets/ocr/ppocrv5_mobile_rec.onnx": REPO_ROOT / "assets/ocr/ppocrv5_mobile_rec.onnx",
         "assets/ocr/ppocrv5_dict.txt": REPO_ROOT / "assets/ocr/ppocrv5_dict.txt",
+        "assets/lm/macbert4csc_int8.onnx.gz": REPO_ROOT / "assets/lm/macbert4csc_int8.onnx.gz",
+        "assets/lm/vocab.txt": REPO_ROOT / "assets/lm/vocab.txt",
+        "assets/lm/jieba_cjk_dict.tsv": REPO_ROOT / "assets/lm/jieba_cjk_dict.tsv",
         "lib/arm64-v8a/libonnxruntime.so": REPO_ROOT / "third_party/onnxruntime-android-1.19.2/jni/arm64-v8a/libonnxruntime.so",
         "lib/arm64-v8a/libonnxruntime4j_jni.so": REPO_ROOT / "third_party/onnxruntime-android-1.19.2/jni/arm64-v8a/libonnxruntime4j_jni.so",
         "assets/icons/toolbar_d_light.png": REPO_ROOT / "assets/icons/toolbar_d_light.png",
@@ -721,6 +725,54 @@ class TestCheckControlSecurity(unittest.TestCase):
         self.assertNotEqual(src, mutated)
         target.write_text(mutated, encoding="utf-8")
         self._assert_rejected(r"HostLifecyclePolicy 去重")
+
+    def test_lm_xnnpack_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/LmEngine.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "options.setIntraOpNumThreads(4);",
+            "options.addXnnpack(new java.util.HashMap<String, String>());\n"
+            "                    options.setIntraOpNumThreads(4);",
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"LmEngine must NEVER enable XNNPACK")
+
+    def test_lm_external_storage_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/LmEngine.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            "return base == null ? null : new File(base, MODEL_CACHE_SUBDIR);",
+            'return new File("/sdcard/" + MODEL_CACHE_SUBDIR);',
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"LmEngine must never load or cache models on external storage")
+
+    def test_on_trim_memory_direct_lm_close_rejected(self) -> None:
+        target = self.workspace / "src/com/ruisui/fangsong/OcrService.java"
+        src = target.read_text(encoding="utf-8")
+        mutated = src.replace(
+            'reclaimEngineAsync("trim:" + level);',
+            'if (lmEngine != null) lmEngine.closeModel();\n            reclaimEngineAsync("trim:" + level);',
+            1,
+        )
+        self.assertNotEqual(src, mutated)
+        target.write_text(mutated, encoding="utf-8")
+        self._assert_rejected(r"OcrService\.onTrimMemory/onLowMemory must reclaim LmEngine asynchronously")
+
+    def test_tampered_apk_lm_model_rejected(self) -> None:
+        _create_synthetic_apk(
+            self.workspace,
+            overrides={"assets/lm/macbert4csc_int8.onnx.gz": b"tampered-lm-gz"},
+        )
+        missing_bt = pathlib.Path(self.tmp.name) / "no_aapt_tampered_lm"
+        self._assert_rejected(
+            r"APK asset SHA-256 mismatch for assets/lm/macbert4csc_int8\.onnx\.gz",
+            env_overrides={"ANDROID_BUILD_TOOLS": str(missing_bt)},
+        )
 
 
 if __name__ == "__main__":

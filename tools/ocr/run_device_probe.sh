@@ -159,6 +159,7 @@ javac -encoding UTF-8 -source 8 -target 8 \
     -d "$WORK/classes" \
     "${core_java[@]}" \
     "$ROOT/src/com/ruisui/fangsong/OcrEngine.java" \
+    "$ROOT/src/com/ruisui/fangsong/LmEngine.java" \
     "$ROOT/tools/ocr/OcrDeviceProbe.java"
 rm -rf "$WORK/probe-classes"
 mkdir -p "$WORK/probe-classes/com/ruisui/fangsong"
@@ -172,7 +173,7 @@ java -cp "$R8_JAR" com.android.tools.r8.D8 --lib "$ANDROID_JAR" --min-api 24 \
 
 export ANDROID_DATA="$WORK/data" ANDROID_ROOT=/system
 unset LD_PRELOAD
-probe_args=(--apk "$APK")
+probe_args=(--apk "$APK" --cache-dir "$WORK/lm-cache")
 if [ -n "${PGM:-}" ]; then
     probe_args+=(--pgm "$PGM")
 fi

@@ -78,6 +78,7 @@ import com.ruisui.fangsong.core.OcrPrefetchPlanner;
 import com.ruisui.fangsong.core.OcrPrefetchPolicy;
 import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrTextRefiner;
+import com.ruisui.fangsong.core.PageSemanticContext;
 import com.ruisui.fangsong.core.PageTracker;
 import com.ruisui.fangsong.core.PageTypography;
 import com.ruisui.fangsong.core.PendingBatch;
@@ -688,12 +689,52 @@ public class FangSongModule implements IXposedHookLoadPackage {
             log("ocr: spatial fallback accepted=" + accepted
                     + " category=" + category + " chars=" + chars);
         }
+        @Override public void onRescoreDiagnostic(String hwrTop, String hwrRunnerUp,
+                String ocrTop, float ocrConf, boolean lexiconApplied, boolean lmApplied,
+                float scoreDelta, String reason, String finalText, long elapsedMs) {
+            log("recog-rescore: engine=" + recognizerEngineName
+                    + (recognizerEngineVersion.isEmpty() ? "" : "/" + recognizerEngineVersion)
+                    + " hwr=[" + (hwrTop == null ? "" : hwrTop) + "]"
+                    + (hwrRunnerUp == null || hwrRunnerUp.isEmpty()
+                            ? "" : " runnerUp=[" + hwrRunnerUp + "]")
+                    + " rawOcr=[" + (ocrTop == null ? "" : ocrTop) + "]"
+                    + " ocrConf=" + (Math.round(ocrConf * 100f) / 100f)
+                    + " lexicon=" + lexiconApplied
+                    + " lm=" + lmApplied
+                    + " delta=" + (Math.round(scoreDelta * 100f) / 100f)
+                    + " reason=" + (reason == null ? "" : reason)
+                    + " final=[" + (finalText == null ? "" : finalText) + "]"
+                    + " ms=" + elapsedMs);
+        }
     };
+
+    static final int MAX_HWR_CANDIDATES = 8;
+    static final PageSemanticContext pageSemanticContext = new PageSemanticContext();
+    static final OcrTextRefiner.PageContextProvider PAGE_CONTEXT_PROVIDER =
+            new OcrTextRefiner.PageContextProvider() {
+                @Override public List<String> currentPageTerms() {
+                    return pageSemanticContext.userDictionaryWords(pageTracker.currentGroupId());
+                }
+            };
+    static final ArrayList<Converter.Outcome> selectionPlannedOutcomes =
+            new ArrayList<Converter.Outcome>();
 
     static Object recognizer;
     static Method recClear;
     static Method recAdd;
     static Method recRecognize;
+    static Method recClose;
+    static Method recSetRecognitionMode;
+    static Method recSetUserDictionary;
+    static Object recModeSingleLine;
+    static Object recModeMultiLine;
+    static Boolean lastRecModeMulti;
+    static long lastUserDictGroup;
+    static long lastUserDictVersion = -1L;
+    static String recognizerEngineName = "";
+    static String recognizerEngineVersion = "";
+    static boolean recognizerIsV10;
+    static boolean recognizerPrimaryFallbackDone;
     static Class<?> recResultClass;
     static Method recResultGetCandidates;
     static Method recResultGetStartStrokeIndex;
@@ -1568,7 +1609,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 envFailureLogged = false;
                 if (ocrClient == null) {
                     ocrClient = new OcrRemoteClient(appCtx);
-                    ocrRefiner = new OcrTextRefiner<Object>(ocrClient, OCR_LISTENER);
+                    OcrTextRefiner<Object> r = new OcrTextRefiner<Object>(ocrClient, OCR_LISTENER);
+                    r.setPageContextProvider(PAGE_CONTEXT_PROVIDER);
+                    ocrRefiner = r;
                 }
             } else if (!envFailureLogged && (activityError != null || helperError != null)) {
                 envFailureLogged = true;
@@ -2338,6 +2381,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
             outcome = converter.convertLine(line);
         } finally {
             activeSourcePenName = previousPen;
+        }
+        if (outcome.converted && outcome.text != null && !outcome.text.isEmpty()) {
+            pageSemanticContext.recordConvertedText(
+                    pageTracker.currentGroupId(), outcome.text, null, outcome.extractedTerms);
         }
         if (outcome.converted && lastLayout[0] > 0f) {
             String pn = lastPenName[0];
@@ -4273,6 +4320,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         selectionGroupHasMath = false;
         selectionGroupIsText = false;
         selectionGroupRecognitionContext = null;
+        selectionPlannedOutcomes.clear();
         selectionFormulaBound = selectionBoundsLocked(selected);
         SelectionBatch.Planner<Object> planner = new SelectionBatch.Planner<Object>() {
             @Override public SelectionBatch.Plan<Object> planLine(List<Object> line)
@@ -4290,7 +4338,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
         };
         try {
-            return SelectionBatch.convert(selected, planner, new Geom.BoxOf<Object>() {
+            SelectionBatch.Result<Object> batchResult = SelectionBatch.convert(
+                    selected, planner, new Geom.BoxOf<Object>() {
             @Override public Geom.Box boxOf(Object o) {
                 List<Geom.Point> pts = SamsungBridge.points(o);
                 if (Geom.shapeOf(pts) == null) return null;
@@ -4301,7 +4350,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
             }
         }, PAGE_OPS, observer);
+            if (batchResult.ok && batchResult.removed > 0) {
+                long gid = pageTracker.currentGroupId();
+                for (Converter.Outcome o : selectionPlannedOutcomes) {
+                    if (o != null && o.converted && o.text != null && !o.text.isEmpty()) {
+                        pageSemanticContext.recordConvertedText(gid, o.text, null, o.extractedTerms);
+                    }
+                }
+            }
+            return batchResult;
         } finally {
+            selectionPlannedOutcomes.clear();
             selectionFormulaBound = null;
             selectionGroupRecognitionContext = null;
             selectionGroupIsMath = false;
@@ -4366,7 +4425,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             boolean hwrFailed = false;
             String hwrError = "";
             try {
-                rawRec = recognizeStrokes(new ArrayList<Object>(valid));
+                rawRec = recognizeStrokes(new ArrayList<Object>(valid), rows > 1);
                 if (rawRec != null && rawRec.text != null) reading = rawRec.text;
             } catch (Throwable t) {
                 hwrFailed = true;
@@ -4663,6 +4722,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 if (SamsungBridge.isStroke(o)) kept.add(o);
             }
         }
+        selectionPlannedOutcomes.add(outcome);
         return SelectionBatch.Plan.success(outcome.text, collector.removed,
                 collector.added, kept);
     }
@@ -4955,41 +5015,263 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static Object getRecognizerLocked() throws Exception {
         if (recognizer != null) return recognizer;
         if (appCtx == null) throw new IllegalStateException("no application context");
-        Class<?> rc = Class.forName("com.samsung.android.sdk.pen.recogengine.SpenHwrTextRecognizer", false, hostCl);
-        Constructor<?> ctor = rc.getDeclaredConstructor(Context.class, boolean.class);
-        ctor.setAccessible(true);
-        Object rec = ctor.newInstance(appCtx, false);
-        Method setLang = rc.getMethod("setLanguage", String.class);
+        return initRecognizerLocked(!recognizerPrimaryFallbackDone);
+    }
+
+    private static Object initRecognizerLocked(boolean tryV10) throws Exception {
+        String primaryName = tryV10
+                ? "com.samsung.android.sdk.pen.recogengine.SpenTextRecognizer"
+                : "com.samsung.android.sdk.pen.recogengine.SpenHwrTextRecognizer";
+        Object rec = null;
         try {
-            setLang.invoke(rec, "zh_CN");
-            log("recog language zh_CN");
+            Class<?> rc = Class.forName(primaryName, false, hostCl);
+            rec = instantiateRecognizerLocked(rc, appCtx);
+            String ver = tryV10 ? readRecognizerVersion(rc, rec) : "legacy";
+            configureRecognizerLanguage(rc, rec);
+            configureRecognizerTypePlain(rc, rec);
+            configureRecognizerStrokeMode(rc, rec);
+            resolveRecognitionModes(rc);
+            if (recSetRecognitionMode != null && recModeSingleLine != null) {
+                try {
+                    recSetRecognitionMode.invoke(rec, recModeSingleLine);
+                } catch (Throwable modeErr) {
+                    log("recog: initial setRecognitionMode(SINGLE_LINE) failed: "
+                            + FaultLogPolicy.safeExceptionName(modeErr));
+                }
+            }
+            recSetUserDictionary = findOptionalMethod(rc, "setUserDictionary", List.class);
+            recClear = rc.getMethod("clearStrokes");
+            recRecognize = rc.getMethod("recognize");
+            recAdd = rc.getMethod("addStroke", SamsungBridge.strokeClass());
+            recClose = findOptionalMethod(rc, "close");
+            recognizer = rec;
+            recognizerEngineName = tryV10 ? "SpenTextRecognizer" : "SpenHwrTextRecognizer";
+            recognizerEngineVersion = ver;
+            recognizerIsV10 = tryV10;
+            lastRecModeMulti = null;
+            lastUserDictGroup = 0L;
+            lastUserDictVersion = -1L;
+            recResultClass = null;
+            recResultGetCandidates = null;
+            recResultGetStartStrokeIndex = null;
+            recResultGetEndStrokeIndex = null;
+            log("recog: initialized engine=" + recognizerEngineName
+                    + (ver.isEmpty() ? "" : "/" + ver)
+                    + " modeSupport=" + (recSetRecognitionMode != null)
+                    + " userDictSupport=" + (recSetUserDictionary != null));
+            return rec;
         } catch (Throwable t) {
+            closeRecognizerSilently(rec);
+            resetRecognizerStateLocked();
+            if (tryV10) {
+                recognizerPrimaryFallbackDone = true;
+                log("recog: SpenTextRecognizer unavailable ("
+                        + FaultLogPolicy.safeExceptionName(t)
+                        + "); falling back to SpenHwrTextRecognizer");
+                return initRecognizerLocked(false);
+            }
+            if (t instanceof Exception) throw (Exception) t;
+            throw new IllegalStateException("recognizer init failed", t);
+        }
+    }
+
+    private static Object instantiateRecognizerLocked(Class<?> rc, Context ctx) throws Exception {
+        try {
+            Constructor<?> ctor = rc.getDeclaredConstructor(Context.class, boolean.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(ctx, false);
+        } catch (NoSuchMethodException missingBoolCtor) {
             try {
-                setLang.invoke(rec, "en_US");
-                log("recog language en_US");
-            } catch (Throwable t2) {
-                logT("recog setLanguage", t2);
+                Method factory = rc.getMethod("createSpenRecognizer", Context.class);
+                return factory.invoke(null, ctx);
+            } catch (NoSuchMethodException missingFactory) {
+                Constructor<?> ctor = rc.getDeclaredConstructor(Context.class);
+                ctor.setAccessible(true);
+                return ctor.newInstance(ctx);
             }
         }
-        recClear = rc.getMethod("clearStrokes");
-        recRecognize = rc.getMethod("recognize");
-        recAdd = rc.getMethod("addStroke", SamsungBridge.strokeClass());
-        recognizer = rec;
-        return rec;
+    }
+
+    private static String readRecognizerVersion(Class<?> rc, Object rec) {
+        try {
+            Method m = rc.getMethod("getTextEngineVersion");
+            Object val = m.invoke(rec);
+            return val == null ? "" : String.valueOf(val);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void configureRecognizerLanguage(Class<?> rc, Object rec) {
+        try {
+            Method setLang = rc.getMethod("setLanguage", String.class);
+            try {
+                setLang.invoke(rec, "zh_CN");
+                log("recog language zh_CN");
+            } catch (Throwable t) {
+                try {
+                    setLang.invoke(rec, "en_US");
+                    log("recog language en_US");
+                } catch (Throwable t2) {
+                    logT("recog setLanguage", t2);
+                }
+            }
+        } catch (Throwable t) {
+            logT("recog getMethod(setLanguage)", t);
+        }
+    }
+
+    private static void configureRecognizerTypePlain(Class<?> rc, Object rec) {
+        try {
+            Class<?> typeEnum = Class.forName(rc.getName() + "$RecognitionType", false, rc.getClassLoader());
+            Object plain = enumValueOf(typeEnum, "TEXT_PLAIN");
+            if (plain != null) {
+                rc.getMethod("setRecognitionType", typeEnum).invoke(rec, plain);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void configureRecognizerStrokeMode(Class<?> rc, Object rec) {
+        try {
+            rc.getMethod("setStrokeModeEnabled", boolean.class).invoke(rec, true);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void resolveRecognitionModes(Class<?> rc) {
+        recSetRecognitionMode = null;
+        recModeSingleLine = null;
+        recModeMultiLine = null;
+        try {
+            Class<?> modeEnum = Class.forName(rc.getName() + "$RecognitionMode", false, rc.getClassLoader());
+            Object single = enumValueOf(modeEnum, "SINGLE_LINE");
+            Object multi = enumValueOf(modeEnum, "MULTI_LINE");
+            Method setMode = rc.getMethod("setRecognitionMode", modeEnum);
+            recSetRecognitionMode = setMode;
+            recModeSingleLine = single;
+            recModeMultiLine = multi;
+        } catch (Throwable ignored) {}
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object enumValueOf(Class<?> enumClass, String name) {
+        if (enumClass == null || !enumClass.isEnum()) return null;
+        try {
+            return Enum.valueOf((Class<? extends Enum>) enumClass, name);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method findOptionalMethod(Class<?> rc, String name, Class<?>... params) {
+        try {
+            return rc.getMethod(name, params);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void closeRecognizerSilently(Object rec) {
+        if (rec == null) return;
+        try {
+            Method m = recClose != null ? recClose : findOptionalMethod(rec.getClass(), "close");
+            if (m != null) m.invoke(rec);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void resetRecognizerStateLocked() {
+        recognizer = null;
+        recClear = null;
+        recAdd = null;
+        recRecognize = null;
+        recClose = null;
+        recSetRecognitionMode = null;
+        recSetUserDictionary = null;
+        recModeSingleLine = null;
+        recModeMultiLine = null;
+        lastRecModeMulti = null;
+        lastUserDictGroup = 0L;
+        lastUserDictVersion = -1L;
+        recResultClass = null;
+        recResultGetCandidates = null;
+        recResultGetStartStrokeIndex = null;
+        recResultGetEndStrokeIndex = null;
+    }
+
+    private static void syncRecognizerConfigLocked(Object rec, boolean multiLine) {
+        if (recSetRecognitionMode != null) {
+            Object targetMode = multiLine ? recModeMultiLine : recModeSingleLine;
+            if (targetMode != null
+                    && (lastRecModeMulti == null || lastRecModeMulti.booleanValue() != multiLine)) {
+                try {
+                    recSetRecognitionMode.invoke(rec, targetMode);
+                    lastRecModeMulti = Boolean.valueOf(multiLine);
+                } catch (Throwable modeErr) {
+                    log("recog: setRecognitionMode(" + (multiLine ? "MULTI_LINE" : "SINGLE_LINE")
+                            + ") failed: " + FaultLogPolicy.safeExceptionName(modeErr));
+                }
+            }
+        }
+        if (recSetUserDictionary != null) {
+            long gid = pageTracker.currentGroupId();
+            long ver = pageSemanticContext.versionForPage(gid);
+            if (gid != lastUserDictGroup || ver != lastUserDictVersion) {
+                List<String> dictWords = pageSemanticContext.userDictionaryWords(gid);
+                try {
+                    recSetUserDictionary.invoke(rec, dictWords);
+                    lastUserDictGroup = gid;
+                    lastUserDictVersion = ver;
+                } catch (Throwable udErr) {
+                    log("recog: setUserDictionary failed: "
+                            + FaultLogPolicy.safeExceptionName(udErr));
+                }
+            }
+        }
     }
 
     private static Converter.Recognition recognizeStrokes(List<Object> strokes) throws Exception {
+        return recognizeStrokes(strokes, false);
+    }
+
+    private static Converter.Recognition recognizeStrokes(
+            List<Object> strokes, boolean multiLine) throws Exception {
         Converter.Recognition out = new Converter.Recognition();
         Object rec = getRecognizerLocked();
-        recClear.invoke(rec);
+        Object res;
         int added = 0;
-        for (Object o : strokes) {
-            if (!SamsungBridge.isStroke(o)) continue;
-            recAdd.invoke(rec, o);
-            added++;
+        try {
+            syncRecognizerConfigLocked(rec, multiLine);
+            recClear.invoke(rec);
+            for (Object o : strokes) {
+                if (!SamsungBridge.isStroke(o)) continue;
+                recAdd.invoke(rec, o);
+                added++;
+            }
+            if (added == 0) return out;
+            res = recRecognize.invoke(rec);
+        } catch (Throwable recogErr) {
+            if (recognizerIsV10 && !recognizerPrimaryFallbackDone) {
+                closeRecognizerSilently(rec);
+                resetRecognizerStateLocked();
+                recognizerPrimaryFallbackDone = true;
+                log("recog: SpenTextRecognizer runtime failed ("
+                        + FaultLogPolicy.safeExceptionName(recogErr)
+                        + "); falling back to SpenHwrTextRecognizer");
+                rec = initRecognizerLocked(false);
+                syncRecognizerConfigLocked(rec, multiLine);
+                recClear.invoke(rec);
+                added = 0;
+                for (Object o : strokes) {
+                    if (!SamsungBridge.isStroke(o)) continue;
+                    recAdd.invoke(rec, o);
+                    added++;
+                }
+                if (added == 0) return out;
+                res = recRecognize.invoke(rec);
+            } else {
+                if (recogErr instanceof Exception) throw (Exception) recogErr;
+                throw new IllegalStateException("recognize failed", recogErr);
+            }
         }
-        if (added == 0) return out;
-        Object res = recRecognize.invoke(rec);
         if (res == null) {
             log("recog: null result");
             return out;
@@ -5007,13 +5289,22 @@ public class FangSongModule implements IXposedHookLoadPackage {
             gs = null;
             ge = null;
         }
-        String[] cands = (String[]) getCandidates.invoke(res);
-        if (cands == null) cands = new String[0];
-        if (cands.length > 0 && cands[0] != null) out.text = cands[0];
-        ArrayList<String> topCands = new ArrayList<String>(Math.min(5, cands.length));
-        for (int i = 0; i < cands.length && topCands.size() < 5; i++) {
-            if (cands[i] != null && cands[i].length() > 0) topCands.add(cands[i]);
+        String[] cands = null;
+        try {
+            Object rawCands = getCandidates.invoke(res);
+            if (rawCands instanceof String[]) cands = (String[]) rawCands;
+        } catch (Throwable candErr) {
+            log("recog: getCandidates failed: " + FaultLogPolicy.safeExceptionName(candErr));
         }
+        if (cands == null) cands = new String[0];
+        ArrayList<String> topCands = new ArrayList<String>(Math.min(MAX_HWR_CANDIDATES, cands.length));
+        for (int i = 0; i < cands.length && topCands.size() < MAX_HWR_CANDIDATES; i++) {
+            String c = cands[i];
+            if (c != null && c.length() > 0 && !topCands.contains(c)) {
+                topCands.add(c);
+            }
+        }
+        if (!topCands.isEmpty()) out.text = topCands.get(0);
         out.candidates = topCands.toArray(new String[topCands.size()]);
         if (out.text.length() > 0) {
             int len = out.text.length();
@@ -5051,10 +5342,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " chars=" + len
                         + " err=" + firstIndexErr);
             }
-            log("recog: added=" + added + " textLen=" + out.text.length()
+            String runnerUp = out.candidates.length > 1 ? out.candidates[1] : "";
+            log("recog: engine=" + recognizerEngineName
+                    + (recognizerEngineVersion.isEmpty() ? "" : "/" + recognizerEngineVersion)
+                    + " mode=" + (multiLine ? "MULTI_LINE" : "SINGLE_LINE")
+                    + " added=" + added
+                    + " cands=" + out.candidates.length
+                    + " hwr=[" + out.text + "]"
+                    + (runnerUp.isEmpty() ? "" : " runnerUp=[" + runnerUp + "]")
+                    + " textLen=" + out.text.length()
                     + " mappedChars=" + len);
         } else {
-            log("recog: added=" + added + " textLen=0");
+            log("recog: engine=" + recognizerEngineName
+                    + " mode=" + (multiLine ? "MULTI_LINE" : "SINGLE_LINE")
+                    + " added=" + added + " textLen=0");
         }
         return out;
     }

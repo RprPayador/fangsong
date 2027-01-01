@@ -16,9 +16,11 @@ import com.ruisui.fangsong.core.LineImage;
 import com.ruisui.fangsong.core.OcrClient;
 import com.ruisui.fangsong.core.OcrClientBuffer;
 import com.ruisui.fangsong.core.OcrConnectionState;
+import com.ruisui.fangsong.core.OcrIpcCodec;
 import com.ruisui.fangsong.core.OcrProtocol;
 import com.ruisui.fangsong.core.OcrResponse;
 import com.ruisui.fangsong.core.OcrResult;
+import com.ruisui.fangsong.core.SentenceCandidateRescorer;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -382,6 +384,97 @@ final class OcrRemoteClient implements OcrClient {
         }
     }
 
+    @Override public OcrIpcCodec.RescoreResponse rescore(
+            final OcrIpcCodec.RescoreRequest request, long timeoutMs) {
+        if (request == null || request.baseVisible.isEmpty()) {
+            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_BAD_INPUT, "null-request");
+        }
+        synchronized (lock) {
+            if (connectionState.isClosed()) {
+                return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
+            }
+            OcrIpcCodec.RescoreResponse cached = buffer.getRescoreCache(request.cacheKeyHash);
+            if (cached != null) return cached;
+        }
+        ensureBound();
+        final boolean mainThread = onMainThread();
+        final IBinder b;
+        synchronized (lock) {
+            if (connectionState.isClosed()) {
+                return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
+            }
+            b = connectionState.activeBinder();
+        }
+        if (b == null) {
+            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_UNAVAILABLE,
+                    mainThread ? "main-thread-not-ready" : "not-bound");
+        }
+        long waitMs = timeoutMs > 0 ? timeoutMs : OcrProtocol.REQUEST_TIMEOUT_MS;
+        if (mainThread) {
+            synchronized (lock) {
+                waitMs = buffer.allocateMainThreadWaitMs(waitMs);
+            }
+            if (waitMs > OcrProtocol.MAIN_THREAD_WAIT_MS) {
+                waitMs = OcrProtocol.MAIN_THREAD_WAIT_MS;
+            }
+            if (waitMs <= 0L) {
+                return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_TIMEOUT,
+                        "main-thread-budget-exhausted");
+            }
+        }
+        if (!inFlight.compareAndSet(false, true)) {
+            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
+        }
+        final IBinder target = b;
+        Future<OcrIpcCodec.RescoreResponse> future;
+        try {
+            future = worker.submit(new Callable<OcrIpcCodec.RescoreResponse>() {
+                @Override public OcrIpcCodec.RescoreResponse call() {
+                    try {
+                        OcrIpcCodec.RescoreResponse response = transactRescoreLm(target, request);
+                        if (response != null && response.isOk()) {
+                            synchronized (lock) {
+                                buffer.storeRescoreCache(request.cacheKeyHash, response);
+                            }
+                        }
+                        return response;
+                    } catch (Throwable t) {
+                        handleTransportFailure(target, t);
+                        return OcrIpcCodec.RescoreResponse.failure(
+                                OcrProtocol.STATUS_UNAVAILABLE, t.getClass().getSimpleName());
+                    } finally {
+                        inFlight.set(false);
+                        drainPrefetch();
+                    }
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            inFlight.set(false);
+            return OcrIpcCodec.RescoreResponse.failure(
+                    isClosed() ? OcrProtocol.STATUS_UNAVAILABLE : OcrProtocol.STATUS_BUSY,
+                    isClosed() ? "closed" : "busy");
+        }
+        final long waitStartNanos = System.nanoTime();
+        try {
+            OcrIpcCodec.RescoreResponse res = future.get(waitMs, TimeUnit.MILLISECONDS);
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, 0L);
+            return res;
+        } catch (TimeoutException timeout) {
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, waitMs);
+            Log.w(TAG, "ocr-lm: rescore timeout " + waitMs + "ms");
+            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_TIMEOUT, "timeout");
+        } catch (InterruptedException ie) {
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, 0L);
+            Thread.currentThread().interrupt();
+            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_ERROR, "interrupted");
+        } catch (ExecutionException ee) {
+            if (mainThread) consumeMainThreadBudget(waitStartNanos, 0L);
+            String cause = FaultLogPolicy.safeRootCauseName(ee.getCause(), 36);
+            Log.w(TAG, "ocr-lm: rescore execution failed cause=" + cause);
+            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_ERROR, "execution:" + cause);
+        }
+    }
+
     private void consumeMainThreadBudget(long waitStartNanos, long floorMs) {
         long elapsedMs = Math.max(0L, (System.nanoTime() - waitStartNanos) / 1000000L);
         long consumed = Math.max(floorMs, elapsedMs);
@@ -452,10 +545,51 @@ final class OcrRemoteClient implements OcrClient {
                     reply.readFloatArray(cs);
                     reply.readFloatArray(ce);
                 }
-                return OcrResponse.ok(new OcrResult(text, confidence, cc, cm, cs, ce));
+                char[] topKChars = null;
+                float[] topKProbs = null;
+                int hasTopK = reply.dataAvail() > 0 ? reply.readInt() : 0;
+                if (hasTopK == 1 && n > 0) {
+                    String topKStr = reply.readString();
+                    float[] probs = new float[n * OcrResult.TOP_K];
+                    reply.readFloatArray(probs);
+                    if (OcrIpcCodec.validateTopK(n, topKStr, probs)) {
+                        topKChars = topKStr.toCharArray();
+                        topKProbs = probs;
+                    }
+                }
+                return OcrResponse.ok(new OcrResult(
+                        text, confidence, cc, cm, cs, ce, topKChars, topKProbs));
             }
             String detail = reply.readString();
             return OcrResponse.failure(status, detail);
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    private OcrIpcCodec.RescoreResponse transactRescoreLm(
+            IBinder b, OcrIpcCodec.RescoreRequest request) throws Exception {
+        byte[] payload = OcrIpcCodec.encodeRescoreRequest(request);
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(OcrProtocol.DESCRIPTOR);
+            data.writeByteArray(payload);
+            boolean ok = b.transact(OcrProtocol.TRANSACTION_RESCORE_LM, data, reply, 0);
+            if (!ok) {
+                return OcrIpcCodec.RescoreResponse.failure(
+                        OcrProtocol.STATUS_UNAVAILABLE, "transact");
+            }
+            int status = reply.readInt();
+            if (status == OcrProtocol.STATUS_OK) {
+                byte[] outBytes = reply.createByteArray();
+                SentenceCandidateRescorer.RescoreOutput out =
+                        OcrIpcCodec.decodeRescoreResponse(outBytes);
+                return OcrIpcCodec.RescoreResponse.ok(out);
+            }
+            String detail = reply.readString();
+            return OcrIpcCodec.RescoreResponse.failure(status, detail);
         } finally {
             data.recycle();
             reply.recycle();

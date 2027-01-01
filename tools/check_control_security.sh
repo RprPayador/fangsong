@@ -836,34 +836,95 @@ on_trim_body = method_body(service_src, r"public void onTrimMemory\(int level\)"
 on_low_body = method_body(service_src, r"public void onLowMemory\(\)")
 assert "engine.close()" not in on_trim_body and "engine.close()" not in on_low_body, \
     "OcrService.onTrimMemory/onLowMemory must reclaim asynchronously off the main thread"
+assert "lmEngine.close" not in on_trim_body and "lmEngine.close" not in on_low_body, \
+    "OcrService.onTrimMemory/onLowMemory must reclaim LmEngine asynchronously off the main thread"
 assert "ScheduledThreadPoolExecutor" in service_src and "OcrIdlePolicy" in service_src, \
     "OcrService must schedule background idle unload via OcrIdlePolicy"
 assert "MAX_IMAGE_WIDTH" in service_src and "STATUS_BUSY" in service_src
 assert "inFlight.compareAndSet(false, true)" in service_src
 assert "onTransact" in service_src and "Binder.getCallingUid()" in service_src
+
+# Offline MacBERT4CSC + jieba lexicon security, XNNPACK exclusion, and private cache checks.
+lm_src = read("src/com/ruisui/fangsong/LmEngine.java")
+lm_code = strip_java_comments(lm_src)
+lm_code_n = norm(lm_code)
+assert "Xnnpack" not in lm_code and "addXnnpack" not in lm_code and "XNNPACK" not in lm_code, \
+    "LmEngine must NEVER enable XNNPACK (SIGSEGV under ORT 1.19.2 ARM64 XNNPACK on SM-X900)"
+assert "setIntraOpNumThreads(4)" in lm_code_n and "setInterOpNumThreads(1)" in lm_code_n \
+    and "OptLevel.ALL_OPT" in lm_code_n, \
+    "LmEngine must use CPUExecutionProvider with intraOpNumThreads=4, interOpNumThreads=1, OptLevel.ALL_OPT"
+assert "OcrModelCache.ensureCachedGzipModel(" in lm_code_n, \
+    "LmEngine must stream-verify and decompress model via OcrModelCache.ensureCachedGzipModel"
+assert "OcrProtocol.LM_LEXICON_SHA256.equals(lexSha)" in lm_code_n, \
+    "LmEngine must verify LM_LEXICON_SHA256 before loading lexicon"
+assert "OcrProtocol.LM_VOCAB_SHA256.equals(vocabSha)" in lm_code_n, \
+    "LmEngine must verify LM_VOCAB_SHA256 before loading tokenizer"
+assert "OcrProtocol.LM_MODEL_ONNX_SHA256.equals(verified.sha256)" in lm_code_n, \
+    "LmEngine must verify decompressed LM_MODEL_ONNX_SHA256 before createSession("
+assert lm_code.index("OcrProtocol.LM_VOCAB_SHA256.equals(vocabSha)") < lm_code.index("createSession(") \
+    and lm_code.index("OcrProtocol.LM_MODEL_ONNX_SHA256.equals(verified.sha256)") < lm_code.index("createSession("), \
+    "LmEngine must verify vocab and ONNX SHA-256 before createSession("
+assert "getCodeCacheDir()" in lm_code and "getCacheDir()" in lm_code, \
+    "LmEngine must store decompressed ONNX only in app-private cache"
+for bad_ext in ("getExternalCacheDir", "getExternalFilesDir", "getExternalStorageDirectory", "/sdcard"):
+    assert bad_ext not in lm_code, \
+        "LmEngine must never load or cache models on external storage: " + bad_ext
+for core_lm in ("ChineseLexicon.java", "BertWordPieceTokenizer.java", "SentenceCandidateRescorer.java",
+                "PageSemanticContext.java", "OcrIpcCodec.java", "MaskedLmScorer.java"):
+    core_lm_src = read("src/com/ruisui/fangsong/core/" + core_lm)
+    assert "import android." not in core_lm_src and "import ai.onnxruntime." not in core_lm_src, \
+        f"core/{core_lm} must remain pure Java 8 without Android or ORT imports"
+rescore_body = norm(strip_java_comments(method_body(service_src, r"private boolean handleRescoreLm\(Parcel data, Parcel reply\)")))
+assert "inFlight.compareAndSet(false, true)" in rescore_body and "data.createByteArray()" in rescore_body, \
+    "handleRescoreLm must guard concurrency before reading Parcel byte payload"
+assert rescore_body.index("inFlight.compareAndSet(false, true)") < rescore_body.index("data.createByteArray()"), \
+    "handleRescoreLm must acquire inFlight before createByteArray()"
+assert "OcrIpcCodec.decodeRescoreRequest(payload)" in rescore_body
+assert "TRANSACTION_RESCORE_LM" in service_src
+for primary_tok in ("SpenTextRecognizer", "SpenHwrTextRecognizer", "SINGLE_LINE", "MULTI_LINE",
+                    "setUserDictionary", "PageSemanticContext"):
+    assert primary_tok in module, "HWR primary upgrade missing token in FangSongModule: " + primary_tok
+
 build_src = read("build.sh")
 assert "third_party/onnxruntime-android-1.19.2" in build_src
 assert 'lib/arm64-v8a/libonnxruntime.so' in build_src and 'lib/arm64-v8a/libonnxruntime4j_jni.so' in build_src
 assert "classes.jar" in build_src and "sha256sum -c" in build_src
+assert "assets/lm" in build_src and "SHA256SUMS" in build_src
 # Model/dictionary/ORT bytes must be present and match recorded provenance hashes.
 model_path = root / "assets/ocr/ppocrv5_mobile_rec.onnx"
 dict_path = root / "assets/ocr/ppocrv5_dict.txt"
+lm_model_path = root / "assets/lm/macbert4csc_int8.onnx.gz"
+lm_vocab_path = root / "assets/lm/vocab.txt"
+lm_lex_path = root / "assets/lm/jieba_cjk_dict.tsv"
 assert model_path.is_file() and model_path.stat().st_size == 16534782, "PP-OCRv5 ONNX model missing/wrong size"
 assert sha(model_path) == "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092", "model SHA-256 mismatch"
 assert dict_path.is_file(), "CTC dictionary missing"
 assert sha(dict_path) == "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b", "dict SHA-256 mismatch"
 dict_lines = dict_path.read_text(encoding="utf-8").splitlines()
 assert len(dict_lines) == 18383, "dict entry count mismatch: %d" % len(dict_lines)
+assert lm_model_path.is_file() and lm_model_path.stat().st_size == 59469805, "MacBERT4CSC gz missing/wrong size"
+assert sha(lm_model_path) == "469a9957ee1fbebb5b3be2cc57af9d83e820ea828b3c66b22ba27152b685e9ec", "LM gz SHA-256 mismatch"
+assert lm_vocab_path.is_file() and lm_vocab_path.stat().st_size == 109540, "MacBERT4CSC vocab missing/wrong size"
+assert sha(lm_vocab_path) == "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c", "LM vocab SHA-256 mismatch"
+vocab_lines = lm_vocab_path.read_text(encoding="utf-8").rstrip("\n").split("\n")
+assert len(vocab_lines) == 21128, "LM vocab entry count mismatch: %d" % len(vocab_lines)
+assert lm_lex_path.is_file() and lm_lex_path.stat().st_size == 4238008, "Jieba CJK dict missing/wrong size"
+assert sha(lm_lex_path) == "e3689bba1e28dcad0cdd17670eb6a81915bd3f889840867e3072aad24969622a", "LM lexicon SHA-256 mismatch"
+assert (root / "assets/lm/SHA256SUMS").is_file()
 ort_dir = root / "third_party/onnxruntime-android-1.19.2"
 assert sha(ort_dir / "classes.jar") == "fe4c6cf4a6a944899f0b9769d6735936899097b6a86e5ee28f1f524f7b98adc3"
 assert sha(ort_dir / "jni/arm64-v8a/libonnxruntime.so") == "b414d0bab0f1b1fcaf78423c9a8d9b74e15fb44297605861e8eeada325af7bc5"
 assert sha(ort_dir / "jni/arm64-v8a/libonnxruntime4j_jni.so") == "b1cc22660e96a0a2e0617cbb99e7f5dc1dea33853fe9588ee48319984685b89e"
 assert (ort_dir / "LICENSE").is_file() and (root / "licenses/Apache-2.0.txt").is_file()
+assert (root / "licenses/MIT-jieba.txt").is_file() and (root / "licenses/LM-NOTICE.txt").is_file()
 apk_file = root / "build/fangsong-p0.apk"
 if apk_file.exists():
     expected_apk_assets = (
         ("assets/ocr/ppocrv5_mobile_rec.onnx", model_path, "APK missing OCR model"),
         ("assets/ocr/ppocrv5_dict.txt", dict_path, "APK missing OCR dict"),
+        ("assets/lm/macbert4csc_int8.onnx.gz", lm_model_path, "APK missing LM model"),
+        ("assets/lm/vocab.txt", lm_vocab_path, "APK missing LM vocab"),
+        ("assets/lm/jieba_cjk_dict.tsv", lm_lex_path, "APK missing LM lexicon"),
         ("lib/arm64-v8a/libonnxruntime.so", ort_dir / "jni/arm64-v8a/libonnxruntime.so", "APK missing ARM64 ORT"),
         ("lib/arm64-v8a/libonnxruntime4j_jni.so", ort_dir / "jni/arm64-v8a/libonnxruntime4j_jni.so", "APK missing ARM64 ORT JNI"),
         ("assets/icons/toolbar_d_light.png", root / "assets/icons/toolbar_d_light.png", "APK missing light icon D"),
@@ -893,9 +954,13 @@ if apk_file.exists():
         print("APK OCR contents: model, dict, arm64 ORT and toolbar icons SHA-256 verified (aapt unavailable; xmltree skipped)")
 
 
-# 6h. v116 revision 2: per-character evidence, main-thread safety, pending batch.
-assert "MIN_CHAR_MARGIN = 0.35f" in align_n and "MIN_CHAR_CONFIDENCE = 0.60f" in align_n, \
-    "per-character evidence thresholds must be explicit"
+# 6h. v116 revision 2: per-character evidence, main-thread safety, pending batch (updated for demoted auxiliary OCR + N-best consensus).
+assert "MIN_CHAR_MARGIN = 0.60f" in align_n and "MIN_CHAR_CONFIDENCE = 0.90f" in align_n, \
+    "demoted standalone per-character evidence thresholds must be 0.90f / 0.60f"
+assert "CONSENSUS_MIN_CHAR_CONFIDENCE = 0.45f" in align_n and "CONSENSUS_MIN_CHAR_MARGIN = 0.15f" in align_n, \
+    "N-best consensus thresholds must be explicit"
+assert "no_nbest_corroboration" in align_n and "MAX_NBEST_CANDIDATES = 8" in align_n, \
+    "valid HWR CJK characters must not be overridden without HWR N-best corroboration"
 assert "MIN_LINE_CONFIDENCE = 0.35f" in align_n, \
     "line confidence must only be a coarse floor, not the per-character decision"
 assert "accepted[j] = true" in align_n, "per-character acceptance must be recorded"
@@ -1409,9 +1474,9 @@ assert "onFormulaDecision" in sel_core_src and "onFormulaDecision" in module, \
 assert "selection: formula decision scope=" in module, \
     "r21: bounded formula null reason log missing"
 assert "allowSimpleFormula" in sel_core_src and "reasonOut" in sel_planner_src
-assert "FALLBACK_MIN_LINE_CONFIDENCE = 0.80f" in align_src and \
-       "FALLBACK_MIN_CHAR_CONFIDENCE = 0.80f" in align_src and \
-       "FALLBACK_MIN_CHAR_MARGIN = 0.50f" in align_src, \
+assert "FALLBACK_MIN_LINE_CONFIDENCE = 0.90f" in align_src and \
+       "FALLBACK_MIN_CHAR_CONFIDENCE = 0.90f" in align_src and \
+       "FALLBACK_MIN_CHAR_MARGIN = 0.60f" in align_src, \
     "r21: spatial OCR fallback confidence gates missing"
 assert "spatialFallback(" in align_n and "fallbackOrReject(" in align_n
 for cat in ("not_single_row", "non_cjk", "low_char_confidence", "low_char_margin",
