@@ -60,6 +60,7 @@ import com.ruisui.fangsong.core.SelectionMath;
 import com.ruisui.fangsong.core.SelectionMode;
 import com.ruisui.fangsong.core.SelectionPages;
 import com.ruisui.fangsong.core.SelectionPolicy;
+import com.ruisui.fangsong.core.SelectionRecognitionContext;
 import com.ruisui.fangsong.core.FormulaGate;
 import com.ruisui.fangsong.core.FormulaSizing;
 import com.ruisui.fangsong.core.GlyphPrewarmCoordinator;
@@ -186,6 +187,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static boolean selectionGroupIsText = false;
     /** Selection bounding box: generated formula ink must stay inside it. */
     static Geom.Box selectionFormulaBound = null;
+    /** Per-selection cached recognition context; always cleared in finally. */
+    static SelectionRecognitionContext<Object> selectionGroupRecognitionContext = null;
     static float lastFormulaPenSize = FormulaTracer.DEFAULT_PEN_SIZE;
     static final ArrayList<WeakReference<View>> toolbarButtons =
             new ArrayList<WeakReference<View>>();
@@ -713,12 +716,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     };
     static final SelectionPages.PageObjects PAGE_OBJECTS_OF = new SelectionPages.PageObjects() {
         @Override public List<?> objectsOf(Object pageObj) throws Exception {
-            Method m = (pageClass != null && pageClass.isInstance(pageObj)
-                    && pageGetObjectListMethod != null)
-                    ? pageGetObjectListMethod
-                    : pageObj.getClass().getMethod("getObjectList");
-            Object v = m.invoke(pageObj);
-            return v instanceof List ? (List<?>) v : null;
+            return readPageObjectListLocked(pageObj);
         }
     };
     static final SelectionPages.ObjectKeyOf PAGE_OBJECT_KEY_OF =
@@ -2097,27 +2095,40 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     /**
-     * Re-reads the public object list unconditionally (including after erasures
-     * that shrink the page). Runs with modifying=true so the module's own read
-     * cannot re-enter the snapshot hook.
+     * Reads a page's public object list while holding {@code lock} with
+     * {@code modifying=true} so the module's own reflective call cannot
+     * re-enter the {@code getObjectList()} snapshot hook.
      */
-    private static void refreshLastListForceLocked() {
-        if (page == null) return;
+    private static List<?> readPageObjectListLocked(Object pageObj) throws Exception {
+        if (pageObj == null) return null;
         boolean previous = modifying;
         modifying = true;
         try {
-            Method m = (pageClass != null && pageClass.isInstance(page)
+            Method m = (pageClass != null && pageClass.isInstance(pageObj)
                     && pageGetObjectListMethod != null)
                     ? pageGetObjectListMethod
-                    : page.getClass().getMethod("getObjectList");
-            Object v = m.invoke(page);
-            if (v instanceof List) {
-                lastList = (List<?>) v;
+                    : pageObj.getClass().getMethod("getObjectList");
+            Object v = m.invoke(pageObj);
+            return v instanceof List ? (List<?>) v : null;
+        } finally {
+            modifying = previous;
+        }
+    }
+
+    /**
+     * Re-reads the public object list unconditionally (including after erasures
+     * that shrink the page). Delegates to {@link #readPageObjectListLocked} so
+     * the module's own read cannot re-enter the snapshot hook.
+     */
+    private static void refreshLastListForceLocked() {
+        if (page == null) return;
+        try {
+            List<?> list = readPageObjectListLocked(page);
+            if (list != null) {
+                lastList = list;
             }
         } catch (Throwable t) {
             logT("refreshLastList", t);
-        } finally {
-            modifying = previous;
         }
     }
 
@@ -4071,12 +4082,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         String liveReadError = "";
         if (pageObj != null) {
             try {
-                Method m = (pageClass != null && pageClass.isInstance(pageObj)
-                        && pageGetObjectListMethod != null)
-                        ? pageGetObjectListMethod
-                        : pageObj.getClass().getMethod("getObjectList");
-                Object v = m.invoke(pageObj);
-                if (v instanceof List) live = (List<?>) v;
+                live = readPageObjectListLocked(pageObj);
             } catch (Throwable t) {
                 liveReadFailed = true;
                 liveReadError = FaultLogPolicy.safeExceptionName(t);
@@ -4222,6 +4228,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         selectionGroupIsMath = false;
         selectionGroupHasMath = false;
         selectionGroupIsText = false;
+        selectionGroupRecognitionContext = null;
         selectionFormulaBound = selectionBoundsLocked(selected);
         SelectionBatch.Planner<Object> planner = new SelectionBatch.Planner<Object>() {
             @Override public SelectionBatch.Plan<Object> planLine(List<Object> line)
@@ -4252,6 +4259,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }, PAGE_OPS, observer);
         } finally {
             selectionFormulaBound = null;
+            selectionGroupRecognitionContext = null;
             selectionGroupIsMath = false;
             selectionGroupHasMath = false;
             selectionGroupIsText = false;
@@ -4284,11 +4292,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static SelectionBatch.Plan<Object> planSelectionGroupFormulaLocked(
             List<Object> all) throws Exception {
         if (all == null || all.isEmpty()) return null;
+        ArrayList<Object> valid = new ArrayList<Object>();
         ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
         for (Object o : all) {
             if (!SamsungBridge.isStroke(o)) continue;
             List<Geom.Point> pts = SamsungBridge.points(o);
-            if (Geom.shapeOf(pts) != null) points.add(pts);
+            if (Geom.shapeOf(pts) != null) {
+                valid.add(o);
+                points.add(pts);
+            }
         }
         if (points.isEmpty()) return null;
         SelectionMath.Structure probe = SelectionMath.analyze(points);
@@ -4302,15 +4314,17 @@ public class FangSongModule implements IXposedHookLoadPackage {
         if (mathContext && !strongMath) {
             mathContext = false;
         }
+        SelectionRecognitionContext<Object> groupContext = null;
         // Text-first override: a mostly-CJK reading with a small math cluster is
         // a numbered CJK line, not an expression. HME must not rewrite it.
         if (mathContext) {
             String reading = "";
+            Converter.Recognition rawRec = null;
             boolean hwrFailed = false;
             String hwrError = "";
             try {
-                Converter.Recognition r = recognizeStrokes(new ArrayList<Object>(all));
-                if (r != null && r.text != null) reading = r.text;
+                rawRec = recognizeStrokes(new ArrayList<Object>(valid));
+                if (rawRec != null && rawRec.text != null) reading = rawRec.text;
             } catch (Throwable t) {
                 hwrFailed = true;
                 hwrError = FaultLogPolicy.safeExceptionName(t);
@@ -4319,12 +4333,16 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 selectionGroupHasMath = false;
                 selectionGroupIsMath = false;
                 selectionGroupIsText = false;
+                selectionGroupRecognitionContext = null;
                 log("selection: group hwr failed err=" + hwrError
                         + " objects=" + points.size()
                         + " rows=" + rows
                         + " bound=" + probe.boundCount);
                 return SelectionBatch.Plan.failure("hwr-failed");
             }
+            groupContext = new SelectionRecognitionContext<Object>(
+                    valid, points, probe, Boolean.TRUE, rawRec, true, null, false);
+            selectionGroupRecognitionContext = groupContext;
             boolean textDominant = SelectionMath.textDominantReading(
                     reading, points, probe.protect);
             boolean singleRowText = SelectionMath.singleRowTextLine(reading, points);
@@ -4344,6 +4362,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 mathContext = false;
                 groupTextOverride = true;
             }
+        } else {
+            selectionGroupRecognitionContext = new SelectionRecognitionContext<Object>(
+                    valid, points, probe, Boolean.FALSE, null, false, null, false);
         }
         selectionGroupHasMath = mathContext;
         if (mathContext) {
@@ -4371,10 +4392,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
         String previousPen = activeSourcePenName;
         activeSourcePenName = dominantPenName(all);
         Converter.SelectionOutcome<Object> sel;
+        SelectionRecognitionContext.Slot<Object> refinedSlot =
+                new SelectionRecognitionContext.Slot<Object>();
         try {
-            sel = converter.convertSelectionGroup(all);
+            sel = converter.convertSelectionGroup(all, groupContext, refinedSlot);
         } finally {
             activeSourcePenName = previousPen;
+        }
+        if (refinedSlot.value != null) {
+            selectionGroupRecognitionContext = refinedSlot.value;
         }
         if (sel == null) {
             selectionGroupIsMath = false;
@@ -4533,7 +4559,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         activeSourcePenName = dominantPenName(line);
         Converter.SelectionOutcome<Object> sel;
         try {
-            sel = converter.convertSelectionLine(line, allowFormula, ignoreMathMask);
+            sel = converter.convertSelectionLine(
+                    line, allowFormula, ignoreMathMask, selectionGroupRecognitionContext);
         } finally {
             activeSourcePenName = previousPen;
         }
