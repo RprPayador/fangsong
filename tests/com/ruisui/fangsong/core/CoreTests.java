@@ -131,6 +131,7 @@ public final class CoreTests {
         testSelectionAutoCoexistenceAndToolPolicy();
         testTwoRowChineseInteriorHorizontalsAndFractions();
         testCursiveAndOcrPipelineImprovements();
+        testMixedFormulaUnicodeSymbols();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -12207,6 +12208,304 @@ public final class CoreTests {
             check(!guard.isSuppressedFor(init.groupId),
                     "历史撤销抑制边界：真实用户提交后解除抑制");
         }
+    }
+
+    private static void testMixedFormulaUnicodeSymbols() {
+        MixedFormulaPlanner.GlyphLookup allGlyphs = new MixedFormulaPlanner.GlyphLookup() {
+            public boolean hasGlyph(char ch) { return true; }
+        };
+
+        // 1. 验证单一真值表精确覆盖 13 个 Unicode 数学符号，且不误扩希腊字母/中文标点/ASCII
+        final char[] all13 = new char[]{
+                '\u00d7', // ×
+                '\u00f7', // ÷
+                '\u221a', // √
+                '\u2211', // ∑
+                '\u222b', // ∫
+                '\u2264', // ≤
+                '\u2265', // ≥
+                '\u2260', // ≠
+                '\u00b1', // ±
+                '\u2192', // →
+                '\u2248', // ≈
+                '\u221e', // ∞
+                '\u2202'  // ∂
+        };
+        final char[] strong5 = new char[]{'\u221a', '\u2211', '\u222b', '\u221e', '\u2202'};
+        final char[] operand8 = new char[]{
+                '\u00d7', '\u00f7', '\u2264', '\u2265', '\u2260', '\u00b1', '\u2192', '\u2248'
+        };
+        for (int i = 0; i < all13.length; i++) {
+            char sym = all13[i];
+            check(MixedFormulaPlanner.isUnicodeMathSymbol(sym),
+                    "Unicode 符号真值表应包含符号: " + sym);
+        }
+        check(!MixedFormulaPlanner.isUnicodeMathSymbol('\u03b1'),
+                "Unicode 符号真值表不应包含希腊字母 α");
+        check(!MixedFormulaPlanner.isUnicodeMathSymbol('\uff0c'),
+                "Unicode 符号真值表不应包含全角逗号");
+        check(!MixedFormulaPlanner.isUnicodeMathSymbol('+'),
+                "Unicode 符号真值表不应包含 ASCII 运算符 +");
+
+        // 2. 逐一验证全部 13 个符号带操作数时都能完整进入单一 FORMULA 分段
+        for (int i = 0; i < all13.length; i++) {
+            char sym = all13[i];
+            String text = "求x" + sym + "1";
+            List<MixedFormulaPlanner.Segment> segs = MixedFormulaPlanner.plan(
+                    text, new int[]{0, 1, 2, 3}, new int[]{0, 1, 2, 3},
+                    4, allGlyphs, null);
+            check(segs != null && segs.size() == 2
+                    && segs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                    && segs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                    && segs.get(1).strokeStart == 1 && segs.get(1).strokeEnd == 3
+                    && ("x" + sym + "1").equals(segs.get(1).text),
+                    "13 符号全覆盖分段应产出完整单一 FORMULA: " + text);
+        }
+
+        // 3. 场景一与场景二：纯 Unicode 公式与混合 ASCII+Unicode 公式（含空格合并）
+        final String[] mixedCases = new String[]{
+                "求 2 \u00d7 3",
+                "若 x \u2265 0",
+                "已知 z = \u221ax",
+                "求 x + y \u2265 0",
+                "偏导 \u2202f/\u2202x = 0"
+        };
+        final String[] expectedCjk = new String[]{"求", "若", "已知", "求", "偏导"};
+        final String[] expectedFormula = new String[]{
+                "2\u00d73",
+                "x\u22650",
+                "z=\u221ax",
+                "x+y\u22650",
+                "\u2202f/\u2202x=0"
+        };
+        for (int c = 0; c < mixedCases.length; c++) {
+            String text = mixedCases[c];
+            int n = text.length();
+            int[] st = new int[n];
+            int[] en = new int[n];
+            final List<Geom.Box> boxes = new ArrayList<Geom.Box>();
+            int strokeIdx = 0;
+            int formulaStrokeStart = -1;
+            int formulaStrokeEnd = -1;
+            for (int i = 0; i < n; i++) {
+                char ch = text.charAt(i);
+                if (Character.isWhitespace(ch)) {
+                    st[i] = -1;
+                    en[i] = -1;
+                } else {
+                    st[i] = strokeIdx;
+                    en[i] = strokeIdx;
+                    float x0 = 100f + strokeIdx * 80f;
+                    boxes.add(new Geom.Box(x0, 100f, x0 + 60f, 200f));
+                    if (!Converter.isCjkChar(ch)) {
+                        if (formulaStrokeStart < 0) formulaStrokeStart = strokeIdx;
+                        formulaStrokeEnd = strokeIdx;
+                    }
+                    strokeIdx++;
+                }
+            }
+            MixedFormulaPlanner.BoxLookup lookup = new MixedFormulaPlanner.BoxLookup() {
+                public Geom.Box boxOf(int idx) {
+                    return idx >= 0 && idx < boxes.size() ? boxes.get(idx) : null;
+                }
+            };
+            List<MixedFormulaPlanner.Segment> segs = MixedFormulaPlanner.plan(
+                    text, st, en, strokeIdx, allGlyphs, lookup);
+            check(segs != null && segs.size() == 2,
+                    "混排公式应产出 1 个 CJK 与 1 个完整 FORMULA 分段: " + text);
+            if (segs != null && segs.size() == 2) {
+                checkEq(segs.get(0).kind, MixedFormulaPlanner.Kind.CJK,
+                        "首段应为 CJK: " + text);
+                checkEq(segs.get(0).text, expectedCjk[c],
+                        "首段 CJK 文本应匹配: " + text);
+                checkEq(segs.get(1).kind, MixedFormulaPlanner.Kind.FORMULA,
+                        "次段应为 FORMULA: " + text);
+                checkEq(segs.get(1).text, expectedFormula[c],
+                        "公式分段文本应完整合并: " + text);
+                checkEq(segs.get(1).strokeStart, formulaStrokeStart,
+                        "公式分段起始笔画应覆盖首符号: " + text);
+                checkEq(segs.get(1).strokeEnd, formulaStrokeEnd,
+                        "公式分段结束笔画应覆盖末符号: " + text);
+            }
+        }
+
+        // 4. 场景三：中文文本中的孤立二元/连接符（含“步骤一 → 步骤二”）降级保留原墨迹
+        List<MixedFormulaPlanner.Segment> arrowSegs = MixedFormulaPlanner.plan(
+                "步骤一 \u2192 步骤二",
+                new int[]{0, 1, 2, -1, 3, -1, 4, 5, 6},
+                new int[]{0, 1, 2, -1, 3, -1, 4, 5, 6},
+                7, allGlyphs, null);
+        check(arrowSegs != null && arrowSegs.size() == 2
+                && arrowSegs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                && "步骤一".equals(arrowSegs.get(0).text)
+                && arrowSegs.get(1).kind == MixedFormulaPlanner.Kind.CJK
+                && "步骤二".equals(arrowSegs.get(1).text),
+                "孤立流程箭头“步骤一 → 步骤二”不应生成 FORMULA 分段");
+
+        for (int i = 0; i < operand8.length; i++) {
+            char op = operand8[i];
+            String text = "甲" + op + "乙";
+            List<MixedFormulaPlanner.Segment> loneSegs = MixedFormulaPlanner.plan(
+                    text, new int[]{0, 1, 2}, new int[]{0, 1, 2},
+                    3, allGlyphs, null);
+            check(loneSegs != null && loneSegs.size() == 2
+                    && loneSegs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                    && loneSegs.get(1).kind == MixedFormulaPlanner.Kind.CJK,
+                    "中文正文中的孤立二元符号应降级保留原墨迹: " + text);
+        }
+
+        // 强数学结构/微积分符号（√、∑、∫、∞、∂）即使无字母数字操作数也可作为显式公式证据
+        for (int i = 0; i < strong5.length; i++) {
+            char sym = strong5[i];
+            String text = "求" + sym;
+            List<MixedFormulaPlanner.Segment> strongSegs = MixedFormulaPlanner.plan(
+                    text, new int[]{0, 1}, new int[]{0, 1},
+                    2, allGlyphs, null);
+            check(strongSegs != null && strongSegs.size() == 2
+                    && strongSegs.get(1).kind == MixedFormulaPlanner.Kind.FORMULA
+                    && String.valueOf(sym).equals(strongSegs.get(1).text),
+                    "强数学结构符号应直接认定为显式公式证据: " + text);
+        }
+
+        // 5. formulaSegmentsAllowed == false 保护路径：13 个符号均不得产出 FORMULA 分段
+        for (int i = 0; i < all13.length; i++) {
+            char sym = all13[i];
+            String text = "求x" + sym + "1";
+            List<MixedFormulaPlanner.Segment> disabledSegs = MixedFormulaPlanner.plan(
+                    text, new int[]{0, 1, 2, 3}, new int[]{0, 1, 2, 3},
+                    4, allGlyphs, null, false);
+            check(disabledSegs != null && disabledSegs.size() == 1
+                    && disabledSegs.get(0).kind == MixedFormulaPlanner.Kind.CJK
+                    && "求".equals(disabledSegs.get(0).text),
+                    "禁用公式分段时 Unicode 数学符号不应产出 FORMULA: " + text);
+        }
+
+        // 6. MAX_FORMULA_STROKES 上限保护：超限 Unicode 运算符公式仍返回 null
+        int over = MixedFormulaPlanner.MAX_FORMULA_STROKES + 1;
+        int[] overSt = new int[1 + over];
+        int[] overEn = new int[1 + over];
+        overSt[0] = 0; overEn[0] = 0;
+        StringBuilder overSb = new StringBuilder("求");
+        for (int k = 0; k < over; k++) {
+            overSt[1 + k] = 1 + k;
+            overEn[1 + k] = 1 + k;
+            overSb.append(k % 2 == 0 ? 'x' : '\u00d7');
+        }
+        check(MixedFormulaPlanner.plan(overSb.toString(), overSt, overEn,
+                1 + over, allGlyphs, null) == null,
+                "超过 MAX_FORMULA_STROKES 的 Unicode 公式分段应返回 null");
+
+        // 7. Converter.convertLine 端到端集成测试：验证完整公式单次送入 FormulaFactory.recognizeLatex
+        // (a) 混合公式“已知 z = √x”：2 个 CJK 字（4 笔）+ 4 个公式字符（4 笔）
+        List<Stroke> sqrtStrokes = Arrays.asList(
+                line("c0", 100, 100, 160, 100, 0xFF112233),
+                line("c1", 130, 100, 130, 200, 0xFF112233),
+                line("c2", 180, 100, 240, 100, 0xFF112233),
+                line("c3", 210, 100, 210, 200, 0xFF112233),
+                line("f0", 280, 100, 340, 200, 0xFF112233), // z
+                line("f1", 360, 135, 410, 165, 0xFF112233), // =
+                line("f2", 430, 100, 480, 200, 0xFF112233), // √
+                line("f3", 500, 100, 560, 200, 0xFF112233)); // x
+        Fixture sqrtFx = new Fixture(sqrtStrokes, 0, 1);
+        sqrtFx.recText = "已知 z = \u221ax";
+        sqrtFx.recStart = new int[]{0, 2, -1, 4, -1, 5, -1, 6, 7};
+        sqrtFx.recEnd = new int[]{1, 3, -1, 4, -1, 5, -1, 6, 7};
+        sqrtFx.mixedEnabled = true;
+        sqrtFx.formulaEnabled = true;
+        sqrtFx.latex = "z = \\sqrt{x}";
+        Converter.Outcome sqrtOut = sqrtFx.run();
+        check(sqrtOut.converted && !sqrtOut.failed,
+                "端到端 convertLine “已知 z = √x”应转换成功");
+        checkEq(sqrtOut.text, "已知/z = \\sqrt{x}",
+                "端到端 convertLine “已知 z = √x”输出应包含完整中文与公式");
+        checkEq(countLatexCalls(sqrtFx.calls), 1,
+                "端到端 convertLine “已知 z = √x”应仅调用一次 recognizeLatex");
+        check(sqrtFx.calls.contains("latex:4"),
+                "端到端 convertLine “已知 z = √x”应将全部 4 笔公式一次性送入 recognizeLatex");
+        checkEq(sqrtOut.removed, 8,
+                "端到端 convertLine “已知 z = √x”应完整替换全部 8 笔无残缺遗留");
+
+        // (b) 混合偏导公式“偏导 ∂f/∂x = 0”：2 个 CJK 字（4 笔）+ 7 个公式字符（7 笔）
+        List<Stroke> partialStrokes = Arrays.asList(
+                line("p0", 100, 100, 160, 100, 0xFF112233),
+                line("p1", 130, 100, 130, 200, 0xFF112233),
+                line("p2", 180, 100, 240, 100, 0xFF112233),
+                line("p3", 210, 100, 210, 200, 0xFF112233),
+                line("pf0", 280, 100, 330, 200, 0xFF112233), // ∂
+                line("pf1", 350, 100, 400, 200, 0xFF112233), // f
+                line("pf2", 420, 100, 460, 200, 0xFF112233), // /
+                line("pf3", 480, 100, 530, 200, 0xFF112233), // ∂
+                line("pf4", 550, 100, 600, 200, 0xFF112233), // x
+                line("pf5", 620, 135, 670, 165, 0xFF112233), // =
+                line("pf6", 690, 100, 740, 200, 0xFF112233)); // 0
+        Fixture partialFx = new Fixture(partialStrokes, 0, 1);
+        partialFx.recText = "偏导 \u2202f/\u2202x = 0";
+        partialFx.recStart = new int[]{0, 2, -1, 4, 5, 6, 7, 8, -1, 9, -1, 10};
+        partialFx.recEnd = new int[]{1, 3, -1, 4, 5, 6, 7, 8, -1, 9, -1, 10};
+        partialFx.mixedEnabled = true;
+        partialFx.formulaEnabled = true;
+        partialFx.latex = "\\frac{\\partial f}{\\partial x} = 0";
+        Converter.Outcome partialOut = partialFx.run();
+        check(partialOut.converted && !partialOut.failed,
+                "端到端 convertLine “偏导 ∂f/∂x = 0”应转换成功");
+        checkEq(countLatexCalls(partialFx.calls), 1,
+                "端到端 convertLine “偏导 ∂f/∂x = 0”应仅调用一次 recognizeLatex");
+        check(partialFx.calls.contains("latex:7"),
+                "端到端 convertLine “偏导 ∂f/∂x = 0”应将全部 7 笔公式一次性送入 recognizeLatex");
+        checkEq(partialOut.removed, 11,
+                "端到端 convertLine “偏导 ∂f/∂x = 0”应完整替换全部 11 笔无残缺遗留");
+
+        // (c) 纯 Unicode 运算符公式“求 2 × 3”：1 个 CJK 字（2 笔）+ 3 个公式字符（3 笔）
+        List<Stroke> mulStrokes = Arrays.asList(
+                line("m0", 100, 100, 160, 100, 0xFF112233),
+                line("m1", 130, 100, 130, 200, 0xFF112233),
+                line("mf0", 200, 100, 250, 200, 0xFF112233), // 2
+                line("mf1", 270, 100, 320, 200, 0xFF112233), // ×
+                line("mf2", 340, 100, 390, 200, 0xFF112233)); // 3
+        Fixture mulFx = new Fixture(mulStrokes, 0, 1);
+        mulFx.recText = "求 2 \u00d7 3";
+        mulFx.recStart = new int[]{0, -1, 2, -1, 3, -1, 4};
+        mulFx.recEnd = new int[]{1, -1, 2, -1, 3, -1, 4};
+        mulFx.mixedEnabled = true;
+        mulFx.formulaEnabled = true;
+        mulFx.latex = "2 \\times 3";
+        Converter.Outcome mulOut = mulFx.run();
+        check(mulOut.converted && !mulOut.failed,
+                "端到端 convertLine “求 2 × 3”应转换成功");
+        checkEq(countLatexCalls(mulFx.calls), 1,
+                "端到端 convertLine “求 2 × 3”应仅调用一次 recognizeLatex");
+        check(mulFx.calls.contains("latex:3"),
+                "端到端 convertLine “求 2 × 3”应将全部 3 笔公式一次性送入 recognizeLatex");
+        checkEq(mulOut.removed, 5,
+                "端到端 convertLine “求 2 × 3”应完整替换全部 5 笔");
+
+        // (d) 孤立箭头“步骤一 → 步骤二”：仅转换中文，绝不触发 HME，箭头原墨迹保留
+        Stroke arrowStroke = line("arr", 380, 110, 440, 190, 0xFF112233);
+        List<Stroke> flowStrokes = Arrays.asList(
+                line("fl0", 100, 100, 150, 200, 0xFF112233), // 步
+                line("fl1", 170, 100, 220, 200, 0xFF112233), // 骤
+                line("fl2", 240, 100, 290, 200, 0xFF112233), // 一
+                arrowStroke,                                 // →
+                line("fl3", 480, 100, 530, 200, 0xFF112233), // 步
+                line("fl4", 550, 100, 600, 200, 0xFF112233), // 骤
+                line("fl5", 620, 100, 670, 200, 0xFF112233)); // 二
+        Fixture flowFx = new Fixture(flowStrokes, 0, 0);
+        flowFx.recText = "步骤一 \u2192 步骤二";
+        flowFx.recStart = new int[]{0, 1, 2, -1, 3, -1, 4, 5, 6};
+        flowFx.recEnd = new int[]{0, 1, 2, -1, 3, -1, 4, 5, 6};
+        flowFx.mixedEnabled = true;
+        flowFx.formulaEnabled = true;
+        flowFx.latex = "\\rightarrow";
+        Converter.Outcome flowOut = flowFx.run();
+        check(flowOut.converted && !flowOut.failed,
+                "端到端 convertLine “步骤一 → 步骤二”应正常转换中文");
+        checkEq(countLatexCalls(flowFx.calls), 0,
+                "端到端 convertLine “步骤一 → 步骤二”不应触发 recognizeLatex");
+        checkEq(flowOut.removed, 6,
+                "端到端 convertLine “步骤一 → 步骤二”应仅替换 6 笔中文");
+        check(flowFx.page.objects.contains(arrowStroke)
+                && !flowFx.page.ops.contains("remove:arr"),
+                "端到端 convertLine “步骤一 → 步骤二”应保留孤立箭头原墨迹");
     }
 
     private static void testSelectionAutoCoexistenceAndToolPolicy() {
