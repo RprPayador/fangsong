@@ -139,6 +139,7 @@ public final class CoreTests {
         testMixedFormulaUnicodeSymbols();
         testGuardedPageObjectListReadsPreventReentry();
         testMultiRowMixedBoxSelectionFallback();
+        testHostLifecyclePolicy();
         testNoteListenerProxyHandler();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
@@ -11591,6 +11592,105 @@ public final class CoreTests {
         scribbleGroup.add(line("sc_ref", 110, 110, 170, 165, 0xFF111111).pts);
         check(MarkerFilter.isAnnotation(scribble, scribbleGroup),
                 "MarkerFilter: high-reversal scribble detected as annotation");
+    }
+
+    private static void testHostLifecyclePolicy() {
+        // 1. 宿主主进程与子进程、空值、非宿主包名过滤
+        check(HostLifecyclePolicy.isHostMainProcess(
+                        ControlProtocol.NOTES_PACKAGE, ControlProtocol.NOTES_PACKAGE),
+                "HostLifecyclePolicy: 应允许三星笔记主进程附着");
+        check(!HostLifecyclePolicy.isHostMainProcess(
+                        ControlProtocol.NOTES_PACKAGE, ControlProtocol.NOTES_PACKAGE + ":remote"),
+                "HostLifecyclePolicy: 应拒绝带冒号后缀的后台子进程");
+        check(!HostLifecyclePolicy.isHostMainProcess(
+                        ControlProtocol.NOTES_PACKAGE, ControlProtocol.NOTES_PACKAGE + ":sync"),
+                "HostLifecyclePolicy: 应拒绝 sync 后台子进程");
+        check(!HostLifecyclePolicy.isHostMainProcess(ControlProtocol.NOTES_PACKAGE, null),
+                "HostLifecyclePolicy: 应拒绝 null 进程名");
+        check(!HostLifecyclePolicy.isHostMainProcess(ControlProtocol.NOTES_PACKAGE, ""),
+                "HostLifecyclePolicy: 应拒绝空字符串进程名");
+        check(!HostLifecyclePolicy.isHostMainProcess("com.ruisui.fangsong", "com.ruisui.fangsong"),
+                "HostLifecyclePolicy: 应拒绝模块自身包名");
+        check(!HostLifecyclePolicy.isHostMainProcess("com.ruisui.fangsong", ControlProtocol.NOTES_PACKAGE),
+                "HostLifecyclePolicy: 包名非宿主时即使进程名一致也应拒绝");
+        check(!HostLifecyclePolicy.isHostMainProcess(null, ControlProtocol.NOTES_PACKAGE),
+                "HostLifecyclePolicy: 应拒绝 null 包名");
+        check(!HostLifecyclePolicy.isHostMainProcess(null, null),
+                "HostLifecyclePolicy: 应拒绝包名与进程名均为 null");
+
+        // 2. 非法重试上限校验
+        expectIae(new Runnable() {
+            @Override public void run() { new HostLifecyclePolicy(0); }
+        }, "HostLifecyclePolicy: retryLimit=0 应抛出 IllegalArgumentException");
+        expectIae(new Runnable() {
+            @Override public void run() { new HostLifecyclePolicy(-3); }
+        }, "HostLifecyclePolicy: 负 retryLimit 应抛出 IllegalArgumentException");
+
+        // 3. 重复入口幂等（桥接与钩子状态转换）
+        HostLifecyclePolicy policy = new HostLifecyclePolicy(3);
+        checkEq(policy.retryLimit(), 3, "HostLifecyclePolicy: retryLimit 应保留构造参数");
+        check(policy.shouldInitBridge(), "HostLifecyclePolicy: 初始状态应需要初始化桥接");
+        check(!policy.isBridgeInitialized(), "HostLifecyclePolicy: 初始桥接未就绪");
+        check(!policy.shouldInstallHooks(), "HostLifecyclePolicy: 桥接未就绪前不应安装钩子");
+        check(!policy.isHooksInstalled(), "HostLifecyclePolicy: 初始钩子未安装");
+
+        // 桥接成功后再进入钩子安装；若钩子首次失败（未标记），重入仍可补装钩子而不重跑桥接
+        policy.markBridgeInitialized();
+        check(!policy.shouldInitBridge(), "HostLifecyclePolicy: 桥接就绪后重入应跳过桥接初始化");
+        check(policy.isBridgeInitialized(), "HostLifecyclePolicy: 桥接已标记就绪");
+        check(policy.shouldInstallHooks(), "HostLifecyclePolicy: 桥接就绪后应允许安装钩子");
+
+        // 钩子安装成功后，后续重复入口全部跳过
+        policy.markHooksInstalled();
+        check(!policy.shouldInitBridge(), "HostLifecyclePolicy: 钩子安装后重入仍应跳过桥接");
+        check(!policy.shouldInstallHooks(), "HostLifecyclePolicy: 钩子安装后重入应跳过重复挂钩");
+        check(policy.isHooksInstalled(), "HostLifecyclePolicy: 钩子已标记安装完成");
+
+        // 4. reg == false 时持续重试（不因外部上下文或配置已加载而提前退出）与并发去重
+        checkEq(policy.requestInitRetry(false), HostLifecyclePolicy.RetryDecision.SCHEDULE,
+                "HostLifecyclePolicy: 第 1 次未注册请求应允许调度重试");
+        check(policy.isRetryPending(), "HostLifecyclePolicy: 调度后应置位待执行标记");
+        checkEq(policy.retryCount(), 1, "HostLifecyclePolicy: 第 1 次调度后计数应为 1");
+
+        // 并发调用在途期间应去重且不递增重试计数
+        checkEq(policy.requestInitRetry(false), HostLifecyclePolicy.RetryDecision.ALREADY_PENDING,
+                "HostLifecyclePolicy: 在途期间并发请求应去重返回 ALREADY_PENDING");
+        check(policy.isRetryPending(), "HostLifecyclePolicy: 去重后仍保持待执行标记");
+        checkEq(policy.retryCount(), 1, "HostLifecyclePolicy: 并发去重不应递增重试计数");
+
+        // 5. 延迟任务实际运行时清除待执行标记，允许下一次重试
+        policy.onInitRetryRun();
+        check(!policy.isRetryPending(), "HostLifecyclePolicy: 任务运行后应清除待执行标记");
+        checkEq(policy.requestInitRetry(false), HostLifecyclePolicy.RetryDecision.SCHEDULE,
+                "HostLifecyclePolicy: 第 2 次未注册请求应允许继续调度");
+        checkEq(policy.retryCount(), 2, "HostLifecyclePolicy: 第 2 次调度后计数应为 2");
+
+        // 6. 调度抛异常/入队失败时回滚待执行标记，避免后续永久卡死
+        policy.onInitRetryScheduleFailed();
+        check(!policy.isRetryPending(), "HostLifecyclePolicy: 调度失败后应回滚待执行标记");
+        checkEq(policy.requestInitRetry(false), HostLifecyclePolicy.RetryDecision.SCHEDULE,
+                "HostLifecyclePolicy: 回滚后第 3 次请求应可重新调度");
+        checkEq(policy.retryCount(), 3, "HostLifecyclePolicy: 第 3 次调度后计数应达到上限 3");
+
+        // 7. 达到重试上限后 fail-closed 停止调度
+        policy.onInitRetryRun();
+        checkEq(policy.requestInitRetry(false), HostLifecyclePolicy.RetryDecision.LIMIT_REACHED,
+                "HostLifecyclePolicy: 达到重试上限后应返回 LIMIT_REACHED");
+        check(!policy.isRetryPending(), "HostLifecyclePolicy: 达上限后不应置位待执行标记");
+        checkEq(policy.retryCount(), 3, "HostLifecyclePolicy: 达上限后计数不应继续增长");
+
+        // 8. 接收器注册成功后清零重试计数与待执行标记
+        checkEq(policy.requestInitRetry(true), HostLifecyclePolicy.RetryDecision.ALREADY_REGISTERED,
+                "HostLifecyclePolicy: reg=true 时应返回 ALREADY_REGISTERED");
+        checkEq(policy.retryCount(), 0, "HostLifecyclePolicy: reg=true 后应清零重试计数");
+        check(!policy.isRetryPending(), "HostLifecyclePolicy: reg=true 后应清除待执行标记");
+
+        // 验证 onReceiverRegistered 也可直接清零在途状态
+        checkEq(policy.requestInitRetry(false), HostLifecyclePolicy.RetryDecision.SCHEDULE,
+                "HostLifecyclePolicy: 清零后若再次未注册应可重新调度");
+        policy.onReceiverRegistered();
+        checkEq(policy.retryCount(), 0, "HostLifecyclePolicy: onReceiverRegistered 应清零计数");
+        check(!policy.isRetryPending(), "HostLifecyclePolicy: onReceiverRegistered 应清除待执行标记");
     }
 
     private static final class TestCollectingOps implements Replacement.PageOps<Stroke> {

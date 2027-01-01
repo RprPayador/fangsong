@@ -266,16 +266,44 @@ for bad in ("WPage_", "addstroke", "tryconvert", "inktest", "redall",
     assert bad not in module, "forbidden scope token in module: " + bad
 
 # 4. Notes-only lifecycle: early control init and no framework hook.
+lifecycle_src = read("src/com/ruisui/fangsong/core/HostLifecyclePolicy.java")
+lifecycle_n = norm(lifecycle_src)
+assert "ControlProtocol.NOTES_PACKAGE.equals(packageName)" in lifecycle_n \
+    and "ControlProtocol.NOTES_PACKAGE.equals(processName)" in lifecycle_n, \
+    "HostLifecyclePolicy 必须精确校验包名与进程名均为三星笔记主进程"
+assert "retryPending" in lifecycle_n and "LIMIT_REACHED" in lifecycle_n, \
+    "HostLifecyclePolicy 必须包含待执行重试去重标记与上限决策"
+
 load_body = norm(method_body(module, r"public void handleLoadPackage\(XC_LoadPackage\.LoadPackageParam lp\)"))
 assert "if (lp == null) return;" in load_body
 assert "!HOST_PACKAGE.equals(lp.packageName)" in load_body
 assert "ignore module package" in load_body and "no Samsung hooks" in load_body
+assert "HostLifecyclePolicy.isHostMainProcess(lp.packageName, lp.processName)" in load_body, \
+    "handleLoadPackage 必须按 lp.processName 过滤三星笔记后台子进程"
 assert 'log("handleLoadPackage Notes v" + VERSION)' in load_body
 assert load_body.index("!HOST_PACKAGE.equals(lp.packageName)") < load_body.index("SamsungBridge.init")
 assert load_body.index("HOST_PACKAGE.equals(lp.packageName)") < load_body.index("ensureEnvironmentLocked()")
+assert load_body.index("lp.processName") < load_body.index("ensureEnvironmentLocked()"), \
+    "handleLoadPackage 的 lp.processName 主进程过滤必须先于 ensureEnvironmentLocked()"
+assert load_body.index("lp.processName") < load_body.index("SamsungBridge.init"), \
+    "handleLoadPackage 的 lp.processName 主进程过滤必须先于 SamsungBridge.init"
+assert load_body.index("lp.processName") < load_body.index("installHook"), \
+    "handleLoadPackage 的 lp.processName 主进程过滤必须先于 installHook"
 assert load_body.index("ensureEnvironmentLocked()") < load_body.index("installHook")
 assert load_body.index("regReceiverLocked()") < load_body.index("installHook")
 assert "scheduleInitRetryLocked()" in load_body
+assert "hostLifecycle.shouldInitBridge()" in load_body \
+    and "hostLifecycle.shouldInstallHooks()" in load_body, \
+    "handleLoadPackage 必须对桥接初始化与钩子安装提供入口幂等保护"
+assert "synchronized (lock)" in load_body \
+    and load_body.index("synchronized (lock)") < load_body.index("SamsungBridge.init") \
+    and load_body.index("synchronized (lock)") < load_body.index("installHook"), \
+    "handleLoadPackage 必须在 synchronized (lock) 内保护桥接与钩子安装"
+
+bridge_init_body = norm(method_body(bridge_src, r"static synchronized void init\(ClassLoader cl\)"))
+for nulled_field in ("objectIdMethod = null;", "strokeConstructor = null;", "strokeGetPointsMethod = null;"):
+    assert nulled_field not in bridge_init_body, \
+        f"SamsungBridge.init 不得在解析前将静态反射字段置空: {nulled_field}"
 
 env_body = norm(method_body(module, r"private static void ensureEnvironmentLocked\(\)"))
 assert "ActivityThread" in env_body and "currentApplication" in env_body
@@ -289,11 +317,21 @@ retry_body = norm(method_body(module, r"private static void scheduleInitRetryLoc
 assert "INIT_RETRY_LIMIT" in retry_body and "postDelayed" in retry_body
 assert "Looper.getMainLooper()" in retry_body
 assert "ensureEnvironmentLocked()" in retry_body and "regReceiverLocked()" in retry_body
+assert "appCtx != null && settingsLoaded" not in retry_body, \
+    "scheduleInitRetryLocked 不得因 appCtx != null && settingsLoaded 在 reg==false 时提前退出"
+assert "hostLifecycle.requestInitRetry(reg)" in retry_body \
+    and "hostLifecycle.onInitRetryRun()" in retry_body \
+    and "hostLifecycle.onInitRetryScheduleFailed()" in retry_body, \
+    "scheduleInitRetryLocked 必须通过 HostLifecyclePolicy 去重并在运行/异常时清除待执行标记"
 
 # 5. Empty-list snapshot still initializes and PageTracker resolves wrapper aliases.
 page_body = norm(method_body(module, r"private static void onPageObjects\(XC_MethodHook\.MethodHookParam p\)"))
 assert "ensureEnvironmentLocked()" in page_body
 assert "if (!reg) regReceiverLocked()" in page_body
+assert "if (!reg && appCtx == null) scheduleInitRetryLocked()" not in page_body, \
+    "onPageObjects 不得仅在 appCtx == null 时才触发初始化重试"
+assert "if (!reg) scheduleInitRetryLocked()" in page_body, \
+    "onPageObjects 必须在 !reg 时触发去重初始化重试"
 assert page_body.index("ensureEnvironmentLocked()") < page_body.index("instanceof List")
 assert page_body.index("if (!reg) regReceiverLocked()") < page_body.index("instanceof List")
 assert "if (list.isEmpty()) return;" not in page_body, "empty list must not bypass registration/baseline"
@@ -2043,5 +2081,5 @@ for prim_type in ("boolean.class", "byte.class", "short.class", "char.class",
     assert prim_type in proxy_handler_n, \
         f"NoteListenerProxyHandler.defaultReturnValue 缺少基本类型兜底: {prim_type}"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine, guarded_page_object_list_reads, note_listener_proxy_handler (source/static only)")
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, host_main_process_and_retry_policy, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, popup_reposition_and_toolbar_size_sync, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation, ocr_connection_state_machine, guarded_page_object_list_reads, note_listener_proxy_handler (source/static only)")
 PY
