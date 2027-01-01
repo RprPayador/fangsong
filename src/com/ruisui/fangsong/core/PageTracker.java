@@ -282,19 +282,24 @@ public final class PageTracker {
             return new Decision(true, true, true, autoEnabled, baseline, lastSeen,
                     currentGroupId, wrapper, "append-baseline-" + newObjectIndex);
         }
+        boolean baselineReanchored = false;
         if (baseline < 0) baseline = newObjectIndex;
         else if (baseline > newObjectIndex) {
             // 页面实际对象数已低于旧基线（如擦除未命中移除事件），
             // 重锚至真实追加前对象数，防止新笔迹被旧基线吞入。
             baseline = newObjectIndex;
             contentKeys.clear();
+            baselineReanchored = true;
         }
-        if (totalCount <= lastSeen) {
+        boolean shrunkBeforeAppend = totalCount < lastSeen;
+        if (shrunkBeforeAppend) {
             // 同页未低于基线但先缩小再追加时，旧对象键快照已过期，需同步 lastSeen。
             contentKeys.clear();
         }
+        boolean grew = totalCount > lastSeen;
         lastSeen = totalCount;
-        boolean schedule = autoEnabled && totalCount > baseline;
+        boolean schedule = autoEnabled && totalCount > baseline
+                && (grew || shrunkBeforeAppend || baselineReanchored);
         authoritative = true;
         setActivePage(wrapper);
         addAlias(wrapper, id, runtimeHandle);
