@@ -149,15 +149,21 @@ public final class FormulaGate {
                 } else if ("frac".equals(cmd)) {
                     int d = skipSpaces(s, after);
                     if (d >= s.length() || s.charAt(d) != '{') return false;
-                    int second = skipBraceGroup(s, d);
+                    int second = skipBraceGroup(s, d, braceDepth);
                     if (second < 0) return false;
                     int d2 = skipSpaces(s, second);
                     if (d2 >= s.length() || s.charAt(d2) != '{') return false;
-                    if (skipBraceGroup(s, d2) < 0) return false;
+                    if (skipBraceGroup(s, d2, braceDepth) < 0) return false;
                 } else if ("sqrt".equals(cmd)) {
                     int d = skipSpaces(s, after);
+                    // 允许在必选 {...} 前携带一个非空且配对的可选 [...] 根次分组
+                    if (d < s.length() && s.charAt(d) == '[') {
+                        int afterBracket = skipBracketGroup(s, d);
+                        if (afterBracket < 0) return false;
+                        d = skipSpaces(s, afterBracket);
+                    }
                     if (d >= s.length() || s.charAt(d) != '{') return false;
-                    if (skipBraceGroup(s, d) < 0) return false;
+                    if (skipBraceGroup(s, d, braceDepth) < 0) return false;
                 }
                 i = after;
                 continue;
@@ -217,16 +223,50 @@ public final class FormulaGate {
         return i;
     }
 
-    /** Returns the index just past a balanced {...} group starting at i, or -1. */
-    private static int skipBraceGroup(String s, int i) {
+    /** 跳过从 i 开始的配对 {...} 分组（忽略反斜杠转义并校验嵌套深度），返回分组后索引或 -1。 */
+    private static int skipBraceGroup(String s, int i, int baseDepth) {
         if (i >= s.length() || s.charAt(i) != '{') return -1;
         int depth = 0;
         for (int j = i; j < s.length(); j++) {
             char c = s.charAt(j);
-            if (c == '{') depth++;
-            else if (c == '}') {
+            if (c == '\\') {
+                if (j + 1 >= s.length()) return -1;
+                j++;
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+                if (baseDepth + depth > MAX_BRACE_DEPTH) return -1;
+            } else if (c == '}') {
                 depth--;
                 if (depth == 0) return j + 1;
+            }
+        }
+        return -1;
+    }
+
+    /** 跳过从 i 开始的非空且配对的 [...] 可选根次分组（忽略反斜杠转义），返回分组后索引或 -1。 */
+    private static int skipBracketGroup(String s, int i) {
+        if (i >= s.length() || s.charAt(i) != '[') return -1;
+        int depth = 0;
+        boolean hasNonSpace = false;
+        for (int j = i; j < s.length(); j++) {
+            char c = s.charAt(j);
+            if (c == '\\') {
+                if (j + 1 >= s.length()) return -1;
+                hasNonSpace = true;
+                j++;
+                continue;
+            }
+            if (c == '[') {
+                depth++;
+                if (depth > MAX_BRACE_DEPTH) return -1;
+                if (depth > 1) hasNonSpace = true;
+            } else if (c == ']') {
+                depth--;
+                if (depth == 0) return hasNonSpace ? j + 1 : -1;
+            } else if (c != ' ' && c != '\t') {
+                hasNonSpace = true;
             }
         }
         return -1;
