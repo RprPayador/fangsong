@@ -1,13 +1,21 @@
 package com.ruisui.fangsong.core;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermission;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Host-JVM tests for the pure core (no Android framework required). */
 public final class CoreTests {
@@ -115,6 +123,9 @@ public final class CoreTests {
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
         testMarkerFilterScaleAndGlyphAspect();
+        testOcrScratchBufferReuseAndEquivalence();
+        testOcrModelCacheStreamingVerification();
+        testOcrIdlePolicyStateMachine();
         testSpatialGroupsLeadingDotGuard();
         testAuthoritativeBaselineShrinkAndPartialErase();
         if (failed > 0) {
@@ -11568,6 +11579,291 @@ public final class CoreTests {
         scribbleGroup.add(line("sc_ref", 110, 110, 170, 165, 0xFF111111).pts);
         check(MarkerFilter.isAnnotation(scribble, scribbleGroup),
                 "MarkerFilter: high-reversal scribble detected as annotation");
+    }
+
+    private static void testOcrScratchBufferReuseAndEquivalence() {
+        OcrScratchBuffer scratch = new OcrScratchBuffer();
+        int[][] dims = new int[][]{
+                {64, 48},
+                {1024, 112},
+                {40, 120},
+                {2048, 160},
+                {64, 48},
+                {300, 96}
+        };
+        float[] peakHorizRef = null;
+        FloatBuffer peakDirectRef = null;
+        for (int idx = 0; idx < dims.length; idx++) {
+            int w = dims[idx][0];
+            int h = dims[idx][1];
+            byte[] gray = new byte[w * h];
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    gray[y * w + x] = (byte) ((x * 37 + y * 17 + idx * 53) & 0xff);
+                }
+            }
+            int rw = OcrPreprocessor.resizedWidth(w, h);
+            int expectedElems = OcrPreprocessor.inputElementCount(rw);
+            float[] baseline = OcrPreprocessor.preprocess(gray, w, h, rw);
+            FloatBuffer reused = OcrPreprocessor.preprocess(gray, w, h, rw, scratch);
+            check(reused.isDirect(), "preprocess scratch: FloatBuffer isDirect (" + w + "x" + h + ")");
+            checkEq(reused.order(), ByteOrder.nativeOrder(),
+                    "preprocess scratch: native byte order (" + w + "x" + h + ")");
+            checkEq(reused.position(), 0, "preprocess scratch: position=0 (" + w + "x" + h + ")");
+            checkEq(reused.limit(), expectedElems,
+                    "preprocess scratch: limit matches element count (" + w + "x" + h + ")");
+            checkEq(baseline.length, expectedElems,
+                    "preprocess scratch: baseline length matches (" + w + "x" + h + ")");
+            boolean exactMatch = true;
+            for (int i = 0; i < expectedElems; i++) {
+                if (Float.floatToRawIntBits(reused.get(i)) != Float.floatToRawIntBits(baseline[i])) {
+                    exactMatch = false;
+                    break;
+                }
+            }
+            check(exactMatch, "preprocess scratch: bit-exact equivalence with baseline (" + w + "x" + h + ")");
+            if (w == 2048 && h == 160) {
+                peakHorizRef = scratch.horiz(h * rw);
+                peakDirectRef = reused;
+            } else if (idx > 3) {
+                check(scratch.horiz(h * rw) == peakHorizRef,
+                        "preprocess scratch: horiz array reused after peak (" + w + "x" + h + ")");
+                check(reused == peakDirectRef,
+                        "preprocess scratch: direct FloatBuffer reused after peak (" + w + "x" + h + ")");
+            }
+        }
+
+        // CTC decoder reuse across varying class counts (grow then shrink).
+        List<String> dictSmall = Arrays.asList("甲", "乙", "丙");
+        List<String> dictLarge = Arrays.asList("一", "二", "三", "四", "五", "六", "七", "八");
+        int[][] ctcCases = new int[][]{
+                {6, dictSmall.size() + 2},
+                {10, dictLarge.size() + 2},
+                {8, dictSmall.size() + 2}
+        };
+        float[] peakFrameRef = null;
+        for (int ci = 0; ci < ctcCases.length; ci++) {
+            int T = ctcCases[ci][0];
+            int C = ctcCases[ci][1];
+            List<String> dict = (C == dictSmall.size() + 2) ? dictSmall : dictLarge;
+            float[] logits = new float[T * C];
+            for (int t = 0; t < T; t++) {
+                for (int c = 0; c < C; c++) {
+                    logits[t * C + c] = 0.02f * ((t + c) % 5);
+                }
+                int winner = (t % 2 == 0) ? 0 : (1 + (t % (C - 1)));
+                logits[t * C + winner] = 0.91f - 0.01f * t;
+            }
+            FloatBuffer fb = ByteBuffer.allocateDirect(logits.length * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            fb.put(logits);
+            fb.flip();
+            OcrResult expected = OcrCtcDecoder.decode(fb, T, C, dict);
+            OcrResult actual = OcrCtcDecoder.decode(fb, T, C, dict, scratch);
+            checkEq(actual.text, expected.text, "ctc scratch: text matches case " + ci);
+            checkEq(Float.floatToRawIntBits(actual.confidence),
+                    Float.floatToRawIntBits(expected.confidence),
+                    "ctc scratch: confidence bit-exact case " + ci);
+            check(Arrays.equals(actual.charConfidence, expected.charConfidence),
+                    "ctc scratch: charConfidence matches case " + ci);
+            check(Arrays.equals(actual.charMargin, expected.charMargin),
+                    "ctc scratch: charMargin matches case " + ci);
+            check(Arrays.equals(actual.charStartX, expected.charStartX),
+                    "ctc scratch: charStartX matches case " + ci);
+            check(Arrays.equals(actual.charEndX, expected.charEndX),
+                    "ctc scratch: charEndX matches case " + ci);
+            if (ci == 1) {
+                peakFrameRef = scratch.ctcFrame(C);
+            } else if (ci == 2) {
+                check(scratch.ctcFrame(C) == peakFrameRef,
+                        "ctc scratch: frame array reused when shrinking classes");
+            }
+        }
+
+        // clear() releases all scratch buffers.
+        scratch.clear();
+        checkEq(scratch.horizCapacity(), 0, "scratch.clear: horiz released");
+        checkEq(scratch.ctcFrameCapacity(), 0, "scratch.clear: ctcFrame released");
+        checkEq(scratch.directInputCapacity(), 0, "scratch.clear: directInput released");
+
+        // Null scratch guard.
+        expectIae(new Runnable() {
+            @Override public void run() {
+                OcrPreprocessor.preprocess(new byte[64 * 48], 64, 48, 48, null);
+            }
+        }, "preprocess rejects null scratch");
+        expectIae(new Runnable() {
+            @Override public void run() {
+                OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 1, 5, Arrays.asList("a", "b", "c"), null);
+            }
+        }, "decode rejects null scratch");
+    }
+
+    private static void testOcrModelCacheStreamingVerification() {
+        File tmpRoot = new File(System.getProperty("java.io.tmpdir"),
+                "fangsong-model-cache-test-" + System.nanoTime());
+        try {
+            // Create synthetic multi-chunk (> 8 KiB) model payload.
+            final byte[] payload = new byte[OcrModelCache.STREAM_BUFFER_BYTES * 3 + 123];
+            for (int i = 0; i < payload.length; i++) {
+                payload[i] = (byte) ((i * 31 + 7) & 0xff);
+            }
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            final String expectedSha = OcrModelCache.toHex(md.digest(payload));
+            final int[] openCount = new int[]{0};
+            OcrModelCache.StreamOpener opener = new OcrModelCache.StreamOpener() {
+                @Override public InputStream open() {
+                    openCount[0]++;
+                    return new ByteArrayInputStream(payload);
+                }
+            };
+
+            // 1. Cold extract: streams once, creates read-only file inside cache dir.
+            OcrModelCache.VerifiedModel first = OcrModelCache.ensureCachedModel(
+                    tmpRoot, "model.onnx", payload.length, expectedSha, opener);
+            check(!first.cacheHit, "model cache: first load is cache miss");
+            checkEq(openCount[0], 1, "model cache: opener invoked once on cold extract");
+            checkEq(first.sha256, expectedSha, "model cache: sha256 matches");
+            checkEq(first.byteCount, (long) payload.length, "model cache: byte count matches");
+            check(isReadOnlyFile(first.file),
+                    "model cache: cached file exists and is read-only");
+            check(first.canonicalPath.startsWith(tmpRoot.getCanonicalPath() + File.separator),
+                    "model cache: canonical path contained in private dir");
+
+            // 2. Warm hit: verifies existing file without calling opener again.
+            OcrModelCache.VerifiedModel second = OcrModelCache.ensureCachedModel(
+                    tmpRoot, "model.onnx", payload.length, expectedSha, opener);
+            check(second.cacheHit, "model cache: second load is cache hit");
+            checkEq(openCount[0], 1, "model cache: opener not called on valid cache hit");
+            checkEq(second.sha256, expectedSha, "model cache: hit sha256 matches");
+
+            // 3. Tampered cache file: detected, deleted, and rebuilt from opener.
+            first.file.setWritable(true, true);
+            FileOutputStream tamper = new FileOutputStream(first.file);
+            try {
+                byte[] bad = payload.clone();
+                bad[bad.length / 2] ^= 0x5a;
+                tamper.write(bad);
+            } finally {
+                tamper.close();
+            }
+            OcrModelCache.VerifiedModel rebuilt = OcrModelCache.ensureCachedModel(
+                    tmpRoot, "model.onnx", payload.length, expectedSha, opener);
+            check(!rebuilt.cacheHit, "model cache: tampered cache forces rebuild");
+            checkEq(openCount[0], 2, "model cache: opener re-invoked after tamper");
+            checkEq(rebuilt.sha256, expectedSha, "model cache: rebuilt sha256 matches");
+            check(isReadOnlyFile(rebuilt.file),
+                    "model cache: rebuilt file exists and is read-only");
+
+            // 4. Corrupted asset stream rejected and leaves no stray temp files.
+            File badDir = new File(tmpRoot, "bad");
+            boolean rejected = false;
+            try {
+                OcrModelCache.ensureCachedModel(badDir, "model.onnx", payload.length,
+                        "0000000000000000000000000000000000000000000000000000000000000000", opener);
+            } catch (IllegalStateException expected) {
+                rejected = true;
+            }
+            check(rejected, "model cache: mismatched stream sha256 rejected");
+            File[] badFiles = badDir.listFiles();
+            check(badFiles == null || badFiles.length == 0,
+                    "model cache: failed extraction leaves no temp or cache files");
+
+            // 5. Path traversal filename rejected.
+            expectIae(new Runnable() {
+                @Override public void run() {
+                    try {
+                        OcrModelCache.ensureCachedModel(tmpRoot, "../escape.onnx",
+                                payload.length, expectedSha, opener);
+                    } catch (RuntimeException re) {
+                        throw re;
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            }, "model cache: path traversal rejected");
+        } catch (Exception e) {
+            check(false, "model cache test threw unexpected exception: " + e);
+        } finally {
+            deleteTree(tmpRoot);
+        }
+    }
+
+    private static boolean isReadOnlyFile(File file) throws Exception {
+        if (file == null || !file.isFile()) return false;
+        try {
+            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(file.toPath());
+            return !perms.contains(PosixFilePermission.OWNER_WRITE)
+                    && !perms.contains(PosixFilePermission.GROUP_WRITE)
+                    && !perms.contains(PosixFilePermission.OTHERS_WRITE);
+        } catch (UnsupportedOperationException e) {
+            return !file.canWrite();
+        }
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteTree(c);
+            }
+        }
+        f.setWritable(true, true);
+        f.delete();
+    }
+
+    private static void testOcrIdlePolicyStateMachine() {
+        OcrIdlePolicy def = new OcrIdlePolicy();
+        check(def.getIdleUnloadMs() >= 60_000L && def.getIdleUnloadMs() <= 120_000L,
+                "idle policy: default timeout within 60s-120s");
+        expectIae(new Runnable() {
+            @Override public void run() { new OcrIdlePolicy(0L); }
+        }, "idle policy: rejects non-positive timeout");
+
+        OcrIdlePolicy p = new OcrIdlePolicy(75_000L);
+        long gen1 = p.onRequestStart();
+        checkEq(gen1, 1L, "idle policy: first request generation is 1");
+        check(!p.isIdleScheduled(), "idle policy: idle canceled on request start");
+
+        OcrIdlePolicy.FinishDecision d1 = p.onRequestFinish();
+        checkEq(d1.action, OcrIdlePolicy.FinishAction.SCHEDULE_IDLE,
+                "idle policy: normal finish schedules idle unload");
+        checkEq(d1.generation, gen1, "idle policy: decision carries current generation");
+        checkEq(d1.idleDelayMs, 75_000L, "idle policy: decision carries configured delay");
+        check(p.shouldExecuteIdleUnload(gen1), "idle policy: matching generation may unload");
+
+        // Starting a second request invalidates gen1's idle task.
+        long gen2 = p.onRequestStart();
+        check(!p.shouldExecuteIdleUnload(gen1), "idle policy: stale generation ignored");
+
+        // Memory pressure during in-flight defers reclaim to finish.
+        check(p.onMemoryPressure(), "idle policy: memory pressure accepted while alive");
+        check(p.isPendingReclaim(), "idle policy: pendingReclaim set");
+        OcrIdlePolicy.FinishDecision d2 = p.onRequestFinish();
+        checkEq(d2.action, OcrIdlePolicy.FinishAction.RECLAIM_DEFERRED,
+                "idle policy: finish triggers deferred reclaim when memory pressure occurred");
+        check(!p.shouldExecuteIdleUnload(gen2), "idle policy: idle not scheduled when reclaiming");
+        check(p.consumePendingReclaim(), "idle policy: worker consumes pendingReclaim");
+        check(!p.consumePendingReclaim(), "idle policy: second consume is false");
+
+        // Normal idle unload completion clears idleScheduled.
+        long gen3 = p.onRequestStart();
+        OcrIdlePolicy.FinishDecision d3 = p.onRequestFinish();
+        checkEq(d3.action, OcrIdlePolicy.FinishAction.SCHEDULE_IDLE, "idle policy: gen3 schedules idle");
+        check(p.shouldExecuteIdleUnload(gen3), "idle policy: gen3 eligible for idle unload");
+        p.onIdleUnloadCompleted(gen3);
+        check(!p.shouldExecuteIdleUnload(gen3), "idle policy: completed idle unload does not repeat");
+
+        // Destroy blocks future idle unloads and forces destroy reclaim on finish.
+        long gen4 = p.onRequestStart();
+        p.onDestroy();
+        check(p.isDestroyed(), "idle policy: destroyed flag set");
+        check(!p.shouldExecuteIdleUnload(gen4), "idle policy: destroyed blocks idle unload");
+        check(!p.onMemoryPressure(), "idle policy: memory pressure ignored after destroy");
+        OcrIdlePolicy.FinishDecision d4 = p.onRequestFinish();
+        checkEq(d4.action, OcrIdlePolicy.FinishAction.RECLAIM_DESTROY,
+                "idle policy: finish after destroy returns RECLAIM_DESTROY");
     }
 
     private static List<Geom.Point> strokeFromBox(Geom.Box box) {

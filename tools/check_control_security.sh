@@ -765,11 +765,39 @@ assert "inFlight.compareAndSet(false, true)" in client_src
 assert "future.get(waitMs, TimeUnit.MILLISECONDS)" in client_src
 assert "DeadObjectException" in client_src and "linkToDeath" in client_src
 assert "dropConnection(" in client_src and "not-bound" in client_src
-assert "OrtEnvironment.getEnvironment" in engine_src and "createSession(modelBytes" in engine_src
-assert "OcrProtocol.MODEL_SHA256.equals(modelSha)" in engine_src
-assert "OcrProtocol.DICT_SHA256.equals(dictSha)" in engine_src
+engine_code = strip_java_comments(engine_src)
+assert "OrtEnvironment.getEnvironment" in engine_code and "createSession(" in engine_code, \
+    "OcrEngine must create an ONNX Runtime session via OrtEnvironment.getEnvironment"
+assert "createSession(modelPath, options)" in engine_code, \
+    "OcrEngine must load the verified model from app-private cache by file path"
+assert "OcrProtocol.MODEL_SHA256.equals(modelSha)" in engine_code, \
+    "OcrEngine must verify OcrProtocol.MODEL_SHA256 before creating session"
+assert "OcrProtocol.DICT_SHA256.equals(dictSha)" in engine_code, \
+    "OcrEngine must verify OcrProtocol.DICT_SHA256 before creating session"
+assert engine_code.index("OcrProtocol.DICT_SHA256.equals(dictSha)") < engine_code.index("createSession("), \
+    "OcrEngine must verify dictionary SHA-256 before createSession("
+assert engine_code.index("OcrProtocol.MODEL_SHA256.equals(modelSha)") < engine_code.index("createSession("), \
+    "OcrEngine must verify model SHA-256 before createSession("
+assert "getCodeCacheDir()" in engine_code and "getCacheDir()" in engine_code, \
+    "OcrEngine must restrict cached model files to app-private cache directories"
+assert "OcrModelCache.ensureCachedModel(" in engine_code, \
+    "OcrEngine must stream-verify and atomically stage models via OcrModelCache"
+for bad_ext in ("getExternalCacheDir", "getExternalFilesDir", "getExternalStorageDirectory", "/sdcard"):
+    assert bad_ext not in engine_code, \
+        "OcrEngine must never load or cache models on external storage: " + bad_ext
+assert "buffer.isDirect()" in engine_code and "FloatBuffer.wrap(" not in engine_code, \
+    "OcrEngine.recognize must pass a direct FloatBuffer to OnnxTensor.createTensor"
+scratch_src = read("src/com/ruisui/fangsong/core/OcrScratchBuffer.java")
+assert "ByteBuffer.allocateDirect(" in scratch_src and "ByteOrder.nativeOrder()" in scratch_src, \
+    "OcrScratchBuffer must allocate native-order direct ByteBuffer for zero-copy inference"
 assert "outShape[2] != OcrProtocol.OUTPUT_DIM" in engine_src
 assert "OcrCtcDecoder.decode(" in engine_src
+on_trim_body = method_body(service_src, r"public void onTrimMemory\(int level\)")
+on_low_body = method_body(service_src, r"public void onLowMemory\(\)")
+assert "engine.close()" not in on_trim_body and "engine.close()" not in on_low_body, \
+    "OcrService.onTrimMemory/onLowMemory must reclaim asynchronously off the main thread"
+assert "ScheduledThreadPoolExecutor" in service_src and "OcrIdlePolicy" in service_src, \
+    "OcrService must schedule background idle unload via OcrIdlePolicy"
 assert "MAX_IMAGE_WIDTH" in service_src and "STATUS_BUSY" in service_src
 assert "inFlight.compareAndSet(false, true)" in service_src
 assert "onTransact" in service_src and "Binder.getCallingUid()" in service_src
