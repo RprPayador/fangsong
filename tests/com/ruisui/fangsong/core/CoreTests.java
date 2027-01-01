@@ -116,6 +116,7 @@ public final class CoreTests {
         testInlineRewriteAndBidirectionalOverlap();
         testMarkerFilterScaleAndGlyphAspect();
         testSpatialGroupsLeadingDotGuard();
+        testAuthoritativeBaselineShrinkAndPartialErase();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -2397,8 +2398,8 @@ public final class CoreTests {
         PageTracker.Decision snapshot = tracker.onObservation(new PageTracker.Observation(
                 page, "p", 11, Arrays.asList(new PageTracker.ObjectKey("a", 1),
                         new PageTracker.ObjectKey("b", 2))), true);
-        check(!snapshot.scheduleAuto && snapshot.baseline == 5,
-                "force baseline: snapshot after restore never re-converts");
+        check(!snapshot.scheduleAuto && snapshot.baseline == 2 && snapshot.lastSeen == 2,
+                "force baseline: snapshot after restore never re-converts and shrinks baseline to live size");
         check(!tracker.matchesActivePage(new Object(), "other", 12),
                 "force baseline: different identity is not the active page");
     }
@@ -11630,5 +11631,180 @@ public final class CoreTests {
         List<LineImage> prefetched = OcrPrefetchPlanner.plan(leadingDotLineStrokes);
         checkEq(prefetched.size(), 1,
                 "OcrPrefetchPlanner.plan：行首点起笔单行应生成 1 张预取行图");
+    }
+
+    private static List<PageTracker.ObjectKey> objectKeys(String prefix, int count) {
+        List<PageTracker.ObjectKey> keys = new ArrayList<PageTracker.ObjectKey>(count);
+        for (int i = 0; i < count; i++) {
+            keys.add(new PageTracker.ObjectKey(prefix + "-" + i, 30000 + i));
+        }
+        return keys;
+    }
+
+    private static void testAuthoritativeBaselineShrinkAndPartialErase() {
+        // 1. 权威基线建立后收到对象数缩小的同页快照：同步下调基线并保持 authoritative，
+        //    后续续写第一笔即可触发自动转换，擦空后多笔快照也不误判为冷加载。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            t.forceBaseline(page, "shrink-snap", 4101, 10, "post-convert");
+            PageTracker.Decision shrunk = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 5)), true);
+            check(shrunk.accepted && !shrunk.pageChanged,
+                    "权威基线收缩：5 对象同页快照应被接受且不切页");
+            checkEq(shrunk.baseline, 5, "权威基线收缩：baseline 应同步下调至 5");
+            checkEq(shrunk.lastSeen, 5, "权威基线收缩：lastSeen 应同步下调至 5");
+            check(!shrunk.scheduleAuto, "权威基线收缩：缩小快照本身不调度转换");
+            check(t.hasAuthoritativeBaseline(), "权威基线收缩：authoritative 标志应保持为真");
+
+            PageTracker.Decision next = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 6)), true);
+            check(next.accepted && !next.pageChanged && next.scheduleAuto,
+                    "权威基线收缩后第 6 笔快照应立即调度自动转换");
+            checkEq(next.baseline, 5, "权威基线收缩后续写：baseline 保持 5");
+            checkEq(next.lastSeen, 6, "权威基线收缩后续写：lastSeen 更新为 6");
+
+            // 全部擦空至 0 后连续写入 2 笔，因 authoritative 仍为真，不应被误判为冷加载已有内容。
+            PageTracker.Decision cleared = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 0)), true);
+            checkEq(cleared.baseline, 0, "权威基线擦空：baseline 下调至 0");
+            checkEq(cleared.lastSeen, 0, "权威基线擦空：lastSeen 下调至 0");
+            check(!cleared.scheduleAuto && t.hasAuthoritativeBaseline(),
+                    "权威基线擦空：不调度且保持 authoritative");
+            PageTracker.Decision twoStrokes = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 2)), true);
+            check(twoStrokes.scheduleAuto && twoStrokes.baseline == 0 && twoStrokes.lastSeen == 2,
+                    "权威基线擦空后双笔快照应正常调度转换而非冷加载基线");
+        }
+
+        // 2. 同页 onUserAppend 高基线自愈重锚：未命中移除事件时直接收到追加事件。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            t.forceBaseline(page, "append-heal", 4102, 10, "post-convert");
+            PageTracker.Decision a1 = t.onUserAppend(page, "append-heal", 4102, 5, 6, true);
+            check(a1.accepted && !a1.pageChanged && a1.scheduleAuto,
+                    "同页追加自愈：第 6 笔应接受并触发防抖调度");
+            checkEq(a1.baseline, 5, "同页追加自愈：baseline 应重锚至 5");
+            checkEq(a1.lastSeen, 6, "同页追加自愈：lastSeen 应同步至 6");
+
+            PageTracker.Decision a2 = t.onUserAppend(page, "append-heal", 4102, 6, 7, true);
+            check(a2.accepted && !a2.pageChanged && a2.scheduleAuto,
+                    "同页追加自愈：后续第 7 笔应继续触发防抖调度");
+            checkEq(a2.baseline, 5, "同页追加自愈：后续笔画保持 baseline 为 5");
+            checkEq(a2.lastSeen, 7, "同页追加自愈：lastSeen 更新为 7");
+
+            // autoEnabled=false 时同样重锚基线但不调度。
+            PageTracker tOff = new PageTracker();
+            Object pageOff = new Object();
+            tOff.forceBaseline(pageOff, "append-heal-off", 4103, 10, "post-convert");
+            PageTracker.Decision offDec = tOff.onUserAppend(
+                    pageOff, "append-heal-off", 4103, 5, 6, false);
+            check(offDec.accepted && !offDec.scheduleAuto
+                    && offDec.baseline == 5 && offDec.lastSeen == 6,
+                    "关闭自动转换时同页追加仍同步重锚基线且不调度");
+        }
+
+        // 3. 同页未低于基线但先缩小再追加（totalCount <= lastSeen 且 newObjectIndex >= baseline）。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            t.forceBaseline(page, "shrink-append", 4104, 10, "post-convert");
+            for (int i = 10; i < 15; i++) {
+                t.onUserAppend(page, "shrink-append", 4104, i, i + 1, true);
+            }
+            checkEq(t.currentBaseline(), 10, "缩小再追加前置：baseline 为 10");
+            checkEq(t.currentLastSeen(), 15, "缩小再追加前置：lastSeen 为 15");
+
+            PageTracker.Decision afterPartial = t.onUserAppend(
+                    page, "shrink-append", 4104, 12, 13, true);
+            check(afterPartial.accepted && !afterPartial.pageChanged && afterPartial.scheduleAuto,
+                    "同页先缩小再追加：仍高于基线时应允许调度防抖");
+            checkEq(afterPartial.baseline, 10, "同页先缩小再追加：baseline 保持 10 不下移");
+            checkEq(afterPartial.lastSeen, 13, "同页先缩小再追加：lastSeen 同步为真实对象数 13");
+        }
+
+        // 4. 局部擦除保留未转区间与全部擦除边界。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            PageTracker.Decision init = t.forceBaseline(page, "partial-erase", 4105, 10, "post-convert");
+            PendingBatch pending = new PendingBatch();
+            PendingBatch.KeyOf keyOf = new PendingBatch.KeyOf() {
+                @Override public PageTracker.ObjectKey keyOf(Object item) {
+                    return (PageTracker.ObjectKey) item;
+                }
+            };
+            List<PageTracker.ObjectKey> all15 = objectKeys("pe", 15);
+            for (int i = 10; i < 15; i++) {
+                PageTracker.Decision add = t.onUserAppend(page, "partial-erase", 4105, i, i + 1, true);
+                pending.add(add.groupId, Arrays.asList((Object) all15.get(i)), keyOf);
+            }
+            checkEq(pending.size(), 5, "局部擦除前置：待转队列含 5 笔");
+
+            // 擦除最后 2 笔，剩余 13 个对象（高于基线 10）。
+            List<PageTracker.ObjectKey> live13 = new ArrayList<PageTracker.ObjectKey>(all15.subList(0, 13));
+            PageTracker.Decision partial = t.onObservation(
+                    new PageTracker.Observation(page, "partial-erase", 4105, live13), true);
+            check(partial.accepted && !partial.pageChanged && !partial.scheduleAuto,
+                    "局部擦除快照：同页接受且快照决策不直接触发增长调度");
+            checkEq(partial.baseline, 10, "局部擦除快照：baseline 保持 10");
+            checkEq(partial.lastSeen, 13, "局部擦除快照：lastSeen 更新为 13");
+            check(partial.lastSeen > partial.baseline,
+                    "局部擦除快照：满足 lastSeen > baseline 以供 onPageObjects 重调度");
+            PendingBatch.Resolved resolved = pending.resolveAgainst(live13, keyOf);
+            checkEq(resolved.dropped, 2, "局部擦除快照：裁剪掉已擦除的 2 笔待转对象");
+            checkEq(resolved.strokes.size(), 3, "局部擦除快照：保留剩余 3 笔未转新笔迹");
+
+            // 全部擦除至基线 10：lastSeen == baseline，应取消防抖不转换。
+            List<PageTracker.ObjectKey> live10 = new ArrayList<PageTracker.ObjectKey>(all15.subList(0, 10));
+            PageTracker.Decision exactBase = t.onObservation(
+                    new PageTracker.Observation(page, "partial-erase", 4105, live10), true);
+            checkEq(exactBase.baseline, 10, "全部擦除至基线：baseline 保持 10");
+            checkEq(exactBase.lastSeen, 10, "全部擦除至基线：lastSeen 等于 baseline");
+            check(!exactBase.scheduleAuto, "全部擦除至基线：不触发自动转换");
+
+            // 继续擦除至低于基线（8 个对象）：baseline 与 lastSeen 同步降至 8。
+            List<PageTracker.ObjectKey> live8 = new ArrayList<PageTracker.ObjectKey>(all15.subList(0, 8));
+            PageTracker.Decision belowBase = t.onObservation(
+                    new PageTracker.Observation(page, "partial-erase", 4105, live8), true);
+            checkEq(belowBase.baseline, 8, "擦除低于基线：baseline 下调至 8");
+            checkEq(belowBase.lastSeen, 8, "擦除低于基线：lastSeen 等于 baseline（8）");
+            check(!belowBase.scheduleAuto, "擦除低于基线：不触发自动转换");
+            checkEq(belowBase.groupId, init.groupId, "擦除全程保持同一页面组");
+        }
+
+        // 5. 历史撤销抑制边界：HistoryGuard 抑制窗口内收到缩小或恢复快照不得误转历史墨迹。
+        {
+            PageTracker t = new PageTracker();
+            HistoryGuard guard = new HistoryGuard();
+            Object page = new Object();
+            PageTracker.Decision init = t.forceBaseline(page, "hist-bound", 4106, 10, "post-convert");
+            for (int i = 10; i < 15; i++) {
+                t.onUserAppend(page, "hist-bound", 4106, i, i + 1, true);
+            }
+            guard.onHistoryEvent(PageTracker.HISTORY_UNDO, init.groupId);
+            check(guard.isSuppressedFor(init.groupId),
+                    "历史撤销抑制边界：UNDO 事件应激活当前页面组抑制");
+
+            PageTracker.Decision shrunkWhileSuppressed = t.onObservation(
+                    new PageTracker.Observation(page, "hist-bound", 4106,
+                            objectKeys("hb", 13)), true);
+            checkEq(shrunkWhileSuppressed.baseline, 10,
+                    "历史撤销抑制边界：缩小快照保持 baseline=10");
+            checkEq(shrunkWhileSuppressed.lastSeen, 13,
+                    "历史撤销抑制边界：缩小快照更新 lastSeen=13");
+            check(guard.isSuppressedFor(shrunkWhileSuppressed.groupId),
+                    "历史撤销抑制边界：抑制窗口持续生效，阻止 onPageObjects 重调度");
+
+            // 只有真实用户正向提交才解除抑制。
+            guard.onUserAdd(init.groupId);
+            check(!guard.isSuppressedFor(init.groupId),
+                    "历史撤销抑制边界：真实用户提交后解除抑制");
+        }
     }
 }

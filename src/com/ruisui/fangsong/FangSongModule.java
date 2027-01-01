@@ -1406,7 +1406,19 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " reason=" + decision.reason);
             } else {
                 if (list.size() < previousLastSeen || list.size() < previousBaseline) {
-                    cancelPendingLocked();
+                    prunePendingAgainstLastListLocked();
+                    if (suppressed || list.size() <= decision.baseline) {
+                        cancelPendingLocked();
+                        clearPendingAddedLocked();
+                    } else if (autoEnabled) {
+                        cancelOcrPrefetchLocked();
+                        log("auto: shrunk with remaining strokes " + decision.baseline + "->"
+                                + list.size() + ", reschedule " + AUTO_DEBOUNCE_MS
+                                + " ms reason=" + decision.reason);
+                        scheduleAutoLocked(AUTO_DEBOUNCE_MS);
+                    } else {
+                        cancelPendingLocked();
+                    }
                 }
                 boolean aliasChanged = previousPage != page;
                 if (decision.reason.startsWith("same-visual-page")
