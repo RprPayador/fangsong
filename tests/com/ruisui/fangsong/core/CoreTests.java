@@ -8,11 +8,14 @@ import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Host-JVM tests for the pure core (no Android framework required). */
 public final class CoreTests {
@@ -11619,7 +11622,7 @@ public final class CoreTests {
             checkEq(openCount[0], 1, "model cache: opener invoked once on cold extract");
             checkEq(first.sha256, expectedSha, "model cache: sha256 matches");
             checkEq(first.byteCount, (long) payload.length, "model cache: byte count matches");
-            check(first.file.isFile() && !first.file.canWrite(),
+            check(isReadOnlyFile(first.file),
                     "model cache: cached file exists and is read-only");
             check(first.canonicalPath.startsWith(tmpRoot.getCanonicalPath() + File.separator),
                     "model cache: canonical path contained in private dir");
@@ -11646,6 +11649,8 @@ public final class CoreTests {
             check(!rebuilt.cacheHit, "model cache: tampered cache forces rebuild");
             checkEq(openCount[0], 2, "model cache: opener re-invoked after tamper");
             checkEq(rebuilt.sha256, expectedSha, "model cache: rebuilt sha256 matches");
+            check(isReadOnlyFile(rebuilt.file),
+                    "model cache: rebuilt file exists and is read-only");
 
             // 4. Corrupted asset stream rejected and leaves no stray temp files.
             File badDir = new File(tmpRoot, "bad");
@@ -11678,6 +11683,18 @@ public final class CoreTests {
             check(false, "model cache test threw unexpected exception: " + e);
         } finally {
             deleteTree(tmpRoot);
+        }
+    }
+
+    private static boolean isReadOnlyFile(File file) throws Exception {
+        if (file == null || !file.isFile()) return false;
+        try {
+            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(file.toPath());
+            return !perms.contains(PosixFilePermission.OWNER_WRITE)
+                    && !perms.contains(PosixFilePermission.GROUP_WRITE)
+                    && !perms.contains(PosixFilePermission.OTHERS_WRITE);
+        } catch (UnsupportedOperationException e) {
+            return !file.canWrite();
         }
     }
 
