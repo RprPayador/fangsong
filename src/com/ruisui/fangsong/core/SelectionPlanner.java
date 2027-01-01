@@ -243,6 +243,18 @@ public final class SelectionPlanner<T> {
             }
             protect = withUnmappedProtected(protect, rec, text, valid.size());
             boolean hasProtect = SelectionMath.hasAny(protect);
+            // 2b. Single-row inline mixed line (CJK text + explicit inline math
+            // spans): plan via MixedFormulaPlanner so CJK runs convert to
+            // FangSong and credible formula spans convert to vector LaTeX in
+            // one transaction while failed/untrusted formula spans stay as ink.
+            if (allowFormula && formulaEnabled && formula != null && hasCjk && !plainText
+                    && SelectionMath.spatialRows(allPoints) <= 1
+                    && rec != null && rec.start != null && rec.end != null
+                    && rec.start.length == text.length() && rec.end.length == text.length()) {
+                Converter.SelectionOutcome<T> mixedOut = convertInlineMixedSelectionLine(
+                        valid, allPoints, protect, hasProtect, text, rec, t0);
+                if (mixedOut != null) return mixedOut;
+            }
             String mode = hasProtect ? "protected-text" : "text";
             ArrayList<T> removed = new ArrayList<T>();
             Converter.Outcome textOutcome = convertTextRunsOnly(valid, allPoints, protect, text, rec, t0,
@@ -333,6 +345,7 @@ public final class SelectionPlanner<T> {
                 }
                 if (start[i] >= 0 && end[i] >= start[i] && end[i] < valid.size()) cjkMapped++;
             }
+            int rows = SelectionMath.spatialRows(points);
             boolean singleRowText = SelectionMath.singleRowTextLine(text, points);
             if (singleRowText) {
                 // Ordinary single-row CJK line: hand back to the per-line text
@@ -362,10 +375,24 @@ public final class SelectionPlanner<T> {
                 return null;
             }
             if (outsideTextEvidence) {
-                // Genuine mixed 2D math plus independent text: keep the whole
-                // group. Converting only part of a two-row expression (or
-                // rewriting math ink from a CJK reading) produced wrong output on
-                // device; a conservative keep is the safe outcome.
+                // Multi-row mixed blocks that exceed whole-group stroke bounds,
+                // span 3+ visual rows, carry substantial independent CJK text,
+                // or include independent non-math text rows decompose cleanly
+                // row-by-row instead of aborting the whole selection with
+                // math-keep (no ink changed).
+                if (rows >= 2) {
+                    int[] rowStats = SelectionMath.visualRowStats(points);
+                    int visualRows = rowStats[0];
+                    int unboundRows = rowStats[1];
+                    if (valid.size() > SelectionMath.MAX_WHOLE_STROKES
+                            || visualRows >= 3
+                            || cjkOutside >= 6
+                            || (visualRows >= 2 && unboundRows > 0)) {
+                        return null;
+                    }
+                }
+                // Compact 1-2 row 2D math plus adjacent connector: keep the
+                // whole group conservatively.
                 return new Converter.SelectionOutcome<T>(
                         Converter.Outcome.skip("mixed math and text; keep whole group", t0),
                         new ArrayList<T>(valid), "math-keep");
@@ -374,13 +401,23 @@ public final class SelectionPlanner<T> {
             // subset: splitting a trusted expression merged double subscripts and
             // widened the result past the selection on device).
             boolean eligible = valid.size() <= SelectionMath.MAX_WHOLE_STROKES
-                    && SelectionMath.spatialRows(points) <= 2;
+                    && rows <= 2;
             if (eligible && formulaEnabled && formula != null) {
                 String[] reason = new String[1];
                 Converter.SelectionOutcome<T> whole = convertWholeSelectionFormula(
                         valid, points, true, false, t0, reason);
                 logFormulaDecision("group", whole != null, reason[0]);
                 if (whole != null) return whole;
+            }
+            if (!eligible && rows >= 2) {
+                int[] rowStats = SelectionMath.visualRowStats(points);
+                if (valid.size() > SelectionMath.MAX_WHOLE_STROKES
+                        || (rowStats[0] >= 2 && rowStats[1] > 0)) {
+                    // Multi-row selection over whole-group HME bounds (e.g. >64
+                    // strokes or mixed with independent text rows): fall back to
+                    // per-row conversion so each row is recognized independently.
+                    return null;
+                }
             }
             return new Converter.SelectionOutcome<T>(
                     Converter.Outcome.skip(eligible
@@ -483,6 +520,125 @@ public final class SelectionPlanner<T> {
                 Converter.Outcome.success(prepared.latex, result.removed.size(),
                         result.added.size(), t0),
                 null, "formula");
+    }
+
+    /**
+     * Inline mixed selection line (single row with both CJK text and inline
+     * formula spans): plans segments with {@link MixedFormulaPlanner} so CJK
+     * runs convert to FangSong and credible formula spans convert to vector
+     * LaTeX in one transaction. Returns null to fall back to
+     * {@link #convertTextRunsOnly} whenever no formula segment is planned or
+     * nothing could be built safely.
+     */
+    private Converter.SelectionOutcome<T> convertInlineMixedSelectionLine(
+            List<T> candidates, final List<List<Geom.Point>> points, boolean[] protect,
+            boolean hasProtect, String text, Converter.Recognition rec, long t0) throws Exception {
+        List<MixedFormulaPlanner.Segment> segments = MixedFormulaPlanner.plan(
+                text, rec.start, rec.end, candidates.size(),
+                new MixedFormulaPlanner.GlyphLookup() {
+                    @Override public boolean hasGlyph(char ch) {
+                        return glyphFactory.hasGlyph(ch);
+                    }
+                },
+                new MixedFormulaPlanner.BoxLookup() {
+                    @Override public Geom.Box boxOf(int strokeIndex) {
+                        if (strokeIndex < 0 || strokeIndex >= points.size()) return null;
+                        List<Geom.Point> pts = points.get(strokeIndex);
+                        if (Geom.shapeOf(pts) == null) return null;
+                        try {
+                            return Geom.bbox(pts);
+                        } catch (IllegalArgumentException e) {
+                            return null;
+                        }
+                    }
+                });
+        if (segments == null || segments.isEmpty()) return null;
+        boolean hasFormulaSegment = false;
+        for (MixedFormulaPlanner.Segment seg : segments) {
+            if (seg.kind == MixedFormulaPlanner.Kind.FORMULA) {
+                hasFormulaSegment = true;
+                break;
+            }
+        }
+        if (!hasFormulaSegment) return null;
+
+        ArrayList<T> runStrokes = new ArrayList<T>();
+        ArrayList<T> additions = new ArrayList<T>();
+        ArrayList<Converter.BuiltCjk<T>> builtRuns = new ArrayList<Converter.BuiltCjk<T>>();
+        StringBuilder convertedText = new StringBuilder();
+        boolean anyFormulaConverted = false;
+        for (MixedFormulaPlanner.Segment seg : segments) {
+            if (seg.kind == MixedFormulaPlanner.Kind.CJK) {
+                int ci = seg.charStart;
+                while (ci <= seg.charEnd) {
+                    if (charTouchesMapped(protect, rec.start, rec.end, ci)) {
+                        ci++;
+                        continue;
+                    }
+                    int cj = ci;
+                    while (cj + 1 <= seg.charEnd
+                            && !charTouchesMapped(protect, rec.start, rec.end, cj + 1)) {
+                        cj++;
+                    }
+                    boolean[] ok = rec.ocrCorroborated
+                            ? TextRunGuard.acceptable(points, rec.start, rec.end, ci, cj,
+                                    TextRunGuard.CURSIVE_MAX_OVERLAP_RATIO)
+                            : TextRunGuard.acceptable(points, rec.start, rec.end, ci, cj);
+                    int k = 0;
+                    while (k < ok.length) {
+                        if (!ok[k]) { k++; continue; }
+                        int segStart = k;
+                        while (k + 1 < ok.length && ok[k + 1]) k++;
+                        int segEnd = k;
+                        emitTextSpan(ci + segStart, ci + segEnd, text, rec.start, rec.end,
+                                candidates, points, protect, runStrokes, additions,
+                                builtRuns, convertedText);
+                        k++;
+                    }
+                    ci = cj + 1;
+                }
+            } else {
+                if (seg.strokeCount() > MixedFormulaPlanner.MAX_FORMULA_STROKES) continue;
+                ArrayList<T> segStrokes = new ArrayList<T>(seg.strokeCount());
+                ArrayList<List<Geom.Point>> segPoints =
+                        new ArrayList<List<Geom.Point>>(seg.strokeCount());
+                for (int k = seg.strokeStart; k <= seg.strokeEnd; k++) {
+                    segStrokes.add(candidates.get(k));
+                    segPoints.add(points.get(k));
+                }
+                boolean segStacked = SelectionMath.hasTwoDimensionalStructure(segPoints);
+                boolean segSimple = SelectionMath.hasMathToken(seg.text);
+                FormulaExecutionHelper.Prepared<T> prepared = formulaHelper.prepare(
+                        segStrokes, segPoints, true, segStacked, segSimple, null);
+                logFormulaDecision("line-mixed", prepared.isOk(), prepared.reasonCode);
+                if (!prepared.isOk()) continue;
+                runStrokes.addAll(segStrokes);
+                additions.addAll(prepared.objects);
+                if (convertedText.length() > 0) convertedText.append('/');
+                convertedText.append(prepared.latex);
+                anyFormulaConverted = true;
+            }
+        }
+        if (runStrokes.isEmpty() || additions.isEmpty()) return null;
+        String mode = anyFormulaConverted ? "mixed" : (hasProtect ? "protected-text" : "text");
+        Replacement.Result<T> result = Replacement.replace(runStrokes, additions, page, observer);
+        if (!result.ok) {
+            return new Converter.SelectionOutcome<T>(
+                    Converter.Outcome.fail(result.error, !result.rollbackComplete, t0), null, mode);
+        }
+        for (Converter.BuiltCjk<T> built : builtRuns) textRunBuilder.recordTypography(built);
+        IdentityHashMap<T, Boolean> removedSet = identitySet(runStrokes);
+        ArrayList<T> kept = complement(candidates, removedSet);
+        for (T p : kept) {
+            if (removedSet.containsKey(p)) {
+                return new Converter.SelectionOutcome<T>(
+                        Converter.Outcome.fail("coverage-invariant", false, t0), null, mode);
+            }
+        }
+        return new Converter.SelectionOutcome<T>(
+                Converter.Outcome.success(convertedText.toString(), result.removed.size(),
+                        result.added.size(), t0),
+                kept, mode);
     }
 
     /**

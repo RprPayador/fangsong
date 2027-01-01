@@ -4306,7 +4306,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
         boolean mathContext = SelectionMath.hasMathContext(points);
         boolean strongMath = probe.strong && probe.boundCount >= 2;
         int rows = SelectionMath.spatialRows(points);
-        boolean groupTextOverride = false;
         if (mathContext && !strongMath) {
             mathContext = false;
         }
@@ -4356,7 +4355,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " strokes=" + points.size() + " bound=" + probe.boundCount
                         + " reason=" + (singleRowText ? "single-row-text" : "text-dominant"));
                 mathContext = false;
-                groupTextOverride = true;
             }
         } else {
             selectionGroupRecognitionContext = new SelectionRecognitionContext<Object>(
@@ -4372,9 +4370,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
                             : Math.round(cluster.width()) + "x" + Math.round(cluster.height())));
         }
         if (!mathContext) {
-            // Not a 2D math group: let per-line planning convert text.
+            // Not a 2D math group: let per-line planning convert each row.
+            // Only ignore the geometry math mask on single-row text lines; for
+            // multi-row selections each split row evaluates its own geometry so
+            // formula rows stay protected even when the whole block is mostly CJK.
             selectionGroupIsMath = false;
-            selectionGroupIsText = groupTextOverride || rows <= 1;
+            selectionGroupIsText = rows <= 1;
             log("selection: group plan text strokes=" + points.size()
                     + " strong=" + probe.strong + " bound=" + probe.boundCount
                     + " rows=" + rows);
