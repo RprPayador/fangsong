@@ -3950,6 +3950,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 mainHandler.removeCallbacks(pendingTask);
                 pendingTask = null;
             }
+            clearPendingAddedLocked();
             pendingSelectionPages.clear();
             pendingSelectionPages.addAll(pages);
             pendingSelectionObjects.clear();
@@ -4140,6 +4141,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } else if (id != null) {
             lastPageId = id;
         }
+        cancelPendingLocked();
+        clearPendingAddedLocked();
         modifying = true;
         if (ocrClient != null) ocrClient.beginMainThreadBatch();
         try {
