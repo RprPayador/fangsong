@@ -37,6 +37,7 @@ public class OcrService extends Service {
     private static final String TAG = "FangSong";
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
     private final AtomicBoolean pendingReclaim = new AtomicBoolean(false);
+    private final AtomicBoolean destroyed = new AtomicBoolean(false);
     private final OcrIdlePolicy idlePolicy;
     private final Object scheduleLock = new Object();
     private final OcrBinder binder = new OcrBinder();
@@ -90,41 +91,40 @@ public class OcrService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroyed.set(true);
         idlePolicy.onDestroy();
         pendingReclaim.set(true);
         cancelIdleUnload();
         ScheduledThreadPoolExecutor exec = lifecycleExecutor;
+        lifecycleExecutor = null;
+        boolean submitted = false;
         if (exec != null) {
             try {
                 exec.execute(new Runnable() {
                     @Override public void run() {
-                        closeEngineForDestroy();
+                        executeReclaimOnWorker("destroy-async");
                     }
                 });
-            } catch (Throwable ignored) {
-                closeEngineForDestroy();
-            }
+                submitted = true;
+            } catch (Throwable ignored) {}
             exec.shutdown();
+        }
+        if (!submitted && engine != null) {
+            Thread closer = new Thread(new Runnable() {
+                @Override public void run() {
+                    executeReclaimOnWorker("destroy-async");
+                }
+            }, "FangSongOcrDestroy");
+            closer.setDaemon(true);
             try {
-                exec.awaitTermination(300L, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
+                closer.start();
+            } catch (Throwable t) {
+                Log.w(TAG, "ocr-service async destroy thread start failed: "
+                        + t.getClass().getSimpleName());
             }
-            lifecycleExecutor = null;
-        } else {
-            closeEngineForDestroy();
         }
         Log.i(TAG, "ocr-service destroyed");
         super.onDestroy();
-    }
-
-    private void closeEngineForDestroy() {
-        pendingReclaim.set(false);
-        idlePolicy.consumePendingReclaim();
-        OcrEngine e = engine;
-        if (e != null) {
-            e.close();
-        }
     }
 
     private void onRequestStart() {
@@ -170,16 +170,19 @@ public class OcrService extends Service {
         submitReclaimTask(reason);
     }
 
-    private void submitReclaimTask(final String reason) {
+    private boolean submitReclaimTask(final String reason) {
         ScheduledThreadPoolExecutor exec = lifecycleExecutor;
-        if (exec == null || exec.isShutdown()) return;
+        if (exec == null || exec.isShutdown()) return false;
         try {
             exec.execute(new Runnable() {
                 @Override public void run() {
                     executeReclaimOnWorker(reason);
                 }
             });
-        } catch (Throwable ignored) {}
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private void executeReclaimOnWorker(String reason) {
@@ -228,8 +231,10 @@ public class OcrService extends Service {
         } finally {
             inFlight.set(false);
         }
-        if (decision.action == OcrIdlePolicy.FinishAction.RECLAIM_DESTROY) {
-            submitReclaimTask("destroy-deferred");
+        if (decision.action == OcrIdlePolicy.FinishAction.RECLAIM_DESTROY || destroyed.get()) {
+            if (!submitReclaimTask("destroy-deferred")) {
+                executeReclaimOnWorker("destroy-deferred");
+            }
         } else if (decision.action == OcrIdlePolicy.FinishAction.RECLAIM_DEFERRED
                 || pendingReclaim.get()) {
             submitReclaimTask("deferred");
@@ -266,6 +271,11 @@ public class OcrService extends Service {
 
     private boolean handleWarmup(Parcel data, Parcel reply) {
         data.enforceInterface(OcrProtocol.DESCRIPTOR);
+        if (destroyed.get()) {
+            reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+            reply.writeString("destroyed");
+            return true;
+        }
         if (!inFlight.compareAndSet(false, true)) {
             reply.writeInt(OcrProtocol.STATUS_BUSY);
             reply.writeString("busy");
@@ -273,6 +283,11 @@ public class OcrService extends Service {
         }
         long t0 = SystemClock.elapsedRealtime();
         try {
+            if (destroyed.get()) {
+                reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+                reply.writeString("destroyed");
+                return true;
+            }
             onRequestStart();
             engine.ensureLoaded();
             reply.writeInt(OcrProtocol.STATUS_OK);
@@ -293,6 +308,11 @@ public class OcrService extends Service {
 
     private boolean handleRecognize(Parcel data, Parcel reply) {
         data.enforceInterface(OcrProtocol.DESCRIPTOR);
+        if (destroyed.get()) {
+            reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+            reply.writeString("destroyed");
+            return true;
+        }
         int width = data.readInt();
         int height = data.readInt();
         int declared = data.readInt();
@@ -313,6 +333,11 @@ public class OcrService extends Service {
         }
         long t0 = SystemClock.elapsedRealtime();
         try {
+            if (destroyed.get()) {
+                reply.writeInt(OcrProtocol.STATUS_UNAVAILABLE);
+                reply.writeString("destroyed");
+                return true;
+            }
             onRequestStart();
             byte[] gray = data.createByteArray();
             if (gray == null || gray.length != declared) {
