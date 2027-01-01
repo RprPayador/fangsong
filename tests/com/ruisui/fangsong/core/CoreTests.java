@@ -5,6 +5,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -16,6 +18,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArraySet;
 
 /** Host-JVM tests for the pure core (no Android framework required). */
 public final class CoreTests {
@@ -137,6 +140,7 @@ public final class CoreTests {
         testGuardedPageObjectListReadsPreventReentry();
         testMultiRowMixedBoxSelectionFallback();
         testHostLifecyclePolicy();
+        testNoteListenerProxyHandler();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -13624,6 +13628,190 @@ public final class CoreTests {
         guarded.modifying = false;
         checkEq(guarded.undoStack.size(), 1,
                 "guarded reentry exception: undoStack still preserved");
+    }
+
+    private interface FakeNoteEventListener {
+        void onObjectAdded(Object page, Object objects, int historyType);
+        void onObjectRemoved(Object page, Object objects, int historyType);
+        boolean onBoolEvent();
+        byte onByteEvent();
+        short onShortEvent();
+        char onCharEvent();
+        int onIntEvent();
+        long onLongEvent();
+        float onFloatEvent();
+        double onDoubleEvent();
+        String onRefEvent();
+    }
+
+    private interface FakePrimitiveEventListener {
+        boolean onObjectAdded(Object arg);
+        byte onObjectRemoved(Object arg);
+    }
+
+    private interface FakePrimitiveAllEventsListener {
+        boolean onObjectAdded(boolean marker);
+        byte onObjectAdded(byte marker);
+        short onObjectAdded(short marker);
+        char onObjectAdded(char marker);
+        int onObjectAdded(int marker);
+        long onObjectAdded(long marker);
+        float onObjectAdded(float marker);
+        double onObjectAdded(double marker);
+        String onObjectAdded(String marker);
+    }
+
+    private static void testNoteListenerProxyHandler() {
+        final List<String> events = new ArrayList<String>();
+        final List<Throwable> errors = new ArrayList<Throwable>();
+        final boolean[] throwOnEvent = new boolean[]{false};
+        final boolean[] throwOnError = new boolean[]{false};
+
+        NoteListenerProxyHandler.Callbacks callbacks = new NoteListenerProxyHandler.Callbacks() {
+            @Override public void onObjectAdded(Object[] args) {
+                events.add("added:" + (args == null ? -1 : args.length));
+                if (throwOnEvent[0]) {
+                    throw new RuntimeException("模拟回调异常");
+                }
+            }
+
+            @Override public void onObjectRemoved(Object[] args) {
+                events.add("removed:" + (args == null ? -1 : args.length));
+                if (throwOnEvent[0]) {
+                    throw new AssertionError("模拟移除回调错误");
+                }
+            }
+
+            @Override public void onError(Throwable t) {
+                errors.add(t);
+                if (throwOnError[0]) {
+                    throw new IllegalStateException("模拟错误日志回调异常");
+                }
+            }
+        };
+
+        NoteListenerProxyHandler handlerA = new NoteListenerProxyHandler(callbacks);
+        NoteListenerProxyHandler handlerB = new NoteListenerProxyHandler(callbacks);
+        FakeNoteEventListener proxyA = (FakeNoteEventListener) Proxy.newProxyInstance(
+                FakeNoteEventListener.class.getClassLoader(),
+                new Class<?>[]{FakeNoteEventListener.class},
+                handlerA);
+        FakeNoteEventListener proxyB = (FakeNoteEventListener) Proxy.newProxyInstance(
+                FakeNoteEventListener.class.getClassLoader(),
+                new Class<?>[]{FakeNoteEventListener.class},
+                handlerB);
+
+        // 1. Object 基础方法语义与防递归校验
+        check(proxyA.equals(proxyA), "笔记监听代理：equals 自反性应为 true");
+        check(!proxyA.equals(proxyB), "笔记监听代理：不同代理实例 equals 应为 false");
+        check(!proxyA.equals(null), "笔记监听代理：equals(null) 应为 false");
+        check(!proxyA.equals("other"), "笔记监听代理：equals 非代理对象应为 false");
+        int expectedHashA = System.identityHashCode(proxyA);
+        checkEq(proxyA.hashCode(), expectedHashA, "笔记监听代理：hashCode 应返回 identityHashCode");
+        checkEq(proxyA.hashCode(), expectedHashA, "笔记监听代理：hashCode 应保持稳定");
+        String strA = proxyA.toString();
+        check(strA != null && strA.contains(Integer.toHexString(expectedHashA)),
+                "笔记监听代理：toString 应返回包含身份哈希的非空字符串");
+
+        // 2. Object.equals 异常参数边界（args 为 null、空数组、多参数）与 method == null
+        try {
+            Method equalsMethod = Object.class.getMethod("equals", Object.class);
+            checkEq(handlerA.invoke(proxyA, equalsMethod, null), Boolean.FALSE,
+                    "笔记监听代理：equals 参数为 null 时应安全返回 false");
+            checkEq(handlerA.invoke(proxyA, equalsMethod, new Object[0]), Boolean.FALSE,
+                    "笔记监听代理：equals 参数长度为 0 时应安全返回 false");
+            checkEq(handlerA.invoke(proxyA, equalsMethod, new Object[]{proxyA, proxyB}), Boolean.FALSE,
+                    "笔记监听代理：equals 参数长度异常时应安全返回 false");
+            checkEq(handlerA.invoke(proxyA, null, null), null,
+                    "笔记监听代理：method 为 null 时应安全返回 null");
+        } catch (NoSuchMethodException e) {
+            check(false, "笔记监听代理：反射获取 Object.equals 失败: " + e);
+        }
+
+        // 3. 集合操作：ArrayList / HashSet / CopyOnWriteArraySet 不应抛出 NPE
+        ArrayList<FakeNoteEventListener> arrayList = new ArrayList<FakeNoteEventListener>();
+        arrayList.add(proxyA);
+        check(arrayList.contains(proxyA), "笔记监听代理：ArrayList.contains 应命中自身");
+        check(!arrayList.contains(proxyB), "笔记监听代理：ArrayList.contains 不应误命中其他实例");
+        check(arrayList.remove(proxyA), "笔记监听代理：ArrayList.remove 应成功移除");
+
+        HashSet<FakeNoteEventListener> hashSet = new HashSet<FakeNoteEventListener>();
+        check(hashSet.add(proxyA), "笔记监听代理：HashSet.add 首次应返回 true");
+        check(!hashSet.add(proxyA), "笔记监听代理：HashSet.add 重复添加应返回 false");
+        check(hashSet.contains(proxyA), "笔记监听代理：HashSet.contains 应命中");
+        check(hashSet.add(proxyB), "笔记监听代理：HashSet.add 不同实例应返回 true");
+        checkEq(hashSet.size(), 2, "笔记监听代理：HashSet 应保留两个不同代理实例");
+        check(hashSet.remove(proxyA), "笔记监听代理：HashSet.remove 应成功移除");
+
+        CopyOnWriteArraySet<FakeNoteEventListener> cowSet =
+                new CopyOnWriteArraySet<FakeNoteEventListener>();
+        check(cowSet.add(proxyA), "笔记监听代理：CopyOnWriteArraySet.add 首次应返回 true");
+        check(!cowSet.add(proxyA), "笔记监听代理：CopyOnWriteArraySet.add 重复添加应返回 false");
+        check(cowSet.contains(proxyA), "笔记监听代理：CopyOnWriteArraySet.contains 应命中");
+        check(cowSet.remove(proxyA), "笔记监听代理：CopyOnWriteArraySet.remove 应成功移除");
+
+        // 4. 事件分发与非事件方法正常路径
+        proxyA.onObjectAdded("page1", "objs1", 0);
+        proxyA.onObjectRemoved("page1", "objs1", 1);
+        checkEq(events.size(), 2, "笔记监听代理：应正确分发添加与移除事件");
+        checkEq(events.get(0), "added:3", "笔记监听代理：onObjectAdded 参数个数应匹配");
+        checkEq(events.get(1), "removed:3", "笔记监听代理：onObjectRemoved 参数个数应匹配");
+        checkEq(errors.size(), 0, "笔记监听代理：正常路径不应触发错误回调");
+
+        // 5. 全部 8 种基本类型 + 引用类型 + void 默认返回值（正常路径）
+        checkEq(proxyA.onBoolEvent(), Boolean.FALSE, "笔记监听代理：boolean 正常路径默认返回 false");
+        checkEq(proxyA.onByteEvent(), Byte.valueOf((byte) 0), "笔记监听代理：byte 正常路径默认返回 0");
+        checkEq(proxyA.onShortEvent(), Short.valueOf((short) 0), "笔记监听代理：short 正常路径默认返回 0");
+        checkEq(proxyA.onCharEvent(), Character.valueOf('\0'), "笔记监听代理：char 正常路径默认返回 \\0");
+        checkEq(proxyA.onIntEvent(), Integer.valueOf(0), "笔记监听代理：int 正常路径默认返回 0");
+        checkEq(proxyA.onLongEvent(), Long.valueOf(0L), "笔记监听代理：long 正常路径默认返回 0L");
+        checkEq(proxyA.onFloatEvent(), Float.valueOf(0f), "笔记监听代理：float 正常路径默认返回 0f");
+        checkEq(proxyA.onDoubleEvent(), Double.valueOf(0d), "笔记监听代理：double 正常路径默认返回 0d");
+        checkEq(proxyA.onRefEvent(), null, "笔记监听代理：引用类型正常路径默认返回 null");
+        checkEq(NoteListenerProxyHandler.defaultReturnValue(void.class), null,
+                "笔记监听代理：void 默认值应为 null");
+        checkEq(NoteListenerProxyHandler.defaultReturnValue(null), null,
+                "笔记监听代理：null 类型默认值应为 null");
+        checkEq(events.size(), 2, "笔记监听代理：未知接口方法不应误触发事件回调");
+
+        // 6. 异常路径：全部 8 种基本类型与引用类型均安全返回默认值，不抛 NPE 或透传异常
+        FakePrimitiveAllEventsListener allPrimProxy = (FakePrimitiveAllEventsListener) Proxy.newProxyInstance(
+                FakePrimitiveAllEventsListener.class.getClassLoader(),
+                new Class<?>[]{FakePrimitiveAllEventsListener.class},
+                handlerA);
+        throwOnEvent[0] = true;
+        checkEq(allPrimProxy.onObjectAdded(true), Boolean.FALSE, "笔记监听代理：异常路径 boolean 应返回 false");
+        checkEq(allPrimProxy.onObjectAdded((byte) 1), Byte.valueOf((byte) 0), "笔记监听代理：异常路径 byte 应返回 0");
+        checkEq(allPrimProxy.onObjectAdded((short) 1), Short.valueOf((short) 0), "笔记监听代理：异常路径 short 应返回 0");
+        checkEq(allPrimProxy.onObjectAdded('a'), Character.valueOf('\0'), "笔记监听代理：异常路径 char 应返回 \\0");
+        checkEq(allPrimProxy.onObjectAdded(1), Integer.valueOf(0), "笔记监听代理：异常路径 int 应返回 0");
+        checkEq(allPrimProxy.onObjectAdded(1L), Long.valueOf(0L), "笔记监听代理：异常路径 long 应返回 0L");
+        checkEq(allPrimProxy.onObjectAdded(1f), Float.valueOf(0f), "笔记监听代理：异常路径 float 应返回 0f");
+        checkEq(allPrimProxy.onObjectAdded(1d), Double.valueOf(0d), "笔记监听代理：异常路径 double 应返回 0d");
+        checkEq(allPrimProxy.onObjectAdded("x"), null, "笔记监听代理：异常路径引用类型应返回 null");
+        checkEq(errors.size(), 9, "笔记监听代理：异常路径每次失败均应通知错误回调");
+
+        // 7. 错误日志回调自身抛出异常时，内层兜底截断并继续返回基本类型默认值
+        FakePrimitiveEventListener primProxy = (FakePrimitiveEventListener) Proxy.newProxyInstance(
+                FakePrimitiveEventListener.class.getClassLoader(),
+                new Class<?>[]{FakePrimitiveEventListener.class},
+                handlerA);
+        throwOnError[0] = true;
+        checkEq(primProxy.onObjectAdded("boom"), Boolean.FALSE,
+                "笔记监听代理：onError 自身抛异常时 boolean 仍应安全返回 false");
+        checkEq(primProxy.onObjectRemoved("boom"), Byte.valueOf((byte) 0),
+                "笔记监听代理：onError 自身抛异常时 byte 仍应安全返回 0");
+        checkEq(errors.size(), 11, "笔记监听代理：onError 抛异常前应已被调用");
+
+        // 8. callbacks 为 null 时安全降级为空操作
+        FakeNoteEventListener nullCbProxy = (FakeNoteEventListener) Proxy.newProxyInstance(
+                FakeNoteEventListener.class.getClassLoader(),
+                new Class<?>[]{FakeNoteEventListener.class},
+                new NoteListenerProxyHandler(null));
+        check(nullCbProxy.equals(nullCbProxy), "笔记监听代理：空回调代理 equals 仍正常工作");
+        nullCbProxy.onObjectAdded("p", "o", 0);
+        nullCbProxy.onObjectRemoved("p", "o", 0);
+        checkEq(nullCbProxy.onIntEvent(), Integer.valueOf(0), "笔记监听代理：空回调代理基本类型返回默认值");
     }
 
     private static void testSelectionAutoCoexistenceAndToolPolicy() {

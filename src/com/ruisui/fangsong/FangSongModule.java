@@ -73,6 +73,7 @@ import com.ruisui.fangsong.core.HistoryGuard;
 import com.ruisui.fangsong.core.HostLifecyclePolicy;
 import com.ruisui.fangsong.core.InkStyle;
 import com.ruisui.fangsong.core.LineImage;
+import com.ruisui.fangsong.core.NoteListenerProxyHandler;
 import com.ruisui.fangsong.core.OcrPrefetchPlanner;
 import com.ruisui.fangsong.core.OcrPrefetchPolicy;
 import com.ruisui.fangsong.core.OcrProtocol;
@@ -945,21 +946,19 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             Object listener = java.lang.reflect.Proxy.newProxyInstance(
                     listenerClass.getClassLoader(), new Class<?>[]{listenerClass},
-                    new java.lang.reflect.InvocationHandler() {
-                        @Override public Object invoke(Object proxy, Method m, Object[] args) {
-                            try {
-                                if ("onObjectAdded".equals(m.getName())) {
-                                    onObjectAddedEvent(note, args);
-                                } else if ("onObjectRemoved".equals(m.getName())) {
-                                    onObjectRemovedEvent(note, args);
-                                }
-                                return null;
-                            } catch (Throwable t) {
-                                logT("object listener", t);
-                                return null;
-                            }
+                    new NoteListenerProxyHandler(new NoteListenerProxyHandler.Callbacks() {
+                        @Override public void onObjectAdded(Object[] args) {
+                            onObjectAddedEvent(note, args);
                         }
-                    });
+
+                        @Override public void onObjectRemoved(Object[] args) {
+                            onObjectRemovedEvent(note, args);
+                        }
+
+                        @Override public void onError(Throwable t) {
+                            logT("object listener", t);
+                        }
+                    }));
             note.getClass().getMethod("registerObjectEventListener", listenerClass)
                     .invoke(note, listener);
             synchronized (lock) {
