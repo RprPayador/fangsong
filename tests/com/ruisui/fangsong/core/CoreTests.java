@@ -1,13 +1,21 @@
 package com.ruisui.fangsong.core;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermission;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Host-JVM tests for the pure core (no Android framework required). */
 public final class CoreTests {
@@ -115,7 +123,11 @@ public final class CoreTests {
         testSelectionFailureStateDistinction();
         testInlineRewriteAndBidirectionalOverlap();
         testMarkerFilterScaleAndGlyphAspect();
+        testOcrScratchBufferReuseAndEquivalence();
+        testOcrModelCacheStreamingVerification();
+        testOcrIdlePolicyStateMachine();
         testSpatialGroupsLeadingDotGuard();
+        testAuthoritativeBaselineShrinkAndPartialErase();
         testHostLifecyclePolicy();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
@@ -2398,8 +2410,8 @@ public final class CoreTests {
         PageTracker.Decision snapshot = tracker.onObservation(new PageTracker.Observation(
                 page, "p", 11, Arrays.asList(new PageTracker.ObjectKey("a", 1),
                         new PageTracker.ObjectKey("b", 2))), true);
-        check(!snapshot.scheduleAuto && snapshot.baseline == 5,
-                "force baseline: snapshot after restore never re-converts");
+        check(!snapshot.scheduleAuto && snapshot.baseline == 2 && snapshot.lastSeen == 2,
+                "force baseline: snapshot after restore never re-converts and shrinks baseline to live size");
         check(!tracker.matchesActivePage(new Object(), "other", 12),
                 "force baseline: different identity is not the active page");
     }
@@ -7230,6 +7242,108 @@ public final class CoreTests {
                 100, 50, 900, 700, 16, 16, true);
         checkEq(hOver[0], 116, "horizontal panel: oversized width clamps to areaLeft + margin");
         checkEq(hOver[1], 66, "horizontal panel: oversized height clamps to areaTop + margin");
+
+        testPopupRepositionAndToolbarSizeSync();
+    }
+
+    private static void testPopupRepositionAndToolbarSizeSync() {
+        // ToolbarLayoutSpec.needsSizeUpdate boundary conditions.
+        check(!ToolbarLayoutSpec.needsSizeUpdate(68, 64, 68, 64),
+                "toolbar size sync: identical size needs no update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(68, 64, 60, 64),
+                "toolbar size sync: width-only change triggers update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(68, 64, 68, 56),
+                "toolbar size sync: height-only change triggers update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(68, 64, 102, 96),
+                "toolbar size sync: density/DeX scale change triggers update");
+        check(ToolbarLayoutSpec.needsSizeUpdate(-2, -2, 68, 64),
+                "toolbar size sync: WRAP_CONTENT current size updates to positive target");
+        check(ToolbarLayoutSpec.needsSizeUpdate(-1, 0, 68, 64),
+                "toolbar size sync: MATCH_PARENT/0 current size updates to positive target");
+        check(!ToolbarLayoutSpec.needsSizeUpdate(68, 64, 0, 64),
+                "toolbar size sync: zero target width rejected");
+        check(!ToolbarLayoutSpec.needsSizeUpdate(68, 64, 68, -2),
+                "toolbar size sync: negative target height rejected");
+
+        // PanelLayout.clampSize clamps oversized measured dimensions inside visible area.
+        int[] clampedNormal = PanelLayout.clampSize(520, 400, 0, 0, 1688, 1200, 16);
+        checkEq(clampedNormal[0], 520, "clampSize: normal width preserved");
+        checkEq(clampedNormal[1], 400, "clampSize: normal height preserved");
+
+        int[] clampedSplit = PanelLayout.clampSize(520, 480, 0, 0, 440, 360, 16);
+        checkEq(clampedSplit[0], 408, "clampSize: split-screen shrinks width to area - 2*margin");
+        checkEq(clampedSplit[1], 328, "clampSize: split-screen shrinks height to area - 2*margin");
+
+        int[] clampedTiny = PanelLayout.clampSize(520, 480, 0, 0, 20, 20, 16);
+        checkEq(clampedTiny[0], 1, "clampSize: degenerate area clamps width to >= 1");
+        checkEq(clampedTiny[1], 1, "clampSize: degenerate area clamps height to >= 1");
+
+        // PanelLayout.hasGeometryChanged detects uninitialized, position, and size deltas.
+        check(PanelLayout.hasGeometryChanged(0, 0, 0, 0, 84, 200, 520, 400),
+                "hasGeometryChanged: uninitialized previous size reports changed");
+        check(!PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 200, 520, 400),
+                "hasGeometryChanged: identical rect reports unchanged");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 90, 200, 520, 400),
+                "hasGeometryChanged: x shift reports changed");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 240, 520, 400),
+                "hasGeometryChanged: y shift reports changed");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 200, 408, 400),
+                "hasGeometryChanged: width change reports changed");
+        check(PanelLayout.hasGeometryChanged(84, 200, 520, 400, 84, 200, 520, 328),
+                "hasGeometryChanged: height change reports changed");
+
+        // PanelLayout.resolvePlacement: initial portrait vertical toolbar -> unchanged check.
+        PanelLayout.Placement initial = PanelLayout.resolvePlacement(
+                0, 200, 68, 312, 520, 400,
+                0, 0, 1200, 1800, 16, 16, false,
+                Integer.MIN_VALUE, Integer.MIN_VALUE, 0, 0);
+        check(initial.changed, "resolvePlacement: initial placement marked changed");
+        checkEq(initial.x, 84, "resolvePlacement: vertical toolbar x right of anchor");
+        checkEq(initial.y, 200, "resolvePlacement: vertical toolbar y aligned to anchor");
+        checkEq(initial.width, 520, "resolvePlacement: initial width");
+        checkEq(initial.height, 400, "resolvePlacement: initial height");
+
+        PanelLayout.Placement same = PanelLayout.resolvePlacement(
+                0, 200, 68, 312, 520, 400,
+                0, 0, 1200, 1800, 16, 16, false,
+                initial.x, initial.y, initial.width, initial.height);
+        check(!same.changed, "resolvePlacement: identical layout pass skips popup.update");
+
+        // Rotation from vertical left toolbar to horizontal top toolbar in landscape.
+        PanelLayout.Placement rotated = PanelLayout.resolvePlacement(
+                800, 0, 868, 64, 520, 400,
+                0, 0, 1800, 1000, 16, 16, true,
+                initial.x, initial.y, initial.width, initial.height);
+        check(rotated.changed, "resolvePlacement: orientation switch marked changed");
+        checkEq(rotated.x, 574, "resolvePlacement: rotated horizontal toolbar centered x");
+        checkEq(rotated.y, 80, "resolvePlacement: rotated horizontal toolbar below anchor");
+        check(PanelLayout.fullyVisible(rotated.x, rotated.y, rotated.width, rotated.height,
+                        0, 0, 1800, 1000, 16),
+                "resolvePlacement: rotated panel stays fully visible");
+
+        // Split-screen shrink: shrinks panel width/height and clamps inside smaller visible frame.
+        PanelLayout.Placement split = PanelLayout.resolvePlacement(
+                100, 50, 168, 114, 520, 480,
+                100, 50, 500, 410, 16, 16, true,
+                rotated.x, rotated.y, rotated.width, rotated.height);
+        check(split.changed, "resolvePlacement: split-screen shrink marked changed");
+        checkEq(split.width, 368, "resolvePlacement: split-screen clamps width to 400 - 32");
+        checkEq(split.height, 328, "resolvePlacement: split-screen clamps height to 360 - 32");
+        check(PanelLayout.fullyVisible(split.x, split.y, split.width, split.height,
+                        100, 50, 500, 410, 16),
+                "resolvePlacement: split-screen panel stays fully visible");
+
+        // Anchor movement in DeX/multi-window without size change still repositions popup.
+        PanelLayout.Placement moved = PanelLayout.resolvePlacement(
+                1620, 360, 1688, 424, 520, 400,
+                0, 0, 1688, 1200, 16, 16, false,
+                initial.x, initial.y, initial.width, initial.height);
+        check(moved.changed, "resolvePlacement: anchor move marked changed");
+        checkEq(moved.x, 1084, "resolvePlacement: right-docked anchor flips panel to left");
+        checkEq(moved.y, 360, "resolvePlacement: right-docked anchor tracks new y");
+        check(PanelLayout.fullyVisible(moved.x, moved.y, moved.width, moved.height,
+                        0, 0, 1688, 1200, 16),
+                "resolvePlacement: moved anchor panel stays fully visible");
     }
 
     private static void testConversionPreferencePersistenceR20() {
@@ -11567,6 +11681,291 @@ public final class CoreTests {
         check(!policy.isRetryPending(), "HostLifecyclePolicy: onReceiverRegistered 应清除待执行标记");
     }
 
+    private static void testOcrScratchBufferReuseAndEquivalence() {
+        OcrScratchBuffer scratch = new OcrScratchBuffer();
+        int[][] dims = new int[][]{
+                {64, 48},
+                {1024, 112},
+                {40, 120},
+                {2048, 160},
+                {64, 48},
+                {300, 96}
+        };
+        float[] peakHorizRef = null;
+        FloatBuffer peakDirectRef = null;
+        for (int idx = 0; idx < dims.length; idx++) {
+            int w = dims[idx][0];
+            int h = dims[idx][1];
+            byte[] gray = new byte[w * h];
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    gray[y * w + x] = (byte) ((x * 37 + y * 17 + idx * 53) & 0xff);
+                }
+            }
+            int rw = OcrPreprocessor.resizedWidth(w, h);
+            int expectedElems = OcrPreprocessor.inputElementCount(rw);
+            float[] baseline = OcrPreprocessor.preprocess(gray, w, h, rw);
+            FloatBuffer reused = OcrPreprocessor.preprocess(gray, w, h, rw, scratch);
+            check(reused.isDirect(), "preprocess scratch: FloatBuffer isDirect (" + w + "x" + h + ")");
+            checkEq(reused.order(), ByteOrder.nativeOrder(),
+                    "preprocess scratch: native byte order (" + w + "x" + h + ")");
+            checkEq(reused.position(), 0, "preprocess scratch: position=0 (" + w + "x" + h + ")");
+            checkEq(reused.limit(), expectedElems,
+                    "preprocess scratch: limit matches element count (" + w + "x" + h + ")");
+            checkEq(baseline.length, expectedElems,
+                    "preprocess scratch: baseline length matches (" + w + "x" + h + ")");
+            boolean exactMatch = true;
+            for (int i = 0; i < expectedElems; i++) {
+                if (Float.floatToRawIntBits(reused.get(i)) != Float.floatToRawIntBits(baseline[i])) {
+                    exactMatch = false;
+                    break;
+                }
+            }
+            check(exactMatch, "preprocess scratch: bit-exact equivalence with baseline (" + w + "x" + h + ")");
+            if (w == 2048 && h == 160) {
+                peakHorizRef = scratch.horiz(h * rw);
+                peakDirectRef = reused;
+            } else if (idx > 3) {
+                check(scratch.horiz(h * rw) == peakHorizRef,
+                        "preprocess scratch: horiz array reused after peak (" + w + "x" + h + ")");
+                check(reused == peakDirectRef,
+                        "preprocess scratch: direct FloatBuffer reused after peak (" + w + "x" + h + ")");
+            }
+        }
+
+        // CTC decoder reuse across varying class counts (grow then shrink).
+        List<String> dictSmall = Arrays.asList("甲", "乙", "丙");
+        List<String> dictLarge = Arrays.asList("一", "二", "三", "四", "五", "六", "七", "八");
+        int[][] ctcCases = new int[][]{
+                {6, dictSmall.size() + 2},
+                {10, dictLarge.size() + 2},
+                {8, dictSmall.size() + 2}
+        };
+        float[] peakFrameRef = null;
+        for (int ci = 0; ci < ctcCases.length; ci++) {
+            int T = ctcCases[ci][0];
+            int C = ctcCases[ci][1];
+            List<String> dict = (C == dictSmall.size() + 2) ? dictSmall : dictLarge;
+            float[] logits = new float[T * C];
+            for (int t = 0; t < T; t++) {
+                for (int c = 0; c < C; c++) {
+                    logits[t * C + c] = 0.02f * ((t + c) % 5);
+                }
+                int winner = (t % 2 == 0) ? 0 : (1 + (t % (C - 1)));
+                logits[t * C + winner] = 0.91f - 0.01f * t;
+            }
+            FloatBuffer fb = ByteBuffer.allocateDirect(logits.length * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            fb.put(logits);
+            fb.flip();
+            OcrResult expected = OcrCtcDecoder.decode(fb, T, C, dict);
+            OcrResult actual = OcrCtcDecoder.decode(fb, T, C, dict, scratch);
+            checkEq(actual.text, expected.text, "ctc scratch: text matches case " + ci);
+            checkEq(Float.floatToRawIntBits(actual.confidence),
+                    Float.floatToRawIntBits(expected.confidence),
+                    "ctc scratch: confidence bit-exact case " + ci);
+            check(Arrays.equals(actual.charConfidence, expected.charConfidence),
+                    "ctc scratch: charConfidence matches case " + ci);
+            check(Arrays.equals(actual.charMargin, expected.charMargin),
+                    "ctc scratch: charMargin matches case " + ci);
+            check(Arrays.equals(actual.charStartX, expected.charStartX),
+                    "ctc scratch: charStartX matches case " + ci);
+            check(Arrays.equals(actual.charEndX, expected.charEndX),
+                    "ctc scratch: charEndX matches case " + ci);
+            if (ci == 1) {
+                peakFrameRef = scratch.ctcFrame(C);
+            } else if (ci == 2) {
+                check(scratch.ctcFrame(C) == peakFrameRef,
+                        "ctc scratch: frame array reused when shrinking classes");
+            }
+        }
+
+        // clear() releases all scratch buffers.
+        scratch.clear();
+        checkEq(scratch.horizCapacity(), 0, "scratch.clear: horiz released");
+        checkEq(scratch.ctcFrameCapacity(), 0, "scratch.clear: ctcFrame released");
+        checkEq(scratch.directInputCapacity(), 0, "scratch.clear: directInput released");
+
+        // Null scratch guard.
+        expectIae(new Runnable() {
+            @Override public void run() {
+                OcrPreprocessor.preprocess(new byte[64 * 48], 64, 48, 48, null);
+            }
+        }, "preprocess rejects null scratch");
+        expectIae(new Runnable() {
+            @Override public void run() {
+                OcrCtcDecoder.decode(FloatBuffer.wrap(new float[5]), 1, 5, Arrays.asList("a", "b", "c"), null);
+            }
+        }, "decode rejects null scratch");
+    }
+
+    private static void testOcrModelCacheStreamingVerification() {
+        File tmpRoot = new File(System.getProperty("java.io.tmpdir"),
+                "fangsong-model-cache-test-" + System.nanoTime());
+        try {
+            // Create synthetic multi-chunk (> 8 KiB) model payload.
+            final byte[] payload = new byte[OcrModelCache.STREAM_BUFFER_BYTES * 3 + 123];
+            for (int i = 0; i < payload.length; i++) {
+                payload[i] = (byte) ((i * 31 + 7) & 0xff);
+            }
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            final String expectedSha = OcrModelCache.toHex(md.digest(payload));
+            final int[] openCount = new int[]{0};
+            OcrModelCache.StreamOpener opener = new OcrModelCache.StreamOpener() {
+                @Override public InputStream open() {
+                    openCount[0]++;
+                    return new ByteArrayInputStream(payload);
+                }
+            };
+
+            // 1. Cold extract: streams once, creates read-only file inside cache dir.
+            OcrModelCache.VerifiedModel first = OcrModelCache.ensureCachedModel(
+                    tmpRoot, "model.onnx", payload.length, expectedSha, opener);
+            check(!first.cacheHit, "model cache: first load is cache miss");
+            checkEq(openCount[0], 1, "model cache: opener invoked once on cold extract");
+            checkEq(first.sha256, expectedSha, "model cache: sha256 matches");
+            checkEq(first.byteCount, (long) payload.length, "model cache: byte count matches");
+            check(isReadOnlyFile(first.file),
+                    "model cache: cached file exists and is read-only");
+            check(first.canonicalPath.startsWith(tmpRoot.getCanonicalPath() + File.separator),
+                    "model cache: canonical path contained in private dir");
+
+            // 2. Warm hit: verifies existing file without calling opener again.
+            OcrModelCache.VerifiedModel second = OcrModelCache.ensureCachedModel(
+                    tmpRoot, "model.onnx", payload.length, expectedSha, opener);
+            check(second.cacheHit, "model cache: second load is cache hit");
+            checkEq(openCount[0], 1, "model cache: opener not called on valid cache hit");
+            checkEq(second.sha256, expectedSha, "model cache: hit sha256 matches");
+
+            // 3. Tampered cache file: detected, deleted, and rebuilt from opener.
+            first.file.setWritable(true, true);
+            FileOutputStream tamper = new FileOutputStream(first.file);
+            try {
+                byte[] bad = payload.clone();
+                bad[bad.length / 2] ^= 0x5a;
+                tamper.write(bad);
+            } finally {
+                tamper.close();
+            }
+            OcrModelCache.VerifiedModel rebuilt = OcrModelCache.ensureCachedModel(
+                    tmpRoot, "model.onnx", payload.length, expectedSha, opener);
+            check(!rebuilt.cacheHit, "model cache: tampered cache forces rebuild");
+            checkEq(openCount[0], 2, "model cache: opener re-invoked after tamper");
+            checkEq(rebuilt.sha256, expectedSha, "model cache: rebuilt sha256 matches");
+            check(isReadOnlyFile(rebuilt.file),
+                    "model cache: rebuilt file exists and is read-only");
+
+            // 4. Corrupted asset stream rejected and leaves no stray temp files.
+            File badDir = new File(tmpRoot, "bad");
+            boolean rejected = false;
+            try {
+                OcrModelCache.ensureCachedModel(badDir, "model.onnx", payload.length,
+                        "0000000000000000000000000000000000000000000000000000000000000000", opener);
+            } catch (IllegalStateException expected) {
+                rejected = true;
+            }
+            check(rejected, "model cache: mismatched stream sha256 rejected");
+            File[] badFiles = badDir.listFiles();
+            check(badFiles == null || badFiles.length == 0,
+                    "model cache: failed extraction leaves no temp or cache files");
+
+            // 5. Path traversal filename rejected.
+            expectIae(new Runnable() {
+                @Override public void run() {
+                    try {
+                        OcrModelCache.ensureCachedModel(tmpRoot, "../escape.onnx",
+                                payload.length, expectedSha, opener);
+                    } catch (RuntimeException re) {
+                        throw re;
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            }, "model cache: path traversal rejected");
+        } catch (Exception e) {
+            check(false, "model cache test threw unexpected exception: " + e);
+        } finally {
+            deleteTree(tmpRoot);
+        }
+    }
+
+    private static boolean isReadOnlyFile(File file) throws Exception {
+        if (file == null || !file.isFile()) return false;
+        try {
+            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(file.toPath());
+            return !perms.contains(PosixFilePermission.OWNER_WRITE)
+                    && !perms.contains(PosixFilePermission.GROUP_WRITE)
+                    && !perms.contains(PosixFilePermission.OTHERS_WRITE);
+        } catch (UnsupportedOperationException e) {
+            return !file.canWrite();
+        }
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteTree(c);
+            }
+        }
+        f.setWritable(true, true);
+        f.delete();
+    }
+
+    private static void testOcrIdlePolicyStateMachine() {
+        OcrIdlePolicy def = new OcrIdlePolicy();
+        check(def.getIdleUnloadMs() >= 60_000L && def.getIdleUnloadMs() <= 120_000L,
+                "idle policy: default timeout within 60s-120s");
+        expectIae(new Runnable() {
+            @Override public void run() { new OcrIdlePolicy(0L); }
+        }, "idle policy: rejects non-positive timeout");
+
+        OcrIdlePolicy p = new OcrIdlePolicy(75_000L);
+        long gen1 = p.onRequestStart();
+        checkEq(gen1, 1L, "idle policy: first request generation is 1");
+        check(!p.isIdleScheduled(), "idle policy: idle canceled on request start");
+
+        OcrIdlePolicy.FinishDecision d1 = p.onRequestFinish();
+        checkEq(d1.action, OcrIdlePolicy.FinishAction.SCHEDULE_IDLE,
+                "idle policy: normal finish schedules idle unload");
+        checkEq(d1.generation, gen1, "idle policy: decision carries current generation");
+        checkEq(d1.idleDelayMs, 75_000L, "idle policy: decision carries configured delay");
+        check(p.shouldExecuteIdleUnload(gen1), "idle policy: matching generation may unload");
+
+        // Starting a second request invalidates gen1's idle task.
+        long gen2 = p.onRequestStart();
+        check(!p.shouldExecuteIdleUnload(gen1), "idle policy: stale generation ignored");
+
+        // Memory pressure during in-flight defers reclaim to finish.
+        check(p.onMemoryPressure(), "idle policy: memory pressure accepted while alive");
+        check(p.isPendingReclaim(), "idle policy: pendingReclaim set");
+        OcrIdlePolicy.FinishDecision d2 = p.onRequestFinish();
+        checkEq(d2.action, OcrIdlePolicy.FinishAction.RECLAIM_DEFERRED,
+                "idle policy: finish triggers deferred reclaim when memory pressure occurred");
+        check(!p.shouldExecuteIdleUnload(gen2), "idle policy: idle not scheduled when reclaiming");
+        check(p.consumePendingReclaim(), "idle policy: worker consumes pendingReclaim");
+        check(!p.consumePendingReclaim(), "idle policy: second consume is false");
+
+        // Normal idle unload completion clears idleScheduled.
+        long gen3 = p.onRequestStart();
+        OcrIdlePolicy.FinishDecision d3 = p.onRequestFinish();
+        checkEq(d3.action, OcrIdlePolicy.FinishAction.SCHEDULE_IDLE, "idle policy: gen3 schedules idle");
+        check(p.shouldExecuteIdleUnload(gen3), "idle policy: gen3 eligible for idle unload");
+        p.onIdleUnloadCompleted(gen3);
+        check(!p.shouldExecuteIdleUnload(gen3), "idle policy: completed idle unload does not repeat");
+
+        // Destroy blocks future idle unloads and forces destroy reclaim on finish.
+        long gen4 = p.onRequestStart();
+        p.onDestroy();
+        check(p.isDestroyed(), "idle policy: destroyed flag set");
+        check(!p.shouldExecuteIdleUnload(gen4), "idle policy: destroyed blocks idle unload");
+        check(!p.onMemoryPressure(), "idle policy: memory pressure ignored after destroy");
+        OcrIdlePolicy.FinishDecision d4 = p.onRequestFinish();
+        checkEq(d4.action, OcrIdlePolicy.FinishAction.RECLAIM_DESTROY,
+                "idle policy: finish after destroy returns RECLAIM_DESTROY");
+    }
+
     private static List<Geom.Point> strokeFromBox(Geom.Box box) {
         return Arrays.asList(
                 new Geom.Point(box.left, box.top),
@@ -11730,5 +12129,180 @@ public final class CoreTests {
         List<LineImage> prefetched = OcrPrefetchPlanner.plan(leadingDotLineStrokes);
         checkEq(prefetched.size(), 1,
                 "OcrPrefetchPlanner.plan：行首点起笔单行应生成 1 张预取行图");
+    }
+
+    private static List<PageTracker.ObjectKey> objectKeys(String prefix, int count) {
+        List<PageTracker.ObjectKey> keys = new ArrayList<PageTracker.ObjectKey>(count);
+        for (int i = 0; i < count; i++) {
+            keys.add(new PageTracker.ObjectKey(prefix + "-" + i, 30000 + i));
+        }
+        return keys;
+    }
+
+    private static void testAuthoritativeBaselineShrinkAndPartialErase() {
+        // 1. 权威基线建立后收到对象数缩小的同页快照：同步下调基线并保持 authoritative，
+        //    后续续写第一笔即可触发自动转换，擦空后多笔快照也不误判为冷加载。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            t.forceBaseline(page, "shrink-snap", 4101, 10, "post-convert");
+            PageTracker.Decision shrunk = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 5)), true);
+            check(shrunk.accepted && !shrunk.pageChanged,
+                    "权威基线收缩：5 对象同页快照应被接受且不切页");
+            checkEq(shrunk.baseline, 5, "权威基线收缩：baseline 应同步下调至 5");
+            checkEq(shrunk.lastSeen, 5, "权威基线收缩：lastSeen 应同步下调至 5");
+            check(!shrunk.scheduleAuto, "权威基线收缩：缩小快照本身不调度转换");
+            check(t.hasAuthoritativeBaseline(), "权威基线收缩：authoritative 标志应保持为真");
+
+            PageTracker.Decision next = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 6)), true);
+            check(next.accepted && !next.pageChanged && next.scheduleAuto,
+                    "权威基线收缩后第 6 笔快照应立即调度自动转换");
+            checkEq(next.baseline, 5, "权威基线收缩后续写：baseline 保持 5");
+            checkEq(next.lastSeen, 6, "权威基线收缩后续写：lastSeen 更新为 6");
+
+            // 全部擦空至 0 后连续写入 2 笔，因 authoritative 仍为真，不应被误判为冷加载已有内容。
+            PageTracker.Decision cleared = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 0)), true);
+            checkEq(cleared.baseline, 0, "权威基线擦空：baseline 下调至 0");
+            checkEq(cleared.lastSeen, 0, "权威基线擦空：lastSeen 下调至 0");
+            check(!cleared.scheduleAuto && t.hasAuthoritativeBaseline(),
+                    "权威基线擦空：不调度且保持 authoritative");
+            PageTracker.Decision twoStrokes = t.onObservation(
+                    new PageTracker.Observation(page, "shrink-snap", 4101,
+                            objectKeys("ss", 2)), true);
+            check(twoStrokes.scheduleAuto && twoStrokes.baseline == 0 && twoStrokes.lastSeen == 2,
+                    "权威基线擦空后双笔快照应正常调度转换而非冷加载基线");
+        }
+
+        // 2. 同页 onUserAppend 高基线自愈重锚：未命中移除事件时直接收到追加事件。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            t.forceBaseline(page, "append-heal", 4102, 10, "post-convert");
+            PageTracker.Decision a1 = t.onUserAppend(page, "append-heal", 4102, 5, 6, true);
+            check(a1.accepted && !a1.pageChanged && a1.scheduleAuto,
+                    "同页追加自愈：第 6 笔应接受并触发防抖调度");
+            checkEq(a1.baseline, 5, "同页追加自愈：baseline 应重锚至 5");
+            checkEq(a1.lastSeen, 6, "同页追加自愈：lastSeen 应同步至 6");
+
+            PageTracker.Decision a2 = t.onUserAppend(page, "append-heal", 4102, 6, 7, true);
+            check(a2.accepted && !a2.pageChanged && a2.scheduleAuto,
+                    "同页追加自愈：后续第 7 笔应继续触发防抖调度");
+            checkEq(a2.baseline, 5, "同页追加自愈：后续笔画保持 baseline 为 5");
+            checkEq(a2.lastSeen, 7, "同页追加自愈：lastSeen 更新为 7");
+
+            // autoEnabled=false 时同样重锚基线但不调度。
+            PageTracker tOff = new PageTracker();
+            Object pageOff = new Object();
+            tOff.forceBaseline(pageOff, "append-heal-off", 4103, 10, "post-convert");
+            PageTracker.Decision offDec = tOff.onUserAppend(
+                    pageOff, "append-heal-off", 4103, 5, 6, false);
+            check(offDec.accepted && !offDec.scheduleAuto
+                    && offDec.baseline == 5 && offDec.lastSeen == 6,
+                    "关闭自动转换时同页追加仍同步重锚基线且不调度");
+        }
+
+        // 3. 同页未低于基线但先缩小再追加（totalCount <= lastSeen 且 newObjectIndex >= baseline）。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            t.forceBaseline(page, "shrink-append", 4104, 10, "post-convert");
+            for (int i = 10; i < 15; i++) {
+                t.onUserAppend(page, "shrink-append", 4104, i, i + 1, true);
+            }
+            checkEq(t.currentBaseline(), 10, "缩小再追加前置：baseline 为 10");
+            checkEq(t.currentLastSeen(), 15, "缩小再追加前置：lastSeen 为 15");
+
+            PageTracker.Decision afterPartial = t.onUserAppend(
+                    page, "shrink-append", 4104, 12, 13, true);
+            check(afterPartial.accepted && !afterPartial.pageChanged && afterPartial.scheduleAuto,
+                    "同页先缩小再追加：仍高于基线时应允许调度防抖");
+            checkEq(afterPartial.baseline, 10, "同页先缩小再追加：baseline 保持 10 不下移");
+            checkEq(afterPartial.lastSeen, 13, "同页先缩小再追加：lastSeen 同步为真实对象数 13");
+        }
+
+        // 4. 局部擦除保留未转区间与全部擦除边界。
+        {
+            PageTracker t = new PageTracker();
+            Object page = new Object();
+            PageTracker.Decision init = t.forceBaseline(page, "partial-erase", 4105, 10, "post-convert");
+            PendingBatch pending = new PendingBatch();
+            PendingBatch.KeyOf keyOf = new PendingBatch.KeyOf() {
+                @Override public PageTracker.ObjectKey keyOf(Object item) {
+                    return (PageTracker.ObjectKey) item;
+                }
+            };
+            List<PageTracker.ObjectKey> all15 = objectKeys("pe", 15);
+            for (int i = 10; i < 15; i++) {
+                PageTracker.Decision add = t.onUserAppend(page, "partial-erase", 4105, i, i + 1, true);
+                pending.add(add.groupId, Arrays.asList((Object) all15.get(i)), keyOf);
+            }
+            checkEq(pending.size(), 5, "局部擦除前置：待转队列含 5 笔");
+
+            // 擦除最后 2 笔，剩余 13 个对象（高于基线 10）。
+            List<PageTracker.ObjectKey> live13 = new ArrayList<PageTracker.ObjectKey>(all15.subList(0, 13));
+            PageTracker.Decision partial = t.onObservation(
+                    new PageTracker.Observation(page, "partial-erase", 4105, live13), true);
+            check(partial.accepted && !partial.pageChanged && !partial.scheduleAuto,
+                    "局部擦除快照：同页接受且快照决策不直接触发增长调度");
+            checkEq(partial.baseline, 10, "局部擦除快照：baseline 保持 10");
+            checkEq(partial.lastSeen, 13, "局部擦除快照：lastSeen 更新为 13");
+            check(partial.lastSeen > partial.baseline,
+                    "局部擦除快照：满足 lastSeen > baseline 以供 onPageObjects 重调度");
+            PendingBatch.Resolved resolved = pending.resolveAgainst(live13, keyOf);
+            checkEq(resolved.dropped, 2, "局部擦除快照：裁剪掉已擦除的 2 笔待转对象");
+            checkEq(resolved.strokes.size(), 3, "局部擦除快照：保留剩余 3 笔未转新笔迹");
+
+            // 全部擦除至基线 10：lastSeen == baseline，应取消防抖不转换。
+            List<PageTracker.ObjectKey> live10 = new ArrayList<PageTracker.ObjectKey>(all15.subList(0, 10));
+            PageTracker.Decision exactBase = t.onObservation(
+                    new PageTracker.Observation(page, "partial-erase", 4105, live10), true);
+            checkEq(exactBase.baseline, 10, "全部擦除至基线：baseline 保持 10");
+            checkEq(exactBase.lastSeen, 10, "全部擦除至基线：lastSeen 等于 baseline");
+            check(!exactBase.scheduleAuto, "全部擦除至基线：不触发自动转换");
+
+            // 继续擦除至低于基线（8 个对象）：baseline 与 lastSeen 同步降至 8。
+            List<PageTracker.ObjectKey> live8 = new ArrayList<PageTracker.ObjectKey>(all15.subList(0, 8));
+            PageTracker.Decision belowBase = t.onObservation(
+                    new PageTracker.Observation(page, "partial-erase", 4105, live8), true);
+            checkEq(belowBase.baseline, 8, "擦除低于基线：baseline 下调至 8");
+            checkEq(belowBase.lastSeen, 8, "擦除低于基线：lastSeen 等于 baseline（8）");
+            check(!belowBase.scheduleAuto, "擦除低于基线：不触发自动转换");
+            checkEq(belowBase.groupId, init.groupId, "擦除全程保持同一页面组");
+        }
+
+        // 5. 历史撤销抑制边界：HistoryGuard 抑制窗口内收到缩小或恢复快照不得误转历史墨迹。
+        {
+            PageTracker t = new PageTracker();
+            HistoryGuard guard = new HistoryGuard();
+            Object page = new Object();
+            PageTracker.Decision init = t.forceBaseline(page, "hist-bound", 4106, 10, "post-convert");
+            for (int i = 10; i < 15; i++) {
+                t.onUserAppend(page, "hist-bound", 4106, i, i + 1, true);
+            }
+            guard.onHistoryEvent(PageTracker.HISTORY_UNDO, init.groupId);
+            check(guard.isSuppressedFor(init.groupId),
+                    "历史撤销抑制边界：UNDO 事件应激活当前页面组抑制");
+
+            PageTracker.Decision shrunkWhileSuppressed = t.onObservation(
+                    new PageTracker.Observation(page, "hist-bound", 4106,
+                            objectKeys("hb", 13)), true);
+            checkEq(shrunkWhileSuppressed.baseline, 10,
+                    "历史撤销抑制边界：缩小快照保持 baseline=10");
+            checkEq(shrunkWhileSuppressed.lastSeen, 13,
+                    "历史撤销抑制边界：缩小快照更新 lastSeen=13");
+            check(guard.isSuppressedFor(shrunkWhileSuppressed.groupId),
+                    "历史撤销抑制边界：抑制窗口持续生效，阻止 onPageObjects 重调度");
+
+            // 只有真实用户正向提交才解除抑制。
+            guard.onUserAdd(init.groupId);
+            check(!guard.isSuppressedFor(init.groupId),
+                    "历史撤销抑制边界：真实用户提交后解除抑制");
+        }
     }
 }

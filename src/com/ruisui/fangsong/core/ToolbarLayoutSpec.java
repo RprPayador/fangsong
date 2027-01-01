@@ -76,6 +76,19 @@ public final class ToolbarLayoutSpec {
         return new int[]{width, height};
     }
 
+    /**
+     * Returns true when the resolved target pixel size is valid (> 0 on both
+     * axes) and differs from the existing LayoutParams width or height.
+     */
+    public static boolean needsSizeUpdate(
+            int currentWidthPx, int currentHeightPx,
+            int targetWidthPx, int targetHeightPx) {
+        if (targetWidthPx <= 0 || targetHeightPx <= 0) {
+            return false;
+        }
+        return currentWidthPx != targetWidthPx || currentHeightPx != targetHeightPx;
+    }
+
     public static int[] entrySize(float density) {
         return new int[]{
                 dpToPx(TOOLBAR_WIDTH_DP, density),
