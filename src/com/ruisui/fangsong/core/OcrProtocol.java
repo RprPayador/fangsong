@@ -17,6 +17,15 @@ public final class OcrProtocol {
     public static final int TRANSACTION_RECOGNIZE = 1;
     public static final int TRANSACTION_WARMUP = 2;
     public static final int TRANSACTION_PING = 3;
+    public static final int TRANSACTION_RESCORE_LM = 4;
+
+    public static final int MAX_LM_CANDIDATES_PER_POS = 8;
+    public static final int MAX_LM_PAGE_TERMS = 64;
+    public static final int MAX_LM_TERM_CHARS = 16;
+    public static final int MAX_LM_SEQ_LEN = 128;
+    public static final int MAX_LM_AMBIGUOUS_POSITIONS = 4;
+    public static final int MAX_MAIN_THREAD_LM_AMBIGUOUS_POSITIONS = 2;
+    public static final int MIN_LM_REMAINING_BUDGET_MS = 45;
 
     public static final int STATUS_OK = 1;
     public static final int STATUS_UNAVAILABLE = 2;
@@ -82,4 +91,22 @@ public final class OcrProtocol {
     public static final String ONNXRUNTIME_VERSION = "1.19.2";
     public static final String ONNXRUNTIME_AAR_SHA256 =
             "84737dd1fdb715f0ee695c0a9864f6949b66ecb4c46ca733bc9211bf0c2a7b5f";
+
+    /** Offline MacBERT4CSC + jieba CJK lexicon metadata (verified before load). */
+    public static final String LM_MODEL_ASSET = "lm/macbert4csc_int8.onnx.gz";
+    public static final String LM_VOCAB_ASSET = "lm/vocab.txt";
+    public static final String LM_LEXICON_ASSET = "lm/jieba_cjk_dict.tsv";
+    public static final String LM_MODEL_VERSION = "macbert4csc_base_chinese_int8";
+    public static final String LM_MODEL_GZ_SHA256 =
+            "469a9957ee1fbebb5b3be2cc57af9d83e820ea828b3c66b22ba27152b685e9ec";
+    public static final long LM_MODEL_GZ_BYTES = 59469805L;
+    public static final String LM_MODEL_ONNX_SHA256 =
+            "11fd06011b1381bcb2f5ac1cd9c208d502ce652876c79c2903bcd786e0bfb97b";
+    public static final long LM_MODEL_ONNX_BYTES = 103126077L;
+    public static final String LM_VOCAB_SHA256 =
+            "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c";
+    public static final int LM_VOCAB_ENTRIES = 21128;
+    public static final String LM_LEXICON_SHA256 =
+            "e3689bba1e28dcad0cdd17670eb6a81915bd3f889840867e3072aad24969622a";
+    public static final int LM_LEXICON_ENTRIES = 348811;
 }

@@ -637,7 +637,7 @@ public final class SelectionPlanner<T> {
         }
         return new Converter.SelectionOutcome<T>(
                 Converter.Outcome.success(convertedText.toString(), result.removed.size(),
-                        result.added.size(), t0),
+                        result.added.size(), t0, rec == null ? null : rec.extractedTerms),
                 kept, mode);
     }
 
@@ -778,7 +778,7 @@ public final class SelectionPlanner<T> {
         if (removedOut != null) removedOut.addAll(runStrokes);
         for (Converter.BuiltCjk<T> built : builtRuns) textRunBuilder.recordTypography(built);
         return Converter.Outcome.success(convertedText.toString(), result.removed.size(),
-                result.added.size(), t0);
+                result.added.size(), t0, rec == null ? null : rec.extractedTerms);
     }
 
     /** Converts one accepted CJK span, keeping every foreign/protected stroke. */

@@ -41,4 +41,16 @@ public final class OcrPrefetchPlanner {
         }
         return images;
     }
+
+    /** Computes a bounded rescore prefetch key for a candidate line + page context. */
+    public static long rescorePrefetchKey(String hwrVisible,
+            SentenceCandidateRescorer.CandidateSlot[] slots,
+            List<String> pageTerms, int maxAmbiguousLm) {
+        if (hwrVisible == null || hwrVisible.isEmpty() || slots == null
+                || slots.length != hwrVisible.length()) {
+            return 0L;
+        }
+        return new OcrIpcCodec.RescoreRequest(
+                hwrVisible, slots, pageTerms, maxAmbiguousLm).cacheKeyHash;
+    }
 }

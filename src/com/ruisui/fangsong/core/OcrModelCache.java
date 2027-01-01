@@ -3,10 +3,12 @@ package com.ruisui.fangsong.core;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Pure-Java streaming SHA-256 verifier and private-cache extractor for the
@@ -80,22 +82,90 @@ public final class OcrModelCache {
             if (!expectedSha256.equals(extractedSha)) {
                 throw new IllegalStateException("model sha256 mismatch");
             }
-            tmp.setReadable(true, true);
-            tmp.setWritable(false, false);
-            if (!tmp.renameTo(target)) {
-                deleteQuietly(target);
-                if (!tmp.renameTo(target)) {
-                    throw new IOException("failed to commit cached model file");
-                }
-            }
+            VerifiedModel committed = commitCachedModel(
+                    canonicalDir, tmp, target, expectedBytes, extractedSha);
             renamed = true;
-            String committedCanonical = verifyContainedPath(canonicalDir, target);
-            return new VerifiedModel(target, committedCanonical, expectedBytes, extractedSha, false);
+            return committed;
         } finally {
             if (!renamed) {
                 deleteQuietly(tmp);
             }
         }
+    }
+
+    /**
+     * Ensures a verified, decompressed read-only model file exists inside
+     * {@code cacheDir} from a gzip-compressed asset stream. If {@code fileName}
+     * already exists and passes output size + SHA-256 verification, it is reused
+     * without re-decompressing; otherwise {@code opener} is streamed with an
+     * 8 KiB buffer through {@link GZIPInputStream}, verifying both compressed
+     * asset SHA-256/bytes and output ONNX SHA-256/bytes before atomic rename.
+     */
+    public static VerifiedModel ensureCachedGzipModel(File cacheDir, String fileName,
+            long expectedCompressedBytes, String expectedCompressedSha256,
+            long expectedOutputBytes, String expectedOutputSha256,
+            StreamOpener opener) throws Exception {
+        if (cacheDir == null || fileName == null || fileName.isEmpty()
+                || fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0
+                || fileName.contains("..")) {
+            throw new IllegalArgumentException("invalid cache location");
+        }
+        if (expectedCompressedBytes <= 0L
+                || expectedCompressedSha256 == null || expectedCompressedSha256.isEmpty()
+                || expectedOutputBytes <= 0L
+                || expectedOutputSha256 == null || expectedOutputSha256.isEmpty()
+                || opener == null) {
+            throw new IllegalArgumentException("invalid model verification parameters");
+        }
+        if (!cacheDir.isDirectory() && !cacheDir.mkdirs() && !cacheDir.isDirectory()) {
+            throw new IOException("unable to create private model cache dir");
+        }
+        String canonicalDir = cacheDir.getCanonicalPath();
+        File target = new File(cacheDir, fileName);
+        String targetCanonical = verifyContainedPath(canonicalDir, target);
+
+        if (target.isFile()) {
+            String existingSha = streamVerifyFile(target, expectedOutputBytes);
+            if (expectedOutputSha256.equals(existingSha)) {
+                return new VerifiedModel(target, targetCanonical, expectedOutputBytes, existingSha, true);
+            }
+            deleteQuietly(target);
+        }
+
+        File tmp = File.createTempFile("ocr_gzmodel_", ".tmp", cacheDir);
+        boolean committed = false;
+        try {
+            verifyContainedPath(canonicalDir, tmp);
+            String outputSha = streamGunzipAndHash(
+                    opener, tmp,
+                    expectedCompressedBytes, expectedCompressedSha256,
+                    expectedOutputBytes);
+            if (!expectedOutputSha256.equals(outputSha)) {
+                throw new IllegalStateException("model sha256 mismatch");
+            }
+            VerifiedModel model = commitCachedModel(
+                    canonicalDir, tmp, target, expectedOutputBytes, outputSha);
+            committed = true;
+            return model;
+        } finally {
+            if (!committed) {
+                deleteQuietly(tmp);
+            }
+        }
+    }
+
+    private static VerifiedModel commitCachedModel(String canonicalDir, File tmp, File target,
+            long expectedBytes, String sha256) throws IOException {
+        tmp.setReadable(true, true);
+        tmp.setWritable(false, false);
+        if (!tmp.renameTo(target)) {
+            deleteQuietly(target);
+            if (!tmp.renameTo(target)) {
+                throw new IOException("failed to commit cached model file");
+            }
+        }
+        String committedCanonical = verifyContainedPath(canonicalDir, target);
+        return new VerifiedModel(target, committedCanonical, expectedBytes, sha256, false);
     }
 
     /**
@@ -198,5 +268,107 @@ public final class OcrModelCache {
             sb.append(Character.forDigit(b & 0xf, 16));
         }
         return sb.toString();
+    }
+
+    private static final class CountingDigestInputStream extends FilterInputStream {
+        private final MessageDigest digest;
+        private final long maxBytes;
+        private long count;
+
+        CountingDigestInputStream(InputStream in, MessageDigest digest, long maxBytes) {
+            super(in);
+            this.digest = digest;
+            this.maxBytes = maxBytes;
+        }
+
+        @Override public int read() throws IOException {
+            int b = in.read();
+            if (b >= 0) {
+                count++;
+                if (count > maxBytes) {
+                    throw new IllegalStateException("compressed model size mismatch: >" + maxBytes);
+                }
+                digest.update((byte) b);
+            }
+            return b;
+        }
+
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            int n = in.read(b, off, len);
+            if (n > 0) {
+                count += n;
+                if (count > maxBytes) {
+                    throw new IllegalStateException("compressed model size mismatch: >" + maxBytes);
+                }
+                digest.update(b, off, n);
+            }
+            return n;
+        }
+
+        long getCount() {
+            return count;
+        }
+
+        String hexDigest() {
+            return toHex(digest.digest());
+        }
+    }
+
+    private static String streamGunzipAndHash(StreamOpener opener, File dst,
+            long expectedCompressedBytes, String expectedCompressedSha256,
+            long expectedOutputBytes) throws Exception {
+        InputStream rawIn = null;
+        CountingDigestInputStream compressedIn = null;
+        GZIPInputStream gzipIn = null;
+        FileOutputStream out = null;
+        try {
+            MessageDigest compressedMd = newSha256();
+            MessageDigest outputMd = newSha256();
+            rawIn = opener.open();
+            if (rawIn == null) {
+                throw new IllegalStateException("null model asset stream");
+            }
+            compressedIn = new CountingDigestInputStream(rawIn, compressedMd, expectedCompressedBytes);
+            gzipIn = new GZIPInputStream(compressedIn, STREAM_BUFFER_BYTES);
+            out = new FileOutputStream(dst);
+            byte[] buf = new byte[STREAM_BUFFER_BYTES];
+            long outTotal = 0L;
+            int n;
+            while ((n = gzipIn.read(buf)) > 0) {
+                outTotal += n;
+                if (outTotal > expectedOutputBytes) {
+                    throw new IllegalStateException("model size mismatch: >" + expectedOutputBytes);
+                }
+                outputMd.update(buf, 0, n);
+                out.write(buf, 0, n);
+            }
+            if (outTotal != expectedOutputBytes) {
+                throw new IllegalStateException("model size mismatch: " + outTotal);
+            }
+            // Drain any remaining compressed stream bytes (e.g. gzip trailer unread by buffer)
+            // so compressed byte count and SHA-256 cover the full asset stream.
+            while (compressedIn.read(buf) > 0) {
+                // CountingDigestInputStream enforces <= expectedCompressedBytes
+            }
+            if (compressedIn.getCount() != expectedCompressedBytes) {
+                throw new IllegalStateException(
+                        "compressed model size mismatch: " + compressedIn.getCount());
+            }
+            String actualCompressedSha = compressedIn.hexDigest();
+            if (!expectedCompressedSha256.equals(actualCompressedSha)) {
+                throw new IllegalStateException("compressed model sha256 mismatch");
+            }
+            out.flush();
+            try {
+                out.getFD().sync();
+            } catch (Throwable ignored) {}
+            return toHex(outputMd.digest());
+        } finally {
+            if (out != null) try { out.close(); } catch (Throwable ignored) {}
+            if (gzipIn != null) try { gzipIn.close(); } catch (Throwable ignored) {}
+            if (compressedIn == null && rawIn != null) {
+                try { rawIn.close(); } catch (Throwable ignored) {}
+            }
+        }
     }
 }

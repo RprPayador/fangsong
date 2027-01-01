@@ -144,6 +144,12 @@ public final class CoreTests {
         testStrokeRenderPipelineOptimizations();
         testPageTrackerLazyObjectKeyProvider();
         testObjectKeyIndexAndCoreHashEquivalence();
+        testChineseLexiconRealAssets();
+        testBertWordPieceTokenizerRealAssets();
+        testOcrCtcDecoderTopKParity();
+        testOcrIpcCodecAndBuffer();
+        testOcrModelCacheGzipAndValidation();
+        testClosedSetRescorerAndPageContext();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -561,6 +567,7 @@ public final class CoreTests {
         final List<String> calls = new ArrayList<String>();
         final List<Integer> colorsSeen = new ArrayList<Integer>();
         String recText = "工";
+        String[] recCandidates;
         int[] recStart = new int[]{0};
         int[] recEnd = new int[]{2};
         boolean recThrow = false;
@@ -611,7 +618,7 @@ public final class CoreTests {
                     // Verify marker/valid filtering before recognition.
                     Converter.Recognition r = new Converter.Recognition();
                     r.text = recText;
-                    r.candidates = new String[]{recText};
+                    r.candidates = recCandidates != null ? recCandidates.clone() : new String[]{recText};
                     r.start = recStart.clone();
                     r.end = recEnd.clone();
                     return r;
@@ -716,7 +723,7 @@ public final class CoreTests {
                     calls.add("recognize:" + candidates.size());
                     Converter.Recognition r = new Converter.Recognition();
                     r.text = recText;
-                    r.candidates = new String[]{recText};
+                    r.candidates = recCandidates != null ? recCandidates.clone() : new String[]{recText};
                     r.start = recStart.clone();
                     r.end = recEnd.clone();
                     return r;
@@ -800,7 +807,7 @@ public final class CoreTests {
                     calls.add("recognize:" + candidates.size());
                     Converter.Recognition r = new Converter.Recognition();
                     r.text = recText;
-                    r.candidates = new String[]{recText};
+                    r.candidates = recCandidates != null ? recCandidates.clone() : new String[]{recText};
                     r.start = recStart.clone();
                     r.end = recEnd.clone();
                     return r;
@@ -3730,26 +3737,37 @@ public final class CoreTests {
         float[] hwrCenters = new float[3];
         for (int i = 0; i < 3; i++) hwrCenters[i] = image.projectX(Geom.bbox(pts.get(i)).centerX());
 
-        Converter.Recognition h1 = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        // Valid HWR CJK characters are NEVER overwritten by standalone raw OCR alone.
+        Converter.Recognition h1Standalone = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
         OcrResult o1 = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
+        OcrTextAligner.Result r1NoNbest = OcrTextAligner.align(
+                h1Standalone, pts, OcrResponse.ok(o1), image);
+        check(!r1NoNbest.applied && "no_nbest_corroboration".equals(r1NoNbest.reason)
+                        && "卢玉清".equals(r1NoNbest.recognition.text),
+                "demoted align: standalone raw OCR never overrides valid HWR CJK");
+
+        // When HWR N-best (cands[1..k]) independently contains the OCR char, align refines cleanly.
+        Converter.Recognition h1 = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        h1.candidates = new String[]{"卢玉清", "卢玉倩", "卢玉情"};
         OcrTextAligner.Result r1 = OcrTextAligner.align(h1, pts, OcrResponse.ok(o1), image);
-        check(r1.applied, "v116 align: one-to-one refine applied");
-        checkEq(r1.recognition.text, "卢玉倩", "v116 align: OCR 倩 drives 清->倩");
+        check(r1.applied, "v116 align: N-best corroborated refine applied");
+        checkEq(r1.recognition.text, "卢玉倩", "v116 align: OCR 倩 + N-best drives 清->倩");
         checkEq(r1.changed, 1, "v116 align: changed count");
         checkEq(r1.recognition.start[0], 0, "v116 align: HWR map preserved");
         checkEq(r1.recognition.end[2], 2, "v116 align: HWR end preserved");
         check(r1.recognition.start != h1.start, "v116 align: arrays copied not aliased");
 
-        // Neither 倩 nor 情 is hardcoded: both directions follow the OCR text.
+        // Neither 倩 nor 情 is hardcoded: both directions follow N-best + OCR consensus.
         Converter.Recognition h2 = hwr("卢玉情", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        h2.candidates = new String[]{"卢玉情", "卢玉倩"};
         OcrResult o2 = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
         OcrTextAligner.Result r2 = OcrTextAligner.align(h2, pts, OcrResponse.ok(o2), image);
         check(r2.applied && "卢玉倩".equals(r2.recognition.text),
-                "v116 align: OCR 倩 refines HWR 情 without global mapping");
+                "v116 align: OCR 倩 + N-best refines HWR 情 without global mapping");
         OcrResult o3 = ocrForCenters("卢玉情", 0.95f, pts, null, 0.95f);
         OcrTextAligner.Result r3 = OcrTextAligner.align(h1, pts, OcrResponse.ok(o3), image);
         check(r3.applied && "卢玉情".equals(r3.recognition.text),
-                "v116 align: OCR 情 refines HWR 倩 without global mapping");
+                "v116 align: OCR 情 + N-best refines HWR 清 without global mapping");
 
         // Character count mismatch: never divide strokes by OCR char count.
         OcrResult shortOcr = new OcrResult("卢玉", 0.95f, new float[]{0.9f, 0.9f},
@@ -3823,12 +3841,14 @@ public final class CoreTests {
         float[] c6 = new float[]{img6.projectX(b0.centerX()), img6.projectX(b1.centerX()),
                 img6.projectX(b2.centerX()), img6.projectX(b3.centerX())};
         Converter.Recognition hMix = hwr("中，a文", new int[]{0, 2, 3, 4}, new int[]{1, 2, 3, 5});
+        hMix.candidates = new String[]{"中，a文", "国，a学"};
         OcrResult oMix = ocrFromCenters("国.a学", 0.95f, c6, 0.95f);
         OcrTextAligner.Result rmix = OcrTextAligner.align(hMix, p6, OcrResponse.ok(oMix), img6);
         check(rmix.applied, "v116 align: mixed punctuation/latin line accepted");
         checkEq(rmix.recognition.text, "国，a学", "v116 align: only mapped CJK positions refined");
         checkEq(rmix.recognition.start[1], 2, "v116 align: punctuation stroke range preserved");
         Converter.Recognition hFormula = hwr("中f", new int[]{0, 2}, new int[]{1, 3});
+        hFormula.candidates = new String[]{"中f", "国f"};
         List<List<Geom.Point>> p4 = p6.subList(0, 4);
         LineImage img4 = OcrLineRenderer.render(p4);
         Geom.Box fb = Geom.bbox(p4.get(2)); fb.include(Geom.bbox(p4.get(3)));
@@ -3885,14 +3905,21 @@ public final class CoreTests {
                         events.add(applied + ":" + reason + ":" + changed);
                     }
                 });
+        Converter.Recognition hNoNbest = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        Converter.Recognition unrefined = refiner.refine(new ArrayList<Stroke>(), pts, hNoNbest);
+        checkEq(unrefined.text, "卢玉清", "demoted refiner: raw OCR alone without N-best/LM keeps HWR");
+
         Converter.Recognition h = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        h.candidates = new String[]{"卢玉清", "卢玉倩"};
         Converter.Recognition refined = refiner.refine(new ArrayList<Stroke>(), pts, h);
-        checkEq(refined.text, "卢玉倩", "v116 refiner: renders, calls client and aligns");
-        checkEq(client.calls, 1, "v116 refiner: one client call");
+        checkEq(refined.text, "卢玉倩", "v116 refiner: renders, calls client and aligns with N-best");
+        checkEq(client.calls, 2, "v116 refiner: client called per refine invocation");
         check(client.lastImage != null && client.lastImage.gray.length <= OcrProtocol.MAX_IMAGE_BYTES,
                 "v116 refiner: image bounded");
-        checkEq(events.size(), 1, "v116 refiner: listener called once");
-        check(events.get(0).startsWith("true:aligned"), "v116 refiner: listener outcome applied");
+        checkEq(events.size(), 2, "v116 refiner: listener called per invocation");
+        check(events.get(0).startsWith("false:no_nbest_corroboration")
+                        && events.get(1).startsWith("true:aligned"),
+                "v116 refiner: listener outcomes track demotion and N-best consensus");
 
         FakeOcrClient failing = new FakeOcrClient();
         failing.throwsError = true;
@@ -3927,18 +3954,30 @@ public final class CoreTests {
     }
 
     private static void testConverterOcrIntegrationV116() {
-        // 1. OCR text drives glyph choice through the real Converter entry.
+        // 1. N-best + OCR text drives glyph choice through the real Converter entry;
+        //    standalone raw OCR without N-best/LM leaves valid HWR CJK unchanged.
         List<List<Geom.Point>> pts = threeCharPoints();
         List<Stroke> orig = namedStrokes(new String[]{"s0", "s1", "s2"}, pts, 0xFF223344);
+        OcrResult o = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
+
+        Fixture fRawOnly = new Fixture(orig, 0, 0, 1, 1, 2, 2);
+        fRawOnly.recText = "卢玉清";
+        FakeOcrClient clientRawOnly = new FakeOcrClient();
+        clientRawOnly.response = OcrResponse.ok(o);
+        fRawOnly.textRefiner = new OcrTextRefiner<Stroke>(clientRawOnly, null);
+        Converter.Outcome outRawOnly = fRawOnly.run();
+        check(outRawOnly.converted && "卢玉清".equals(outRawOnly.text),
+                "demoted converter: standalone raw OCR without N-best/LM preserves HWR CJK");
+
         Fixture f = new Fixture(orig, 0, 0, 1, 1, 2, 2);
         f.recText = "卢玉清";
-        OcrResult o = ocrForCenters("卢玉倩", 0.95f, pts, null, 0.95f);
+        f.recCandidates = new String[]{"卢玉清", "卢玉倩"};
         FakeOcrClient client = new FakeOcrClient();
         client.response = OcrResponse.ok(o);
         f.textRefiner = new OcrTextRefiner<Stroke>(client, null);
         Converter.Outcome out = f.run();
         check(out.converted, "v116 converter: OCR-refined line converts");
-        checkEq(out.text, "卢玉倩", "v116 converter: PP-OCRv5 text drives replacement");
+        checkEq(out.text, "卢玉倩", "v116 converter: N-best + PP-OCRv5 drives replacement");
         boolean renderedQian = false;
         for (String c : f.calls) if (c.startsWith("render:倩")) renderedQian = true;
         check(renderedQian, "v116 converter: glyph rendered for OCR char 倩");
@@ -3949,6 +3988,7 @@ public final class CoreTests {
         // 2. OCR "情" is not globally turned into 倩.
         Fixture fq = new Fixture(orig, 0, 0, 1, 1, 2, 2);
         fq.recText = "卢玉清";
+        fq.recCandidates = new String[]{"卢玉清", "卢玉情"};
         OcrResult oq = ocrForCenters("卢玉情", 0.95f, pts, null, 0.95f);
         FakeOcrClient clientQ = new FakeOcrClient();
         clientQ.response = OcrResponse.ok(oq);
@@ -3998,9 +4038,10 @@ public final class CoreTests {
         Converter.Outcome outL = lowF.run();
         check(outL.converted && "工".equals(outL.text), "v116 converter: low confidence falls back to HWR");
 
-        // 5. Missing glyph in OCR text keeps the original ink untouched.
+        // 5. Missing glyph in N-best + OCR text keeps the original ink untouched.
         Fixture missing = new Fixture(gongStrokes(), 0, 2);
         missing.recText = "工";
+        missing.recCandidates = new String[]{"工", "龘"};
         missing.missingGlyphs.add('龘');
         OcrResult missingO = new OcrResult("龘", 0.95f, new float[]{0.95f},
                 new float[]{0.9f}, new float[]{0.4f}, new float[]{0.6f});
@@ -4023,6 +4064,7 @@ public final class CoreTests {
         List<Stroke> mixStrokes = namedStrokes(new String[]{"c0", "c1", "lat", "c3", "c4"}, mp, 0xFF112233);
         Fixture mix = new Fixture(mixStrokes, 0, 1, 2, 2, 3, 4);
         mix.recText = "中a文";
+        mix.recCandidates = new String[]{"中a文", "国a学"};
         mix.mixedEnabled = true;
         LineImage mimg = OcrLineRenderer.render(mp);
         Geom.Box mb0 = Geom.bbox(mp.get(0)); mb0.include(Geom.bbox(mp.get(1)));
@@ -4046,6 +4088,7 @@ public final class CoreTests {
         // 7. Adjacent punctuation stroke preserved; only CJK runs replaced.
         Fixture punct = new Fixture(mixStrokes, 0, 1, 2, 2, 3, 4);
         punct.recText = "中，文";
+        punct.recCandidates = new String[]{"中，文", "国，学"};
         punct.mixedEnabled = true;
         OcrResult punctO = ocrFromCenters("国.学", 0.95f, new float[]{
                 mimg.projectX(mb0.centerX()), mimg.projectX(mb1.centerX()),
@@ -4070,6 +4113,7 @@ public final class CoreTests {
         List<Stroke> partialStrokes = namedStrokes(new String[]{"p0", "p1", "extra"}, pp2, 0xFF112233);
         Fixture partial = new Fixture(partialStrokes, 0, 1);
         partial.recText = "中";
+        partial.recCandidates = new String[]{"中", "国"};
         partial.mixedEnabled = true;
         LineImage pimage = OcrLineRenderer.render(pp2);
         Geom.Box pb0 = Geom.bbox(pp2.get(0)); pb0.include(Geom.bbox(pp2.get(1)));
@@ -4096,6 +4140,7 @@ public final class CoreTests {
         List<Stroke> repeatStrokes = namedStrokes(new String[]{"r0", "r1", "r2", "r3"}, rp, 0xFF112233);
         Fixture repeat = new Fixture(repeatStrokes, 0, 1, 2, 3);
         repeat.recText = "射射";
+        repeat.recCandidates = new String[]{"射射", "谢谢"};
         LineImage rimg = OcrLineRenderer.render(rp);
         Geom.Box rb0 = Geom.bbox(rp.get(0)); rb0.include(Geom.bbox(rp.get(1)));
         Geom.Box rb1 = Geom.bbox(rp.get(2)); rb1.include(Geom.bbox(rp.get(3)));
@@ -4120,6 +4165,7 @@ public final class CoreTests {
                 new String[]{"f0", "f1", "fx0", "fx1", "fx2"}, fp, 0xFF112233);
         Fixture formulaMix = new Fixture(formulaStrokes, 0, 1, 2, 2, 3, 3, 4, 4);
         formulaMix.recText = "中x+1";
+        formulaMix.recCandidates = new String[]{"中x+1", "国x+1"};
         formulaMix.mixedEnabled = true;
         formulaMix.formulaEnabled = true;
         formulaMix.latex = "x+1";
@@ -4145,6 +4191,7 @@ public final class CoreTests {
         final List<Stroke> additions = new ArrayList<Stroke>();
         Fixture undoFixture = new Fixture(orig, 0, 0, 1, 1, 2, 2);
         undoFixture.recText = "卢玉清";
+        undoFixture.recCandidates = new String[]{"卢玉清", "卢玉倩"};
         FakeOcrClient undoC = new FakeOcrClient();
         undoC.response = OcrResponse.ok(o);
         undoFixture.textRefiner = new OcrTextRefiner<Stroke>(undoC, null);
@@ -4455,13 +4502,24 @@ public final class CoreTests {
         check(Math.abs(lastCol - 1f) < 0.001f, "ocr geom: right padding is white");
 
         // Per-character gate: an ambiguous character (high probability but a
-        // near-tie with the runner-up) is skipped instead of replaced.
+        // near-tie with the runner-up) is skipped instead of replaced; and even
+        // 0.99/0.90 standalone OCR never replaces valid HWR CJK without N-best match.
+        Converter.Recognition hNoCand = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
         Converter.Recognition h = hwr("卢玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        h.candidates = new String[]{"卢玉清", "卢玉倩"};
         LineImage img3 = OcrLineRenderer.render(pts);
         float[] hc = new float[3];
         for (int i = 0; i < 3; i++) hc[i] = img3.projectX(Geom.bbox(pts.get(i)).centerX());
         float[] starts = new float[]{hc[0] - 0.03f, hc[1] - 0.03f, hc[2] - 0.03f};
         float[] ends = new float[]{hc[0] + 0.03f, hc[1] + 0.03f, hc[2] + 0.03f};
+
+        OcrResult strongOcr = new OcrResult("卢玉倩", 0.98f,
+                new float[]{0.99f, 0.99f, 0.99f},
+                new float[]{0.90f, 0.90f, 0.90f}, starts, ends);
+        OcrTextAligner.Result standaloneBlocked = OcrTextAligner.align(
+                hNoCand, pts, OcrResponse.ok(strongOcr), img3);
+        check(!standaloneBlocked.applied && "no_nbest_corroboration".equals(standaloneBlocked.reason),
+                "ocr gate: standalone OCR cannot override valid HWR CJK without N-best");
 
         OcrResult partial = new OcrResult("卢玉倩", 0.9f,
                 new float[]{0.99f, 0.99f, 0.95f},
@@ -4471,7 +4529,7 @@ public final class CoreTests {
         checkEq(r.recognition.text, "卢玉清", "ocr gate: no replacement without margin");
         check(r.reason.equals("low_char_margin"), "ocr gate: reports margin reason");
 
-        // Strong per-character evidence replaces even when the line mean is low.
+        // Strong per-character evidence replaces even when the line mean is low (with N-best).
         OcrResult lowLine = new OcrResult("卢玉倩", 0.36f,
                 new float[]{0.99f, 0.99f, 0.95f},
                 new float[]{0.90f, 0.90f, 0.90f}, starts, ends);
@@ -4485,6 +4543,7 @@ public final class CoreTests {
         // One ambiguous character must not block its confident neighbours: here
         // position 2 keeps HWR while position 0 still changes.
         Converter.Recognition h2 = hwr("清玉清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+        h2.candidates = new String[]{"清玉清", "卢玉倩", "卢玉清"};
         OcrResult mixedGate = new OcrResult("卢玉倩", 0.9f,
                 new float[]{0.99f, 0.99f, 0.99f},
                 new float[]{0.90f, 0.90f, 0.10f}, starts, ends);
@@ -14801,17 +14860,26 @@ public final class CoreTests {
         check(guardBadSplit.length == 2 && !guardBadSplit[0] && !guardBadSplit[1],
                 "fix3 cursive: single-glyph overlap split still rejected by TextRunGuard");
 
-        // OcrTextAligner aligns OCR across shared-stroke cursive span without hwr_map_overlap.
+        // OcrTextAligner aligns OCR across shared-stroke cursive span when N-best corroborates,
+        // and protects valid HWR CJK against standalone raw OCR without N-best.
         LineImage cpImg = OcrLineRenderer.render(cpPts);
         check(cpImg != null, "fix3 cursive: cursive pair renders");
         float cx0 = cpImg.projectX(142.5f);
         float cx1 = cpImg.projectX(227.5f);
         OcrResult cpOcr = ocrFromCenters("我们", 0.94f, new float[]{cx0, cx1}, 0.94f);
+        Converter.Recognition cpHwrStandalone = hwr("我门", cpStart, cpEnd);
+        OcrTextAligner.Result cpNoNbest = OcrTextAligner.align(
+                cpHwrStandalone, cpPts, OcrResponse.ok(cpOcr), cpImg);
+        check(!cpNoNbest.applied && "no_nbest_corroboration".equals(cpNoNbest.reason)
+                        && "我门".equals(cpNoNbest.recognition.text),
+                "fix3 cursive: standalone raw OCR without N-best keeps valid CJK");
+
         Converter.Recognition cpHwr = hwr("我门", cpStart, cpEnd);
+        cpHwr.candidates = new String[]{"我门", "我们"};
         OcrTextAligner.Result cpAligned = OcrTextAligner.align(
                 cpHwr, cpPts, OcrResponse.ok(cpOcr), cpImg);
         check(cpAligned.applied && "aligned".equals(cpAligned.reason),
-                "fix3 cursive: OcrTextAligner aligns shared-stroke cursive span");
+                "fix3 cursive: OcrTextAligner aligns shared-stroke cursive span with N-best");
         checkEq(cpAligned.recognition.text, "我们",
                 "fix3 cursive: shared-stroke span refined from 我门 -> 我们");
         check(cpAligned.recognition.ocrCorroborated,
@@ -14850,8 +14918,8 @@ public final class CoreTests {
         Converter.Recognition hwrNoCand = hwr("我们清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
         OcrTextAligner.Result noCandRes = OcrTextAligner.align(
                 hwrNoCand, pts3, OcrResponse.ok(modOcr), img3);
-        check(!noCandRes.applied && "low_char_confidence".equals(noCandRes.reason),
-                "fix3 nbest: without N-best consensus, 0.52 char conf is rejected");
+        check(!noCandRes.applied && "no_nbest_corroboration".equals(noCandRes.reason),
+                "fix3 nbest: without N-best consensus, standalone OCR override is rejected");
 
         Converter.Recognition hwrWithCand = hwr("我们清", new int[]{0, 1, 2}, new int[]{0, 1, 2});
         hwrWithCand.candidates = new String[]{"我们清", "我们好", "我们请"};
@@ -15318,5 +15386,420 @@ public final class CoreTests {
                 "multirow-mixed regression: single-row unconvertible 2D math stays math-keep");
         check(singleComplex.page.ops.isEmpty(),
                 "multirow-mixed regression: single-row unconvertible 2D math leaves page untouched");
+    }
+
+    private static ChineseLexicon loadRealTestLexicon() throws Exception {
+        File f = new File("assets/lm/jieba_cjk_dict.tsv");
+        check(f.isFile(), "lm asset: assets/lm/jieba_cjk_dict.tsv exists");
+        InputStream in = new java.io.FileInputStream(f);
+        try {
+            return ChineseLexicon.load(in);
+        } finally {
+            in.close();
+        }
+    }
+
+    private static void testChineseLexiconRealAssets() {
+        try {
+            ChineseLexicon lex = loadRealTestLexicon();
+            checkEq(lex.size(), OcrProtocol.LM_LEXICON_ENTRIES,
+                    "lm lexicon: exact 348811 CJK entries loaded");
+            checkEq(lex.freq("周围"), 5681,
+                    "lm lexicon: 周围 freq == 5681");
+            checkEq(lex.freq("周国"), 0,
+                    "lm lexicon: 周国 absent from dictionary (freq == 0)");
+            check(lex.segmentScore("艾周围") > lex.segmentScore("艾周国"),
+                    "lm lexicon: DP score(艾周围) > score(艾周国)");
+            check(lex.segmentScore("识别效果怎么样") > lex.segmentScore("识另效果怎么详"),
+                    "lm lexicon: DP prefers real CJK words (识别/怎么样)");
+            check(lex.segmentScore("特征值计算") > lex.segmentScore("特证值计算"),
+                    "lm lexicon: DP prefers 特征值 over 特证值");
+            List<String> segs = lex.segmentWords("今天艾周围的识别效果怎么样");
+            check(segs.contains("周围") && segs.contains("识别") && segs.contains("怎么样"),
+                    "lm lexicon: segmentWords extracts real words from sentence");
+        } catch (Exception e) {
+            check(false, "lm lexicon threw unexpected exception: " + e);
+        }
+    }
+
+    private static void testBertWordPieceTokenizerRealAssets() {
+        try {
+            File f = new File("assets/lm/vocab.txt");
+            check(f.isFile(), "lm vocab: assets/lm/vocab.txt exists");
+            InputStream in = new java.io.FileInputStream(f);
+            BertWordPieceTokenizer tok;
+            try {
+                tok = BertWordPieceTokenizer.load(in);
+            } finally {
+                in.close();
+            }
+            checkEq(tok.vocabSize(), OcrProtocol.LM_VOCAB_ENTRIES,
+                    "lm vocab: exact 21128 WordPiece tokens preserving U+2028");
+            checkEq(tok.tokenAt(BertWordPieceTokenizer.PAD_ID), "[PAD]", "lm vocab: [PAD]=0");
+            checkEq(tok.tokenAt(BertWordPieceTokenizer.UNK_ID), "[UNK]", "lm vocab: [UNK]=100");
+            checkEq(tok.tokenAt(BertWordPieceTokenizer.CLS_ID), "[CLS]", "lm vocab: [CLS]=101");
+            checkEq(tok.tokenAt(BertWordPieceTokenizer.SEP_ID), "[SEP]", "lm vocab: [SEP]=102");
+            checkEq(tok.tokenAt(BertWordPieceTokenizer.MASK_ID), "[MASK]", "lm vocab: [MASK]=103");
+            check(tok.charTokenId('周') > 103 && tok.charTokenId('围') > 103,
+                    "lm vocab: maps CJK chars to valid token IDs");
+            long[] ids = tok.encodeVisibleSpan("艾周围", 0, 3);
+            checkEq(ids.length, 5, "lm vocab: [CLS] + 3 chars + [SEP]");
+            checkEq(ids[0], (long) BertWordPieceTokenizer.CLS_ID, "lm vocab: starts with [CLS]");
+            checkEq(ids[4], (long) BertWordPieceTokenizer.SEP_ID, "lm vocab: ends with [SEP]");
+        } catch (Exception e) {
+            check(false, "lm vocab threw unexpected exception: " + e);
+        }
+    }
+
+    private static void testOcrCtcDecoderTopKParity() {
+        List<String> dict = Arrays.asList("周", "围", "国", "文", "\uD83D\uDE00");
+        int T = 4;
+        int C = dict.size() + 2; // blank + 5 dict + space = 7
+        float[] logits = new float[T * C];
+        // Frame 0: blank peak
+        logits[0 * C + 0] = 0.90f;
+        // Frame 1: 周 top-1 (0.78), 文 top-2 (0.14), 国 top-3 (0.05); emoji filtered out!
+        logits[1 * C + 1] = 0.78f;
+        logits[1 * C + 4] = 0.14f;
+        logits[1 * C + 3] = 0.05f;
+        logits[1 * C + 5] = 0.25f; // multi-char surrogate emoji must be skipped from top-K!
+        // Frame 2: 国 peak (0.60), 围 runner-up (0.31)
+        logits[2 * C + 3] = 0.60f;
+        logits[2 * C + 2] = 0.31f;
+        logits[2 * C + 1] = 0.04f;
+        // Frame 3: blank
+        logits[3 * C + 0] = 0.95f;
+
+        OcrResult arr = OcrCtcDecoder.decode(logits, T, C, dict);
+        OcrResult wrapped = OcrCtcDecoder.decode(FloatBuffer.wrap(logits), T, C, dict);
+        FloatBuffer directBuf = ByteBuffer.allocateDirect(logits.length * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        directBuf.put(logits).flip();
+        OcrResult direct = OcrCtcDecoder.decode(directBuf, T, C, dict);
+
+        checkEq(arr.text, "周国", "ctc topK: decoded text");
+        check(arr.hasTopK() && wrapped.hasTopK() && direct.hasTopK(),
+                "ctc topK: all 3 decoder overloads expose top-K");
+        checkEq(arr.topKChar(0, 0), '周', "ctc topK: slot 0 rank 0 = 周");
+        checkEq(arr.topKChar(0, 1), '文', "ctc topK: slot 0 rank 1 = 文 (emoji excluded)");
+        checkEq(arr.topKChar(0, 2), '国', "ctc topK: slot 0 rank 2 = 国");
+        checkEq(arr.topKChar(1, 0), '国', "ctc topK: slot 1 rank 0 = 国");
+        checkEq(arr.topKChar(1, 1), '围', "ctc topK: slot 1 rank 1 = 围");
+        checkOcrResultEq(wrapped, arr, "ctc topK: float[] vs wrapped FloatBuffer parity");
+        checkOcrResultEq(direct, arr, "ctc topK: float[] vs direct FloatBuffer parity");
+        check(Arrays.equals(arr.topKChars, direct.topKChars),
+                "ctc topK: direct FloatBuffer exact topKChars match");
+        check(Arrays.equals(arr.topKProbs, direct.topKProbs),
+                "ctc topK: direct FloatBuffer exact topKProbs match");
+    }
+
+    private static void testOcrIpcCodecAndBuffer() {
+        try {
+            SentenceCandidateRescorer.CandidateSlot[] slots =
+                    new SentenceCandidateRescorer.CandidateSlot[]{
+                        new SentenceCandidateRescorer.CandidateSlot(
+                                new char[]{'艾'}, new int[]{0}, new float[]{0.95f}, true),
+                        new SentenceCandidateRescorer.CandidateSlot(
+                                new char[]{'周'}, new int[]{0}, new float[]{0.90f}, true),
+                        new SentenceCandidateRescorer.CandidateSlot(
+                                new char[]{'国', '围'}, new int[]{0, 1}, new float[]{0.55f, 0.35f}, true)
+                    };
+            List<String> terms = Arrays.asList("艾周围", "识别");
+            OcrIpcCodec.RescoreRequest req = new OcrIpcCodec.RescoreRequest(
+                    "艾周国", slots, terms, 4);
+            byte[] encoded = OcrIpcCodec.encodeRescoreRequest(req);
+            OcrIpcCodec.RescoreRequest decoded = OcrIpcCodec.decodeRescoreRequest(encoded);
+            checkEq(decoded.baseVisible, "艾周国", "ipc codec: request baseVisible round-trip");
+            checkEq(decoded.slots.length, 3, "ipc codec: request slots length");
+            checkEq(decoded.slots[2].chars[1], '围', "ipc codec: request candidate char");
+            checkEq(decoded.pageTerms, terms, "ipc codec: pageTerms round-trip");
+
+            SentenceCandidateRescorer.RescoreOutput outObj =
+                    new SentenceCandidateRescorer.RescoreOutput(
+                            "艾周围", true, true, true, 3.25f, 1, 1,
+                            "lm_lexicon_rescore", Arrays.asList("艾周围"));
+            byte[] outBytes = OcrIpcCodec.encodeRescoreResponse(outObj);
+            SentenceCandidateRescorer.RescoreOutput decodedOut =
+                    OcrIpcCodec.decodeRescoreResponse(outBytes);
+            checkEq(decodedOut.text, "艾周围", "ipc codec: response text");
+            check(decodedOut.changed && decodedOut.lmApplied && decodedOut.lexiconApplied,
+                    "ipc codec: response flags");
+            checkEq(decodedOut.extractedTerms, Arrays.asList("艾周围"),
+                    "ipc codec: response extractedTerms");
+
+            // Bounds checks on OcrIpcCodec and OcrClientBuffer rescore LRU cache.
+            check(!OcrIpcCodec.validateTopK(1, "周", new float[3]),
+                    "ipc codec: validateTopK rejects char length mismatch");
+            check(OcrIpcCodec.validateTopK(1, "周文国", new float[]{0.8f, 0.1f, 0.05f}),
+                    "ipc codec: validateTopK accepts valid top-3");
+            expectIae(new Runnable() {
+                @Override public void run() {
+                    try {
+                        OcrIpcCodec.decodeRescoreRequest(new byte[4]);
+                    } catch (RuntimeException re) {
+                        throw re;
+                    } catch (Exception e) {
+                        throw new IllegalArgumentException(e);
+                    }
+                }
+            }, "ipc codec: rejects undersized payload");
+
+            OcrClientBuffer buf = new OcrClientBuffer();
+            OcrIpcCodec.RescoreResponse failResp = OcrIpcCodec.RescoreResponse.failure(
+                    OcrProtocol.STATUS_ERROR, "err");
+            buf.storeRescoreCache(req.cacheKeyHash, failResp);
+            check(buf.getRescoreCache(req.cacheKeyHash) == null,
+                    "client buffer: never caches failed rescore response");
+            buf.storeRescoreCache(req.cacheKeyHash, OcrIpcCodec.RescoreResponse.ok(outObj));
+            check(buf.getRescoreCache(req.cacheKeyHash) != null,
+                    "client buffer: returns cached rescore response");
+            long keyA = OcrPrefetchPlanner.rescorePrefetchKey("艾周国", slots, terms, 4);
+            long keyB = OcrPrefetchPlanner.rescorePrefetchKey("艾周国", slots,
+                    Arrays.asList("另一词"), 4);
+            check(keyA != 0L && keyA != keyB,
+                    "prefetch planner: rescore key tracks page terms");
+            buf.clearCache();
+            check(buf.getRescoreCache(req.cacheKeyHash) == null,
+                    "client buffer: clearCache evicts rescore cache");
+        } catch (Exception e) {
+            check(false, "ipc codec test threw unexpected exception: " + e);
+        }
+    }
+
+    private static void testOcrModelCacheGzipAndValidation() {
+        File tmpRoot = new File(System.getProperty("java.io.tmpdir"),
+                "fangsong-gz-cache-test-" + System.nanoTime());
+        try {
+            final byte[] rawModel = new byte[OcrModelCache.STREAM_BUFFER_BYTES * 2 + 77];
+            for (int i = 0; i < rawModel.length; i++) {
+                rawModel[i] = (byte) ((i * 17 + 3) & 0xff);
+            }
+            java.io.ByteArrayOutputStream gzBo = new java.io.ByteArrayOutputStream();
+            java.util.zip.GZIPOutputStream gzos = new java.util.zip.GZIPOutputStream(gzBo);
+            gzos.write(rawModel);
+            gzos.close();
+            final byte[] gzBytes = gzBo.toByteArray();
+
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            final String rawSha = OcrModelCache.toHex(md.digest(rawModel));
+            md.reset();
+            final String gzSha = OcrModelCache.toHex(md.digest(gzBytes));
+            final int[] opens = new int[]{0};
+            OcrModelCache.StreamOpener opener = new OcrModelCache.StreamOpener() {
+                @Override public InputStream open() {
+                    opens[0]++;
+                    return new ByteArrayInputStream(gzBytes);
+                }
+            };
+
+            OcrModelCache.VerifiedModel v1 = OcrModelCache.ensureCachedGzipModel(
+                    tmpRoot, "lm.onnx", gzBytes.length, gzSha,
+                    rawModel.length, rawSha, opener);
+            check(!v1.cacheHit && opens[0] == 1,
+                    "gz model cache: cold extract calls opener once");
+            checkEq(v1.sha256, rawSha, "gz model cache: inner onnx sha256 verified");
+            check(isReadOnlyFile(v1.file), "gz model cache: cached onnx marked read-only");
+
+            OcrModelCache.VerifiedModel v2 = OcrModelCache.ensureCachedGzipModel(
+                    tmpRoot, "lm.onnx", gzBytes.length, gzSha,
+                    rawModel.length, rawSha, opener);
+            check(v2.cacheHit && opens[0] == 1,
+                    "gz model cache: warm hit avoids opening gzip stream");
+
+            // Bad outer gz hash fails without leaving artifacts.
+            File badGzDir = new File(tmpRoot, "badgz");
+            boolean outerRejected = false;
+            try {
+                OcrModelCache.ensureCachedGzipModel(badGzDir, "lm.onnx", gzBytes.length,
+                        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                        rawModel.length, rawSha, opener);
+            } catch (IllegalStateException expected) {
+                outerRejected = true;
+            }
+            check(outerRejected, "gz model cache: bad gz hash rejected");
+            File[] leftover = badGzDir.listFiles();
+            check(leftover == null || leftover.length == 0,
+                    "gz model cache: failed gz leaves no stray files");
+
+            // Bad inner hash fails without leaving artifacts.
+            boolean innerRejected = false;
+            try {
+                OcrModelCache.ensureCachedGzipModel(badGzDir, "lm.onnx", gzBytes.length, gzSha,
+                        rawModel.length,
+                        "0000000000000000000000000000000000000000000000000000000000000000", opener);
+            } catch (IllegalStateException expected) {
+                innerRejected = true;
+            }
+            check(innerRejected, "gz model cache: bad inner onnx hash rejected");
+        } catch (Exception e) {
+            check(false, "gz model cache test threw unexpected exception: " + e);
+        } finally {
+            deleteTree(tmpRoot);
+        }
+    }
+
+    private static void testClosedSetRescorerAndPageContext() {
+        try {
+            final ChineseLexicon lex = loadRealTestLexicon();
+
+            // 1. Protect valid proper noun "艾周围" when raw OCR misreads "艾周国" or "文周围",
+            //    even when MacBERT4CSC [MASK] outputs weak tail probabilities.
+            List<List<Geom.Point>> pts3 = threeCharPoints();
+            LineImage img3 = OcrLineRenderer.render(pts3);
+            Converter.Recognition hValid = hwr("艾周围", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+            hValid.candidates = new String[]{"艾周围", "艾周国"};
+            OcrResult ocrMisread = ocrForCenters("艾周国", 0.96f, pts3, null, 0.96f);
+            FakeOcrClient ocrClient1 = new FakeOcrClient();
+            ocrClient1.response = OcrResponse.ok(ocrMisread);
+            MaskedLmScorer properNounLm = new MaskedLmScorer() {
+                @Override public float[][] scoreMaskedPositions(String visibleText,
+                        int[] maskedPositions, char[][] candidatesPerPosition) {
+                    float[][] out = new float[maskedPositions.length][];
+                    for (int i = 0; i < maskedPositions.length; i++) {
+                        out[i] = new float[candidatesPerPosition[i].length];
+                        for (int c = 0; c < candidatesPerPosition[i].length; c++) {
+                            // Weak proper-noun noise matching real tablet benchmark (-0.05 log diff).
+                            out[i][c] = candidatesPerPosition[i][c] == '国' ? -8.90f : -8.95f;
+                        }
+                    }
+                    return out;
+                }
+            };
+            OcrTextRefiner<Stroke> refinerValid = new OcrTextRefiner<Stroke>(
+                    ocrClient1, null, OcrProtocol.REQUEST_TIMEOUT_MS, lex, properNounLm, null);
+            Converter.Recognition resValid = refinerValid.refine(
+                    new ArrayList<Stroke>(), pts3, hValid);
+            checkEq(resValid.text, "艾周围",
+                    "rescorer: protects valid proper noun 艾周围 against raw OCR 艾周国");
+
+            // 2. Repair HWR "艾周国" -> "艾周围" when OCR or HWR cands[1] proposes 围.
+            Converter.Recognition hBroken = hwr("艾周国", new int[]{0, 1, 2}, new int[]{0, 1, 2});
+            hBroken.candidates = new String[]{"艾周国", "艾周围"};
+            OcrResult ocrAiZhouWei = ocrForCenters("文周围", 0.90f, pts3, null, 0.90f);
+            FakeOcrClient ocrClient2 = new FakeOcrClient();
+            ocrClient2.response = OcrResponse.ok(ocrAiZhouWei);
+            final ArrayList<String> diagLogs = new ArrayList<String>();
+            OcrTextRefiner<Stroke> refinerRepair = new OcrTextRefiner<Stroke>(
+                    ocrClient2,
+                    new OcrTextRefiner.Listener() {
+                        @Override public void onOcrResult(boolean applied, String reason,
+                                int changed, long elapsedMs) {}
+                        @Override public void onRescoreDiagnostic(String hwrTop, String hwrRunnerUp,
+                                String ocrTop, float ocrConf, boolean lexiconApplied,
+                                boolean lmApplied, float scoreDelta, String reason,
+                                String finalText, long elapsedMs) {
+                            diagLogs.add(hwrTop + "->" + finalText + ":lex="
+                                    + lexiconApplied + ":lm=" + lmApplied);
+                        }
+                    },
+                    OcrProtocol.REQUEST_TIMEOUT_MS, lex, properNounLm, null);
+            Converter.Recognition resRepair = refinerRepair.refine(
+                    new ArrayList<Stroke>(), pts3, hBroken);
+            checkEq(resRepair.text, "艾周围",
+                    "rescorer: repairs 艾周国 -> 艾周围 while keeping 艾 (lexicon + HWR)");
+            check(diagLogs.size() == 1 && diagLogs.get(0).contains("艾周国->艾周围:lex=true:lm=true"),
+                    "rescorer: diagnostic listener captures HWR/lexicon/LM delta");
+
+            // 3. Whole-line MacBERT4CSC neural context repairs + closed-set protection
+            //    against open-vocab hallucination (never outputs '岱'/'棋').
+            MaskedLmScorer contextualLm = new MaskedLmScorer() {
+                @Override public float[][] scoreMaskedPositions(String visibleText,
+                        int[] maskedPositions, char[][] candidatesPerPosition) {
+                    float[][] out = new float[maskedPositions.length][];
+                    for (int i = 0; i < maskedPositions.length; i++) {
+                        out[i] = new float[candidatesPerPosition[i].length];
+                        for (int c = 0; c < candidatesPerPosition[i].length; c++) {
+                            char ch = candidatesPerPosition[i][c];
+                            if (ch == '样' || ch == '别' || ch == '征' || ch == '因') {
+                                out[i][c] = -0.02f;
+                            } else if (ch == '详' || ch == '另' || ch == '证' || ch == '囚') {
+                                out[i][c] = SentenceCandidateRescorer.MIN_LM_LOG_PROB;
+                            } else if (ch == '岱' || ch == '棋') {
+                                // Even if somehow present, HWR/OCR didn't propose it in real closed set.
+                                out[i][c] = 0.0f;
+                            } else {
+                                out[i][c] = -8.5f;
+                            }
+                        }
+                    }
+                    return out;
+                }
+            };
+
+            String sentenceHwr = "今天艾周国的识别效果怎么详";
+            String[] sentenceCands = new String[]{sentenceHwr, "今天艾周围的识别效果怎么样"};
+            SentenceCandidateRescorer.CandidateSlot[] sentSlots =
+                    SentenceCandidateRescorer.buildSlots(sentenceHwr, sentenceCands, null, false);
+            SentenceCandidateRescorer.RescoreOutput sentOut = SentenceCandidateRescorer.rescore(
+                    sentenceHwr, sentSlots, lex, contextualLm, null,
+                    OcrProtocol.MAX_LM_AMBIGUOUS_POSITIONS);
+            check(sentOut.changed && sentOut.lmApplied && sentOut.lexiconApplied,
+                    "rescorer: whole-line sentence applies both MacBERT4CSC LM and lexicon");
+            checkEq(sentOut.text, "今天艾周围的识别效果怎么样",
+                    "rescorer: whole-line fixes both 艾周国->艾周围 and 怎么详->怎么样");
+            check(!sentOut.text.contains("岱") && !sentOut.text.contains("棋"),
+                    "rescorer: closed-set invariant blocks open-vocab drift");
+
+            // Check additional CSC pairs: 识另->识别, 特证值->特征值, 囚为->因为.
+            String[][] cscPairs = new String[][]{
+                {"手写识另很好", "手写识别很好"},
+                {"计算特证值矩阵", "计算特征值矩阵"},
+                {"囚为下雨没去", "因为下雨没去"}
+            };
+            for (String[] pair : cscPairs) {
+                SentenceCandidateRescorer.CandidateSlot[] ps = SentenceCandidateRescorer.buildSlots(
+                        pair[0], new String[]{pair[0], pair[1]}, null, false);
+                SentenceCandidateRescorer.RescoreOutput po = SentenceCandidateRescorer.rescore(
+                        pair[0], ps, lex, contextualLm, null, 4);
+                check(po.changed && pair[1].equals(po.text),
+                        "rescorer: contextual LM repairs " + pair[0] + " -> " + pair[1]);
+            }
+
+            // 4. Graceful non-blocking fallback when LM scorer returns null (cold load).
+            MaskedLmScorer unavailableLm = new MaskedLmScorer() {
+                @Override public float[][] scoreMaskedPositions(String v, int[] p, char[][] c) {
+                    return null;
+                }
+            };
+            SentenceCandidateRescorer.RescoreOutput noLmOut = SentenceCandidateRescorer.rescore(
+                    "艾周国",
+                    SentenceCandidateRescorer.buildSlots("艾周国", new String[]{"艾周国", "艾周围"},
+                            null, false),
+                    lex, unavailableLm, null, 4);
+            check(!noLmOut.lmApplied && noLmOut.lexiconApplied && "艾周围".equals(noLmOut.text),
+                    "rescorer: non-blocking when LM cold/null still uses ChineseLexicon");
+
+            // 5. Same-page PageSemanticContext cross-line consistency and bounds eviction.
+            PageSemanticContext ctx = new PageSemanticContext();
+            ctx.recordConvertedText(101L, "今天艾周围的识别效果怎么样", lex, sentOut.extractedTerms);
+            List<String> dict101 = ctx.userDictionaryWords(101L);
+            check(dict101.contains("艾周围"),
+                    "page context: extracts compound proper noun 艾周围 from long converted line");
+            SentenceCandidateRescorer.CandidateSlot[] nextLineSlots =
+                    SentenceCandidateRescorer.buildSlots(
+                            "艾周国", new String[]{"艾周国", "艾周围"}, null, false);
+            // Even without lexicon or LM, page context resolves ambiguity cleanly!
+            SentenceCandidateRescorer.RescoreOutput ctxOut = SentenceCandidateRescorer.rescore(
+                    "艾周国", nextLineSlots, null, null, dict101, 4);
+            check(ctxOut.changed && "艾周围".equals(ctxOut.text),
+                    "page context: cross-line consistency resolves 艾周国 -> 艾周围 without LM");
+
+            // Cross-page isolation & LRU eviction (maxPages=2, maxTermsPerPage=3).
+            PageSemanticContext capped = new PageSemanticContext(2, 3);
+            capped.recordConvertedText(101L, "艾周围");
+            capped.recordConvertedText(102L, "矩阵分解");
+            capped.recordConvertedText(103L, "梯度下降");
+            checkEq(capped.pageCount(), 2, "page context: evicts LRU page above maxPages=2");
+            check(capped.userDictionaryWords(101L).isEmpty()
+                            && !capped.userDictionaryWords(103L).isEmpty(),
+                    "page context: keeps newest page terms");
+            capped.recordConvertedText(103L, "向量");
+            capped.recordConvertedText(103L, "投影");
+            capped.recordConvertedText(103L, "特征");
+            check(capped.termCount(103L) <= 3,
+                    "page context: caps terms per page at maxTermsPerPage=3");
+        } catch (Exception e) {
+            check(false, "closed-set rescorer test threw unexpected exception: " + e);
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.ruisui.fangsong.core;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -59,6 +60,8 @@ public final class Converter<T> {
         public int[] end;
         /** True when offline OCR corroborated or aligned this recognition. */
         public boolean ocrCorroborated = false;
+        /** Optional multi-char CJK terms extracted by offline lexicon segmentation. */
+        public List<String> extractedTerms;
     }
 
     public static final class Outcome {
@@ -70,9 +73,11 @@ public final class Converter<T> {
         public final int removed;
         public final int added;
         public final long elapsedMs;
+        public final List<String> extractedTerms;
 
         private Outcome(boolean converted, boolean failed, boolean rollbackIncomplete,
-                String text, String error, int removed, int added, long elapsedMs) {
+                String text, String error, int removed, int added, long elapsedMs,
+                List<String> extractedTerms) {
             this.converted = converted;
             this.failed = failed;
             this.rollbackIncomplete = rollbackIncomplete;
@@ -81,18 +86,27 @@ public final class Converter<T> {
             this.removed = removed;
             this.added = added;
             this.elapsedMs = elapsedMs;
+            this.extractedTerms = (extractedTerms == null || extractedTerms.isEmpty())
+                    ? Collections.<String>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<String>(extractedTerms));
         }
 
         static Outcome skip(String reason, long t0) {
-            return new Outcome(false, false, false, "", reason, 0, 0, elapsed(t0));
+            return new Outcome(false, false, false, "", reason, 0, 0, elapsed(t0), null);
         }
 
         static Outcome fail(String error, boolean rollbackIncomplete, long t0) {
-            return new Outcome(false, true, rollbackIncomplete, "", error, 0, 0, elapsed(t0));
+            return new Outcome(false, true, rollbackIncomplete, "", error, 0, 0, elapsed(t0), null);
         }
 
         static Outcome success(String text, int removed, int added, long t0) {
-            return new Outcome(true, false, false, text, "", removed, added, elapsed(t0));
+            return new Outcome(true, false, false, text, "", removed, added, elapsed(t0), null);
+        }
+
+        static Outcome success(String text, int removed, int added, long t0,
+                List<String> extractedTerms) {
+            return new Outcome(true, false, false, text, "", removed, added, elapsed(t0),
+                    extractedTerms);
         }
 
         private static long elapsed(long t0) {
@@ -260,7 +274,7 @@ public final class Converter<T> {
                             text, rec.start, rec.end, candidates.size()));
             if (pureCjkCovered && hasCjk && fullCoverage) {
                 return convertCjk(candidates, candidatePoints, text, rec.start, rec.end,
-                        candidates.size(), true, t0);
+                        candidates.size(), true, rec.extractedTerms, t0);
             }
             if (pureCjkCovered && hasCjk && !fullCoverage) {
                 if (!mixedEnabled) {
@@ -347,7 +361,7 @@ public final class Converter<T> {
                 }
                 for (BuiltCjk<T> built : builtRuns) recordTypography(built);
                 return Outcome.success(convertedText.toString(), mixedResult.removed.size(),
-                        mixedResult.added.size(), t0);
+                        mixedResult.added.size(), t0, rec.extractedTerms);
             }
 
             if (!hasCjk && formulaEnabled && formula != null) {
@@ -778,13 +792,14 @@ public final class Converter<T> {
 
     private Outcome convertCjk(List<T> strokes, List<List<Geom.Point>> points,
             String text, int[] start, int[] end, int strokeCount,
-            boolean requireMap, long t0) throws Exception {
+            boolean requireMap, List<String> extractedTerms, long t0) throws Exception {
         BuiltCjk<T> built = buildCjkRun(strokes, points, text, start, end, strokeCount, true);
         if (built == null) return Outcome.skip("CJK run not convertible; keep ink", t0);
         Replacement.Result<T> result = Replacement.replace(strokes, built.additions, page, observer);
         if (!result.ok) return Outcome.fail(result.error, !result.rollbackComplete, t0);
         recordTypography(built);
-        return Outcome.success(text, result.removed.size(), result.added.size(), t0);
+        return Outcome.success(text, result.removed.size(), result.added.size(), t0,
+                extractedTerms);
     }
 
     public static boolean isCjkChar(char ch) {

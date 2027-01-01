@@ -4,61 +4,67 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Conservative alignment of PP-OCRv5 text to Samsung HWR's per-character stroke
- * ranges. The OCR result never repartitions strokes: a character may only be
- * replaced where Samsung already supplied a reliable stroke range for it, the
- * visible character counts agree, writing order and CTC horizontal centres
- * match the HWR stroke box, and that single character has its own reliable
- * evidence.
+ * Conservative heuristic fallback alignment of PP-OCRv5 text to Samsung HWR's
+ * per-character stroke ranges when Lexicon/LM rescoring is unavailable.
  *
- * Evidence is per character, not per line. A whole-line confidence gate is
- * wrong for this use: the real "卢玉倩" sample has a correctly recognised but
- * visually ambiguous third glyph, and a long line with one weak character
- * would otherwise discard every other character's independent evidence.
- * A character is replaced only when
- *   - its own CTC probability and its margin over the runner-up token both
- *     clear {@link #MIN_CHAR_CONFIDENCE} / {@link #MIN_CHAR_MARGIN},
- *   - its CTC interval overlaps the HWR stroke box and its centre is close,
- *   - the line-level mean probability clears {@link #MIN_LINE_CONFIDENCE},
- *     which is a coarse sanity check, not a per-character decision.
- * Non-CJK positions (punctuation, Latin/formula ink) always keep the HWR
- * character, and characters that fail the checks keep the HWR character too.
+ * Image OCR is strictly auxiliary: it never repartitions strokes in 1-to-1
+ * alignment and NEVER overrides a valid CJK character in {@code hwr.cands[0]}
+ * on standalone raw OCR alone. A valid HWR CJK character may only be changed
+ * when OCR corroborates a character already present in {@code hwr.candidates[1..k]}
+ * with solid confidence/margin. When HWR produced empty, non-CJK, or broken
+ * output, ultra-high-confidence OCR ({@code >= 0.90f}, {@code margin >= 0.60f})
+ * may still rescue the line via {@link #spatialFallback}.
  */
 public final class OcrTextAligner {
     /** Coarse line sanity check only; individual characters decide replacement. */
     public static final float MIN_LINE_CONFIDENCE = 0.35f;
-    /** Per-character CTC probability for the emitted token. */
-    public static final float MIN_CHAR_CONFIDENCE = 0.60f;
-    /** Per-character probability margin over the runner-up token. */
-    public static final float MIN_CHAR_MARGIN = 0.35f;
+    /** Standalone ultra-high per-character threshold (used only when HWR is broken/non-CJK). */
+    public static final float MIN_CHAR_CONFIDENCE = 0.90f;
+    /** Standalone ultra-high per-character probability margin over runner-up. */
+    public static final float MIN_CHAR_MARGIN = 0.60f;
     public static final float MAX_CENTER_DEVIATION = 0.15f;
     public static final float ORDER_EPSILON = 0.02f;
     public static final float BOX_OVERLAP_MARGIN = 0.10f;
     /**
      * Whole-line spatial fallback thresholds for a single-row selection whose
      * HWR reading has no CJK or a different visible character count. This path
-     * repartitions the strokes from OCR x intervals alone, so it requires much
-     * stronger evidence than the one-to-one HWR alignment above.
+     * repartitions the strokes from OCR x intervals alone, so it requires
+     * ultra-high evidence ({@code >= 0.90f}, {@code margin >= 0.60f}).
      */
-    public static final float FALLBACK_MIN_LINE_CONFIDENCE = 0.80f;
-    public static final float FALLBACK_MIN_CHAR_CONFIDENCE = 0.80f;
-    public static final float FALLBACK_MIN_CHAR_MARGIN = 0.50f;
+    public static final float FALLBACK_MIN_LINE_CONFIDENCE = 0.90f;
+    public static final float FALLBACK_MIN_CHAR_CONFIDENCE = 0.90f;
+    public static final float FALLBACK_MIN_CHAR_MARGIN = 0.60f;
     /** Outer half-width multiplier (of median pitch / line height) for edge characters. */
     public static final float FALLBACK_OUTER_HALF_RATIO = 0.75f;
     /** Conservative half-width around interior center midpoints treated as ambiguous. */
     public static final float FALLBACK_MID_AMBIGUITY_RATIO = 0.04f;
     /**
      * Corroborated thresholds used ONLY when a Samsung HWR N-best candidate
-     * (cands[1..4]) independently agrees with offline PP-OCRv5.
+     * (cands[1..7]) independently agrees with offline PP-OCRv5.
      */
     public static final float CONSENSUS_MIN_CHAR_CONFIDENCE = 0.45f;
     public static final float CONSENSUS_MIN_CHAR_MARGIN = 0.15f;
     public static final float CONSENSUS_FALLBACK_MIN_LINE_CONFIDENCE = 0.65f;
     public static final float CONSENSUS_FALLBACK_MIN_CHAR_CONFIDENCE = 0.60f;
     public static final float CONSENSUS_FALLBACK_MIN_CHAR_MARGIN = 0.30f;
-    private static final int MAX_NBEST_CANDIDATES = 5;
+    private static final int MAX_NBEST_CANDIDATES = 8;
 
     private OcrTextAligner() {}
+
+    public static final class GeometryCheck {
+        public final boolean ok;
+        public final String reason;
+        public final ArrayList<Integer> hIdx;
+        public final ArrayList<Integer> ocrIdx;
+
+        GeometryCheck(boolean ok, String reason,
+                ArrayList<Integer> hIdx, ArrayList<Integer> ocrIdx) {
+            this.ok = ok;
+            this.reason = reason == null ? "" : reason;
+            this.hIdx = hIdx;
+            this.ocrIdx = ocrIdx;
+        }
+    }
 
     public static final class Result {
         public final Converter.Recognition recognition;
@@ -147,28 +153,34 @@ public final class OcrTextAligner {
         return sb.toString();
     }
 
-    public static Result align(Converter.Recognition hwr, List<List<Geom.Point>> points,
-            OcrResponse response, LineImage image) {
+    /**
+     * Validates 1-to-1 character count, CJK presence, HWR stroke map, and
+     * monotonic bounding-box alignment between {@code hwr} and {@code ocr}.
+     * Shared by both heuristic fallback alignment and closed-set candidate fusion.
+     */
+    public static GeometryCheck checkOneToOneGeometry(Converter.Recognition hwr,
+            List<List<Geom.Point>> points, OcrResult ocr, LineImage image) {
         if (hwr == null || hwr.text == null || hwr.text.length() == 0) {
-            return reject(hwr, "hwr_empty");
+            return new GeometryCheck(false, "hwr_empty", null, null);
         }
-        if (points == null || image == null) return reject(hwr, "invalid_input");
+        if (points == null || image == null) {
+            return new GeometryCheck(false, "invalid_input", null, null);
+        }
         int textLen = hwr.text.length();
         if (hwr.start == null || hwr.end == null
                 || hwr.start.length != textLen || hwr.end.length != textLen) {
-            return reject(hwr, "hwr_map_invalid");
+            return new GeometryCheck(false, "hwr_map_invalid", null, null);
         }
-        if (response == null) return reject(hwr, "ocr_unavailable");
-        if (!response.isOk()) return reject(hwr, statusReason(response.status, response.detail));
-        OcrResult ocr = response.result;
-        if (ocr.text == null || ocr.text.length() == 0) return reject(hwr, "ocr_empty");
+        if (ocr == null || ocr.text == null || ocr.text.length() == 0) {
+            return new GeometryCheck(false, "ocr_empty", null, null);
+        }
         int ocrLen = ocr.text.length();
         if (ocr.charConfidence.length != ocrLen || ocr.charStartX.length != ocrLen
                 || ocr.charEndX.length != ocrLen) {
-            return reject(hwr, "ocr_shape_mismatch");
+            return new GeometryCheck(false, "ocr_shape_mismatch", null, null);
         }
         if (!Geom.finite(ocr.confidence) || ocr.confidence < MIN_LINE_CONFIDENCE) {
-            return reject(hwr, "low_confidence");
+            return new GeometryCheck(false, "low_confidence", null, null);
         }
 
         ArrayList<Integer> hIdx = new ArrayList<Integer>();
@@ -179,19 +191,20 @@ public final class OcrTextAligner {
         for (int i = 0; i < ocrLen; i++) {
             if (!Character.isWhitespace(ocr.text.charAt(i))) ocrIdx.add(i);
         }
-        if (hIdx.size() != ocrIdx.size()) {
-            return fallbackOrReject(hwr, points, ocr, image, ocrIdx, "ocr_count_mismatch");
-        }
-        if (hIdx.isEmpty() || hIdx.size() > OcrProtocol.MAX_TEXT_CHARS) {
-            return fallbackOrReject(hwr, points, ocr, image, ocrIdx, "ocr_count_mismatch");
+        if (hIdx.size() != ocrIdx.size() || hIdx.isEmpty()
+                || hIdx.size() > OcrProtocol.MAX_TEXT_CHARS) {
+            return new GeometryCheck(false, "ocr_count_mismatch", hIdx, ocrIdx);
         }
 
         boolean anyCjk = false;
         for (int j = 0; j < hIdx.size(); j++) {
-            if (Converter.isCjkChar(hwr.text.charAt(hIdx.get(j)))) { anyCjk = true; break; }
+            if (Converter.isCjkChar(hwr.text.charAt(hIdx.get(j)))) {
+                anyCjk = true;
+                break;
+            }
         }
         if (!anyCjk) {
-            return fallbackOrReject(hwr, points, ocr, image, ocrIdx, "no_cjk");
+            return new GeometryCheck(false, "no_cjk", hIdx, ocrIdx);
         }
 
         int n = hIdx.size();
@@ -207,9 +220,9 @@ public final class OcrTextAligner {
             int e = hwr.end[hi];
             boolean valid = s >= 0 && e >= s && e < points.size();
             boolean cjk = Converter.isCjkChar(hc);
-            if (cjk && !valid) return reject(hwr, "hwr_map_invalid");
+            if (cjk && !valid) return new GeometryCheck(false, "hwr_map_invalid", hIdx, ocrIdx);
             if (valid) {
-                if (s < prevStrokeStart) return reject(hwr, "hwr_map_overlap");
+                if (s < prevStrokeStart) return new GeometryCheck(false, "hwr_map_overlap", hIdx, ocrIdx);
                 if (s <= prevStrokeEnd) {
                     hasSharedCursive = true;
                 }
@@ -220,15 +233,14 @@ public final class OcrTextAligner {
             strokeEnd[j] = valid ? e : -1;
         }
 
-        // Build per-position HWR boxes, merging adjacent characters that share
-        // a connected cursive stroke into contiguous horizontal sub-boxes while
-        // rejecting non-contiguous holes or geometrically invalid overlaps.
         Geom.Box[] hwrBoxes = new Geom.Box[n];
         if (!hasSharedCursive) {
             for (int j = 0; j < n; j++) {
                 if (strokeStart[j] < 0) continue;
                 hwrBoxes[j] = strokeBox(points, strokeStart[j], strokeEnd[j]);
-                if (hwrBoxes[j] == null) return reject(hwr, "geometry_invalid");
+                if (hwrBoxes[j] == null) {
+                    return new GeometryCheck(false, "geometry_invalid", hIdx, ocrIdx);
+                }
             }
         } else {
             int j = 0;
@@ -249,14 +261,14 @@ public final class OcrTextAligner {
                 int spanLen = spanEnd - spanStart + 1;
                 if (spanLen == 1) {
                     hwrBoxes[spanStart] = strokeBox(points, spanS, spanE);
-                    if (hwrBoxes[spanStart] == null) return reject(hwr, "geometry_invalid");
+                    if (hwrBoxes[spanStart] == null) {
+                        return new GeometryCheck(false, "geometry_invalid", hIdx, ocrIdx);
+                    }
                 } else {
-                    // Any merged cursive span must stay contiguous with its
-                    // neighbouring strokes (no skipped strokes / holes).
                     for (int k = spanEnd + 1; k < n; k++) {
                         if (strokeStart[k] >= 0) {
                             if (strokeStart[k] > spanE + 1) {
-                                return reject(hwr, "hwr_map_overlap");
+                                return new GeometryCheck(false, "hwr_map_overlap", hIdx, ocrIdx);
                             }
                             break;
                         }
@@ -264,7 +276,7 @@ public final class OcrTextAligner {
                     Geom.Box spanBox = strokeBox(points, spanS, spanE);
                     if (!TextRunGuard.isValidCursiveSpanGeometry(points, strokeStart, strokeEnd,
                             spanStart, spanEnd, spanBox, spanLen)) {
-                        return reject(hwr, "hwr_map_overlap");
+                        return new GeometryCheck(false, "hwr_map_overlap", hIdx, ocrIdx);
                     }
                     float subW = spanBox.width() / spanLen;
                     for (int m = 0; m < spanLen; m++) {
@@ -279,51 +291,69 @@ public final class OcrTextAligner {
             }
         }
 
-        // Geometry must be consistent for every position before any text is
-        // merged: a shifted or reordered OCR box means the two results do not
-        // describe the same layout, so nothing is trusted.
         float prevHwrCenter = Float.NaN;
         float prevOcrCenter = Float.NaN;
-        float[] hwrCenters = new float[n];
         for (int j = 0; j < n; j++) {
             int oi = ocrIdx.get(j);
             float c0 = ocr.charStartX[oi];
             float c1 = ocr.charEndX[oi];
             if (!Geom.finite(c0) || !Geom.finite(c1) || c1 < c0
                     || c0 < -0.02f || c1 > 1.02f) {
-                return reject(hwr, "geometry_invalid");
+                return new GeometryCheck(false, "geometry_invalid", hIdx, ocrIdx);
             }
             float ocrCenter = (c0 + c1) * 0.5f;
             if (Geom.finite(prevOcrCenter) && ocrCenter < prevOcrCenter - ORDER_EPSILON) {
-                return reject(hwr, "geometry_order");
+                return new GeometryCheck(false, "geometry_order", hIdx, ocrIdx);
             }
             prevOcrCenter = ocrCenter;
-            if (strokeStart[j] < 0) {
-                // No stroke box to compare against (non-CJK without a map).
-                hwrCenters[j] = Float.NaN;
-                continue;
-            }
+            if (strokeStart[j] < 0) continue;
             Geom.Box box = hwrBoxes[j];
-            if (box == null) return reject(hwr, "geometry_invalid");
+            if (box == null) return new GeometryCheck(false, "geometry_invalid", hIdx, ocrIdx);
             float hwrCenter = image.projectX(box.centerX());
             float hwrLeft = image.projectX(box.left);
             float hwrRight = image.projectX(box.right);
             if (!Geom.finite(hwrCenter) || !Geom.finite(hwrLeft) || !Geom.finite(hwrRight)) {
-                return reject(hwr, "geometry_invalid");
+                return new GeometryCheck(false, "geometry_invalid", hIdx, ocrIdx);
             }
             if (Geom.finite(prevHwrCenter) && hwrCenter < prevHwrCenter - ORDER_EPSILON) {
-                return reject(hwr, "geometry_order");
+                return new GeometryCheck(false, "geometry_order", hIdx, ocrIdx);
             }
             prevHwrCenter = hwrCenter;
-            hwrCenters[j] = hwrCenter;
             if (Math.abs(ocrCenter - hwrCenter) > MAX_CENTER_DEVIATION) {
-                return reject(hwr, "geometry_mismatch");
+                return new GeometryCheck(false, "geometry_mismatch", hIdx, ocrIdx);
             }
             if (c1 < hwrLeft - BOX_OVERLAP_MARGIN || c0 > hwrRight + BOX_OVERLAP_MARGIN) {
-                return reject(hwr, "geometry_mismatch");
+                return new GeometryCheck(false, "geometry_mismatch", hIdx, ocrIdx);
             }
         }
+        return new GeometryCheck(true, "ok", hIdx, ocrIdx);
+    }
 
+    public static Result align(Converter.Recognition hwr, List<List<Geom.Point>> points,
+            OcrResponse response, LineImage image) {
+        if (hwr == null || hwr.text == null || hwr.text.length() == 0) {
+            return reject(hwr, "hwr_empty");
+        }
+        if (points == null || image == null) return reject(hwr, "invalid_input");
+        int textLen = hwr.text.length();
+        if (hwr.start == null || hwr.end == null
+                || hwr.start.length != textLen || hwr.end.length != textLen) {
+            return reject(hwr, "hwr_map_invalid");
+        }
+        if (response == null) return reject(hwr, "ocr_unavailable");
+        if (!response.isOk()) return reject(hwr, statusReason(response.status, response.detail));
+        OcrResult ocr = response.result;
+        GeometryCheck geom = checkOneToOneGeometry(hwr, points, ocr, image);
+        if (!geom.ok) {
+            if ("ocr_count_mismatch".equals(geom.reason) || "no_cjk".equals(geom.reason)) {
+                return fallbackOrReject(hwr, points, ocr, image, geom.ocrIdx, geom.reason);
+            }
+            return reject(hwr, geom.reason);
+        }
+
+        ArrayList<Integer> hIdx = geom.hIdx;
+        ArrayList<Integer> ocrIdx = geom.ocrIdx;
+        int n = hIdx.size();
         char[] merged = hwr.text.toCharArray();
         boolean[] accepted = new boolean[n];
         int changed = 0;
@@ -338,30 +368,36 @@ public final class OcrTextAligner {
             boolean hwrCjk = Converter.isCjkChar(hc);
             // Punctuation, Latin and formula characters stay as HWR saw them.
             if (!ocrCjk || !hwrCjk) continue;
+            if (oc == hc) {
+                accepted[j] = true;
+                continue;
+            }
             float conf = ocr.charConfidence[oi];
             float margin = ocr.charMargin != null && oi < ocr.charMargin.length
                     ? ocr.charMargin[oi] : Float.NaN;
             boolean nbestConsensus = candidateAgreesChar(hwr.candidates, n, j, oc);
-            float minCharConf = nbestConsensus ? CONSENSUS_MIN_CHAR_CONFIDENCE : MIN_CHAR_CONFIDENCE;
-            float minCharMargin = nbestConsensus ? CONSENSUS_MIN_CHAR_MARGIN : MIN_CHAR_MARGIN;
-            if (!Geom.finite(conf) || conf < minCharConf) {
+            // Demoted standalone OCR: never override a valid HWR CJK char
+            // unless an HWR N-best candidate (cands[1..k]) corroborates it.
+            if (!nbestConsensus) {
+                rejected++;
+                lastReject = "no_nbest_corroboration";
+                continue;
+            }
+            if (!Geom.finite(conf) || conf < CONSENSUS_MIN_CHAR_CONFIDENCE) {
                 rejected++;
                 lastReject = "low_char_confidence";
                 continue;
             }
-            if (!Geom.finite(margin) || margin < minCharMargin) {
+            if (!Geom.finite(margin) || margin < CONSENSUS_MIN_CHAR_MARGIN) {
                 rejected++;
                 lastReject = "low_char_margin";
                 continue;
             }
             accepted[j] = true;
-            if (oc != hc) {
-                merged[hi] = oc;
-                changed++;
-            }
+            merged[hi] = oc;
+            changed++;
         }
         if (changed == 0) {
-            // Nothing safely replaceable: report why without touching the text.
             if (rejected > 0) return reject(hwr, lastReject);
             return new Result(hwr, false, "no_change", 0, accepted);
         }
@@ -384,12 +420,11 @@ public final class OcrTextAligner {
     }
 
     /**
-     * Conservative whole-line OCR fallback for one-row selections: map the OCR
-     * character x intervals (inverse LineImage transform) onto ordered
-     * contiguous stroke groups. Every stroke must be covered exactly once, each
-     * group must be glyph-sized and left-to-right ordered, and every character
-     * must have high confidence/margin. Anything ambiguous returns null and the
-     * caller keeps the original ink. No recognized text is ever logged here.
+     * Conservative whole-line OCR fallback for one-row selections whose HWR
+     * reading produced empty/non-CJK/count-mismatched output: maps OCR
+     * character x intervals onto ordered contiguous stroke groups using ultra-high
+     * confidence gates ({@code >= 0.90f}, {@code margin >= 0.60f}) or N-best
+     * consensus. Anything ambiguous returns null and keeps original ink.
      */
     private static SpatialResult spatialFallback(Converter.Recognition hwr,
             List<List<Geom.Point>> points, OcrResult ocr, LineImage image,
@@ -411,8 +446,7 @@ public final class OcrTextAligner {
                 ? CONSENSUS_FALLBACK_MIN_CHAR_CONFIDENCE : FALLBACK_MIN_CHAR_CONFIDENCE;
         float minCharMargin = nbestConsensus
                 ? CONSENSUS_FALLBACK_MIN_CHAR_MARGIN : FALLBACK_MIN_CHAR_MARGIN;
-        if (!Geom.finite(ocr.confidence)
-                || ocr.confidence < minLineConf) {
+        if (!Geom.finite(ocr.confidence) || ocr.confidence < minLineConf) {
             return new SpatialResult(null, "low_line_confidence");
         }
         if (SelectionMath.spatialRows(points) != 1) {
@@ -475,8 +509,6 @@ public final class OcrTextAligner {
             if (boxes[i].bottom > lineBottom) lineBottom = boxes[i].bottom;
         }
         float lineHeight = lineBottom >= lineTop ? (lineBottom - lineTop) : 0f;
-        // Convert OCR normalized x intervals back into source coordinates and
-        // treat each CTC peak interval as a horizontal character centre anchor.
         float[] srcStart = new float[n];
         float[] srcEnd = new float[n];
         float[] srcCenter = new float[n];
@@ -539,8 +571,6 @@ public final class OcrTextAligner {
                     if (rawHits > 1) return new SpatialResult(null, "mapping_ambiguous");
                 }
             }
-            // Check if a wide connected cursive stroke spans 2+ consecutive
-            // OCR character centers horizontally.
             int spanFirst = -1;
             int spanLast = -1;
             float strokeW = boxes[i].width();

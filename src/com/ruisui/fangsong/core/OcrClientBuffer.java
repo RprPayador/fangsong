@@ -25,12 +25,14 @@ import java.util.Map;
 public final class OcrClientBuffer {
     public static final int MAX_CACHE_ENTRIES = 8;
     public static final int MAX_PREFETCH_QUEUE = 4;
+    public static final int MAX_RESCORE_CACHE_ENTRIES = 16;
 
     private final int maxCacheEntries;
     private final int maxPrefetchQueue;
 
     /** Access-ordered LRU map for cached successful OCR responses. */
     private final LinkedHashMap<ImageKey, CacheEntry> cache;
+    private final LinkedHashMap<Long, OcrIpcCodec.RescoreResponse> rescoreCache;
     private long lastCacheStampNanos = -1L;
 
     /** Insertion-ordered FIFO map for deduplicated pending prefetch images. */
@@ -55,6 +57,7 @@ public final class OcrClientBuffer {
         this.maxCacheEntries = maxCacheEntries;
         this.maxPrefetchQueue = maxPrefetchQueue;
         this.cache = new LinkedHashMap<ImageKey, CacheEntry>(16, 0.75f, true);
+        this.rescoreCache = new LinkedHashMap<Long, OcrIpcCodec.RescoreResponse>(32, 0.75f, true);
         this.prefetchQueue = new LinkedHashMap<ImageKey, LineImage>(8, 0.75f, false);
     }
 
@@ -149,10 +152,40 @@ public final class OcrClientBuffer {
         return entry != null && entry.response != null && entry.response.isOk();
     }
 
-    /** Clears all cached OCR responses. */
+    /** Clears all cached OCR and rescore responses. */
     public synchronized void clearCache() {
         cache.clear();
+        rescoreCache.clear();
         lastCacheStampNanos = -1L;
+    }
+
+    /**
+     * Stores a successful rescore response keyed by {@code cacheKeyHash}
+     * (covering candidate signatures + page context hash). Cold-load non-LM
+     * fallbacks on ambiguous lines are not cached so subsequent calls pick up
+     * the neural LM as soon as it finishes warming.
+     */
+    public synchronized void storeRescoreCache(long cacheKeyHash,
+            OcrIpcCodec.RescoreResponse response) {
+        if (response == null || !response.isOk() || response.output == null) return;
+        if (response.output.ambiguousCount > 0 && !response.output.lmApplied) return;
+        rescoreCache.put(Long.valueOf(cacheKeyHash), response);
+        while (rescoreCache.size() > MAX_RESCORE_CACHE_ENTRIES) {
+            Iterator<Map.Entry<Long, OcrIpcCodec.RescoreResponse>> it =
+                    rescoreCache.entrySet().iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
+        }
+    }
+
+    public synchronized OcrIpcCodec.RescoreResponse getRescoreCache(long cacheKeyHash) {
+        OcrIpcCodec.RescoreResponse entry = rescoreCache.get(Long.valueOf(cacheKeyHash));
+        return (entry != null && entry.isOk()) ? entry : null;
+    }
+
+    public synchronized int rescoreCacheSize() {
+        return rescoreCache.size();
     }
 
     public synchronized int cacheSize() {

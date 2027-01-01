@@ -6,10 +6,10 @@ import java.util.List;
 /**
  * Greedy CTC decoder matching PaddleOCR's CTCLabelDecode:
  * collapse consecutive equal labels, drop blank (index 0), map the last class
- * to ASCII space. For each emitted token it records the peak probability, the
- * margin over the runner-up token at that peak frame, and the time-step
- * interval (normalized to [0,1]) so later stages can judge each character
- * independently instead of trusting one whole-line number.
+ * to ASCII space. For each emitted token it records the probability, the margin
+ * over the runner-up token, the time-step interval normalized to [0,1], and
+ * the top-3 non-blank single-character CTC alternatives at the peak frame of
+ * that emitted slot.
  */
 public final class OcrCtcDecoder {
     private OcrCtcDecoder() {}
@@ -88,6 +88,9 @@ public final class OcrCtcDecoder {
         private final float[] charMargin;
         private final float[] charStart;
         private final float[] charEnd;
+        private final char[] topKChars;
+        private final float[] topKProbs;
+        private final float[] peakTop1Prob;
         private final StringBuilder text = new StringBuilder();
         private int out = 0;
         private int prevLabel = -1;
@@ -100,6 +103,9 @@ public final class OcrCtcDecoder {
             this.charMargin = new float[timeSteps];
             this.charStart = new float[timeSteps];
             this.charEnd = new float[timeSteps];
+            this.topKChars = new char[timeSteps * OcrResult.TOP_K];
+            this.topKProbs = new float[timeSteps * OcrResult.TOP_K];
+            this.peakTop1Prob = new float[timeSteps];
         }
 
         void step(float[] frame, int base, int classes, int t) {
@@ -121,42 +127,97 @@ public final class OcrCtcDecoder {
             }
             if (!found) best = 0;
             if (best == prevLabel) {
-                if (best != 0 && out > 0) charEnd[out - 1] = (t + 1f) / timeSteps;
+                if (best != 0 && out > 0) {
+                    charEnd[out - 1] = (t + 1f) / timeSteps;
+                    if (bestProb > peakTop1Prob[out - 1]) {
+                        char emitted = text.charAt(out - 1);
+                        peakTop1Prob[out - 1] = bestProb;
+                        fillTopK(out - 1, emitted, best, bestProb, frame, base, classes);
+                    }
+                }
                 return;
             }
             prevLabel = best;
             if (best == 0) return;
-            String token;
-            if (best <= dict.size()) token = dict.get(best - 1);
-            else token = " ";
-            if (token == null || token.isEmpty()) return;
-            // The per-character arrays are indexed by Java char; a token that
-            // is not exactly one char (dict emoji/surrogate pair) cannot be
-            // aligned and would make text.length() disagree with the arrays.
-            if (token.length() != 1) return;
+            char ch = resolveSingleChar(best);
+            if (ch == '\0') return;
             if (out >= OcrProtocol.MAX_TEXT_CHARS) {
                 throw new IllegalArgumentException("ctc output too long");
             }
-            text.append(token);
+            text.append(ch);
             charConf[out] = bestProb;
             charMargin[out] = secondProb == Float.NEGATIVE_INFINITY
                     ? 1f : bestProb - secondProb;
             charStart[out] = t / (float) timeSteps;
             charEnd[out] = (t + 1f) / timeSteps;
+            peakTop1Prob[out] = bestProb;
+            fillTopK(out, ch, best, bestProb, frame, base, classes);
             sumConf += bestProb;
             out++;
+        }
+
+        private char resolveSingleChar(int classIdx) {
+            if (classIdx <= 0) return '\0';
+            String token = classIdx <= dict.size() ? dict.get(classIdx - 1) : " ";
+            // The per-character arrays are indexed by Java char; a token that
+            // is not exactly one char (dict emoji/surrogate pair) cannot be
+            // aligned and would make text.length() disagree with the arrays.
+            if (token == null || token.length() != 1) return '\0';
+            return token.charAt(0);
+        }
+
+        private void fillTopK(int slot, char bestChar, int bestIdx, float bestProb,
+                float[] frame, int base, int classes) {
+            int kBase = slot * OcrResult.TOP_K;
+            topKChars[kBase] = bestChar;
+            topKProbs[kBase] = Geom.finite(bestProb) ? bestProb : 0f;
+
+            char secondChar = '\0';
+            float secondP = Float.NEGATIVE_INFINITY;
+            char thirdChar = '\0';
+            float thirdP = Float.NEGATIVE_INFINITY;
+            for (int c = 1; c < classes; c++) {
+                if (c == bestIdx) continue;
+                float v = frame[base + c];
+                if (!Geom.finite(v)) continue;
+                if (v > secondP) {
+                    char cand = resolveSingleChar(c);
+                    if (cand == '\0' || cand == bestChar) continue;
+                    thirdChar = secondChar;
+                    thirdP = secondP;
+                    secondChar = cand;
+                    secondP = v;
+                } else if (v > thirdP) {
+                    char cand = resolveSingleChar(c);
+                    if (cand == '\0' || cand == bestChar || cand == secondChar) continue;
+                    thirdChar = cand;
+                    thirdP = v;
+                }
+            }
+            topKChars[kBase + 1] = secondChar;
+            topKProbs[kBase + 1] = secondChar != '\0' ? secondP : 0f;
+            topKChars[kBase + 2] = thirdChar;
+            topKProbs[kBase + 2] = thirdChar != '\0' ? thirdP : 0f;
         }
 
         OcrResult finish() {
             float confidence = out == 0 ? 0f : sumConf / out;
             return new OcrResult(text.toString(), confidence,
-                    trim(charConf, out), trim(charMargin, out),
-                    trim(charStart, out), trim(charEnd, out));
+                    trimFloat(charConf, out), trimFloat(charMargin, out),
+                    trimFloat(charStart, out), trimFloat(charEnd, out),
+                    trimChar(topKChars, out * OcrResult.TOP_K),
+                    trimFloat(topKProbs, out * OcrResult.TOP_K));
         }
     }
 
-    private static float[] trim(float[] src, int n) {
+    private static float[] trimFloat(float[] src, int n) {
         float[] dst = new float[n];
+        System.arraycopy(src, 0, dst, 0, n);
+        return dst;
+    }
+
+    private static char[] trimChar(char[] src, int n) {
+        char[] dst = new char[n];
         System.arraycopy(src, 0, dst, 0, n);
         return dst;
     }
