@@ -1812,5 +1812,40 @@ with tempfile.TemporaryDirectory(prefix="fangsong-selftest-check-") as tmpdir:
     assert missing_res.returncode == 127 and missing_res.stderr.strip(), \
         f"device_selftest.sh --run must exit 127 when ADB is missing, got {missing_res.returncode}"
 
-print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening (source/static only)")
+# Debounce task identity checks and per-invocation append hook state isolation.
+auto_sched_body = norm(method_body(module, r"private static void scheduleAutoLocked\(long delayMs\)"))
+assert "final Runnable[] selfRef = new Runnable[1];" in auto_sched_body, \
+    "scheduleAutoLocked must capture task identity via final Runnable[] selfRef"
+assert "if (pendingTask != selfRef[0]) return;" in auto_sched_body, \
+    "scheduleAutoLocked must verify pendingTask == selfRef[0] under lock"
+auto_run_body = auto_sched_body[auto_sched_body.index("synchronized (lock)"):]
+assert auto_run_body.index("if (pendingTask != selfRef[0]) return;") \
+    < auto_run_body.index("pendingTask = null;") < auto_run_body.index("processNewGroupLocked()"), \
+    "scheduleAutoLocked must verify task identity under lock before clearing pendingTask and calling processNewGroupLocked"
+assert "autoBaseline = -1;" in auto_run_body and "cancelPendingLocked();" in auto_run_body, \
+    "scheduleAutoLocked must preserve exception baseline reset and cancelPendingLocked fallback"
+assert auto_sched_body.index("pendingTask = task;") < auto_sched_body.index("mainHandler.postDelayed(task, delayMs)"), \
+    "scheduleAutoLocked must publish pendingTask under lock before postDelayed"
+
+sel_body = norm(method_body(module, r"private static void onHostObjectSelected\(Object\[\] args\)"))
+assert "final Runnable[] selfRef = new Runnable[1];" in sel_body, \
+    "onHostObjectSelected must capture task identity via final Runnable[] selfRef"
+assert "if (pendingSelectionTask != selfRef[0]) return;" in sel_body, \
+    "onHostObjectSelected must verify pendingSelectionTask == selfRef[0] under lock"
+sel_run_body = sel_body[sel_body.index("Runnable task = new Runnable()"):]
+assert sel_run_body.index("synchronized (lock)") < sel_run_body.index("if (pendingSelectionTask != selfRef[0]) return;") \
+    < sel_run_body.index("pendingSelectionTask = null;"), \
+    "onHostObjectSelected must verify task identity under lock before clearing pendingSelectionTask"
+assert sel_body.index("pendingSelectionTask = task;") < sel_body.index("mainHandler.postDelayed(task, SELECTION_SETTLE_MS)"), \
+    "onHostObjectSelected must bind pendingSelectionTask under lock before postDelayed"
+
+assert "appendBeforePage" not in module and "appendBeforeCount" not in module, \
+    "hookUserAppend must not share static appendBeforePage/appendBeforeCount fields"
+append_hook_body = norm(method_body(module, r"private static void hookUserAppend\(Class<\?> wp\)"))
+assert "setObjectExtra(" in append_hook_body and "getObjectExtra(" in append_hook_body, \
+    "hookUserAppend must isolate pre-append count per invocation via MethodHookParam setObjectExtra/getObjectExtra"
+assert "if (modifying) return;" in append_hook_body, \
+    "hookUserAppend must keep modifying guard in both before and after hooks"
+
+print("CONTROL_STATIC_CHECKS_OK: manifest_signature, api33_exported_broadcaster_permission, notes_only_load_scope, early_init_and_retry, empty_list_registration, page_tracker_wrapper_alias_merge, append_baseline_hook, note_object_listener_baseline, eraser_removed_sync, closed_note_guard, closed_note_log_throttle, history_restore_suppression, undo_reconcile, formula_height_sizing, formula_root_cause_log, mapping_full_coverage, formula_hwr_weak_ok, page_baseline_first_stroke, notes_home_component, status_no_page, on_off_ordered_confirm, undo_result, activity_onResume, undo_ui, ink_style_opt_in, hand_stroke_generator, hand_candidates, mixed_runs_single_tx, formula_gate_opt_in, uniform_typography, user_pen_width_match, formula_gate_v115, long_page_grouping_v115, formula_placement_v115, mixed_formula_segments_v115, ocr_offline_protocol_v116, ocr_aligner_guards_v116, ocr_ipc_identity_v116, ocr_assets_provenance_v116, ocr_per_char_evidence_v116, ocr_main_thread_safety_v116, pending_batch_passive_read_v116, ocr_device_selftest_v116, ocr_tensor_shape_v117, ocr_error_detail_v117, no_sticky_failure_v117, ocr_device_probe_v117, formula_vector_trace_v118, selection_mode_toolbar_v118, selection_single_transaction_v118, toolbar_visibility_r20, toolbar_prefs_persistence_r20, selection_ocr_fallback_r21, formula_fallthrough_r21, nonstroke_class_log_r21, handwritten_formula_r22, handwritten_formula_fallback_r22, handwritten_glyph_metrics_r23, handwritten_preview_r23, kalam_formula_r24, handwritten_preview_r24, popup_lifecycle_and_positioning, control_broadcast_target_package, ocr_bounds_and_ipc_hardening, toolbar_theme_sync_retry, toolbar_id_registry_bounded, batch_async_prefs_apply, build_and_device_script_hardening, debounce_task_identity_and_append_hook_isolation (source/static only)")
 PY

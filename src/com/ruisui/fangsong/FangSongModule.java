@@ -156,8 +156,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static final AtomicReference<OcrPrefetchRequest> latestOcrPrefetchSlot =
             new AtomicReference<OcrPrefetchRequest>();
     static int initRetryCount = 0;
-    static Object appendBeforePage;
-    static int appendBeforeCount = -1;
+    private static final String APPEND_BEFORE_COUNT_EXTRA = "fangsong.append_before_count";
     static final ArrayList<WeakReference<Object>> registeredNotes =
             new ArrayList<WeakReference<Object>>();
     static final ArrayList<WeakReference<Object>> closedNotes =
@@ -1164,27 +1163,24 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 if (p.thisObject == null) return;
                 synchronized (lock) {
                     if (modifying) return;
-                    appendBeforePage = p.thisObject;
-                    appendBeforeCount = publicObjectCount(p.thisObject);
+                    int before = publicObjectCount(p.thisObject);
+                    if (before >= 0) {
+                        p.setObjectExtra(APPEND_BEFORE_COUNT_EXTRA, Integer.valueOf(before));
+                    }
                 }
             }
 
             @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.thisObject == null || p.hasThrowable()) return;
+                Object rawBefore = p.getObjectExtra(APPEND_BEFORE_COUNT_EXTRA);
+                if (!(rawBefore instanceof Integer)) return;
+                int before = (Integer) rawBefore;
+                if (before < 0) return;
+                int added = appendedCount(p);
+                if (added <= 0) return;
                 synchronized (lock) {
-                    try {
-                        if (p.thisObject == null || p.hasThrowable()) return;
-                        if (modifying) return;
-                        if (appendBeforePage != p.thisObject || appendBeforeCount < 0) return;
-                        int added = appendedCount(p);
-                        if (added <= 0) return;
-                        int before = appendBeforeCount;
-                        appendBeforePage = null;
-                        appendBeforeCount = -1;
-                        onUserAppendLocked(p.thisObject, before, before + added);
-                    } finally {
-                        appendBeforePage = null;
-                        appendBeforeCount = -1;
-                    }
+                    if (modifying) return;
+                    onUserAppendLocked(p.thisObject, before, before + added);
                 }
             }
         };
@@ -1771,18 +1767,33 @@ public class FangSongModule implements IXposedHookLoadPackage {
             return;
         }
         if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
-        if (pendingTask != null) mainHandler.removeCallbacks(pendingTask);
-        pendingTask = new Runnable() {
+        if (pendingTask != null) {
+            mainHandler.removeCallbacks(pendingTask);
+            pendingTask = null;
+        }
+        final Runnable[] selfRef = new Runnable[1];
+        Runnable task = new Runnable() {
             @Override public void run() {
-                pendingTask = null;
-                try {
-                    processNewGroup();
-                } catch (Throwable t) {
-                    logT("auto run", t);
+                synchronized (lock) {
+                    if (pendingTask != selfRef[0]) return;
+                    pendingTask = null;
+                    try {
+                        processNewGroupLocked();
+                    } catch (Throwable t) {
+                        logT("processNewGroup", t);
+                        // Re-baseline from the next real page snapshot instead of
+                        // guessing a partial size and reprocessing generated strokes.
+                        autoBaseline = -1;
+                        lastSeenSize = -1;
+                        pageTracker.updateBaseline(-1, -1);
+                        cancelPendingLocked();
+                    }
                 }
             }
         };
-        mainHandler.postDelayed(pendingTask, delayMs);
+        selfRef[0] = task;
+        pendingTask = task;
+        mainHandler.postDelayed(task, delayMs);
         // Demand-driven OCR: bind and schedule a debounced background render
         // while the 2500ms conversion debounce is pending. The main thread
         // never runs OcrPrefetchPlanner.plan synchronously or waits for IPC.
@@ -1841,22 +1852,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             logT("ocr prefetch snapshot", t);
             return null;
-        }
-    }
-
-    private static void processNewGroup() {
-        synchronized (lock) {
-            try {
-                processNewGroupLocked();
-            } catch (Throwable t) {
-                logT("processNewGroup", t);
-                // Re-baseline from the next real page snapshot instead of
-                // guessing a partial size and reprocessing generated strokes.
-                autoBaseline = -1;
-                lastSeenSize = -1;
-                pageTracker.updateBaseline(-1, -1);
-                cancelPendingLocked();
-            }
         }
     }
 
@@ -3677,16 +3672,21 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " pages=" + pages.size() + " objects=" + objects.size());
                 return;
             }
-            if (pendingSelectionTask != null) mainHandler.removeCallbacks(pendingSelectionTask);
+            if (pendingSelectionTask != null) {
+                mainHandler.removeCallbacks(pendingSelectionTask);
+                pendingSelectionTask = null;
+            }
             pendingSelectionPages.clear();
             pendingSelectionPages.addAll(pages);
             pendingSelectionObjects.clear();
             pendingSelectionObjects.addAll(objects);
             pendingSelectionType = type;
             pendingSelectionMode = mode;
-            pendingSelectionTask = new Runnable() {
+            final Runnable[] selfRef = new Runnable[1];
+            Runnable task = new Runnable() {
                 @Override public void run() {
                     synchronized (lock) {
+                        if (pendingSelectionTask != selfRef[0]) return;
                         pendingSelectionTask = null;
                         String currentMode = selectionMode;
                         if (!SelectionMode.isAreaMode(currentMode)
@@ -3707,8 +3707,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     }
                 }
             };
+            selfRef[0] = task;
+            pendingSelectionTask = task;
             selectionPrefetch = prefetchSelectionOcrLocked(objects);
-            mainHandler.postDelayed(pendingSelectionTask, SELECTION_SETTLE_MS);
+            mainHandler.postDelayed(task, SELECTION_SETTLE_MS);
             SelectionPages.Result pageSummary = SelectionPages.normalize(
                     pages, objects.size(), PAGE_KEY_OF);
             log("selection: callback mode=" + mode + " type=" + type

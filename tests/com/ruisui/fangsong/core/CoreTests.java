@@ -2034,6 +2034,29 @@ public final class CoreTests {
         check(!coldAppend.pageChanged && coldAppend.scheduleAuto && coldAppend.baseline == 2,
                 "append: existing note append keeps old objects as baseline");
 
+        // Nested delegation: appendObjectList (before=4, added=2 -> 4..6) delegates
+        // internally to appendObject (4..5 then 5..6). When the outer
+        // appendObjectList callback fires afterward with its isolated before=4,
+        // baseline and lastSeen stay unchanged and debounce is not re-armed.
+        PageTracker t5 = new PageTracker();
+        Object nestedPage = new Object();
+        PageTracker.Decision inner1 = t5.onUserAppend(nestedPage, "nested-page", 801, 4, 5, true);
+        check(inner1.accepted && inner1.pageChanged && inner1.scheduleAuto,
+                "append nested: inner appendObject #1 establishes baseline and schedules");
+        checkEq(inner1.baseline, 4, "append nested: inner #1 baseline 4");
+        checkEq(inner1.lastSeen, 5, "append nested: inner #1 lastSeen 5");
+        PageTracker.Decision inner2 = t5.onUserAppend(nestedPage, "nested-page", 801, 5, 6, true);
+        check(inner2.accepted && !inner2.pageChanged && inner2.scheduleAuto,
+                "append nested: inner appendObject #2 advances lastSeen and reschedules");
+        checkEq(inner2.baseline, 4, "append nested: inner #2 baseline stays 4");
+        checkEq(inner2.lastSeen, 6, "append nested: inner #2 lastSeen 6");
+        PageTracker.Decision outerList = t5.onUserAppend(nestedPage, "nested-page", 801, 4, 6, true);
+        check(outerList.accepted && !outerList.pageChanged && !outerList.scheduleAuto,
+                "append nested: outer appendObjectList keeps state idempotent without re-arming debounce");
+        checkEq(outerList.baseline, 4, "append nested: outer baseline unchanged");
+        checkEq(outerList.lastSeen, 6, "append nested: outer lastSeen unchanged");
+        checkEq(outerList.groupId, inner1.groupId, "append nested: outer keeps group id");
+
         // Module's own writes are ignored by the caller (modifying flag), and an
         // unusable index fails closed.
         PageTracker.Decision bad = t.onUserAppend(page, "new-page", 501, 5, 3, true);
