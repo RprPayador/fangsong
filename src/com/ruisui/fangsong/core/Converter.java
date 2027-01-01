@@ -57,6 +57,8 @@ public final class Converter<T> {
         public String[] candidates = new String[0];
         public int[] start;
         public int[] end;
+        /** True when offline OCR corroborated or aligned this recognition. */
+        public boolean ocrCorroborated = false;
     }
 
     public static final class Outcome {
@@ -232,9 +234,12 @@ public final class Converter<T> {
 
             // A pure-CJK recognition may still ignore ink it did not map (for
             // example a trailing Latin stroke). Only a map that covers every
-            // candidate stroke exactly once may drive a whole-line replacement.
-            boolean fullCoverage = mapped && MappingCoverage.fullCoverage(
-                    text, rec.start, rec.end, candidates.size());
+            // candidate stroke (or valid contiguous cursive shared-stroke spans)
+            // may drive a whole-line replacement.
+            boolean fullCoverage = mapped && (MappingCoverage.fullCoverage(
+                    text, rec.start, rec.end, candidates.size())
+                    || MappingCoverage.fullCoverageWithCursiveSpans(
+                            text, rec.start, rec.end, candidates.size()));
             if (pureCjkCovered && hasCjk && fullCoverage) {
                 return convertCjk(candidates, candidatePoints, text, rec.start, rec.end,
                         candidates.size(), true, t0);
@@ -451,7 +456,7 @@ public final class Converter<T> {
                 rec = null;
             }
             if (rec != null && textRefiner != null && rec.text != null
-                    && rec.text.length() > 0) {
+                    && rec.text.length() > 0 && SelectionMath.spatialRows(allPoints) <= 1) {
                 try {
                     Recognition refined = textRefiner.refine(valid, allPoints, rec);
                     if (refined != null) rec = refined;
@@ -664,7 +669,7 @@ public final class Converter<T> {
                 rec = null;
             }
             if (rec != null && textRefiner != null && rec.text != null
-                    && rec.text.length() > 0) {
+                    && rec.text.length() > 0 && SelectionMath.spatialRows(points) <= 1) {
                 try {
                     Recognition refined = textRefiner.refine(valid, points, rec);
                     if (refined != null) rec = refined;
@@ -1017,26 +1022,29 @@ public final class Converter<T> {
                         && !charTouchesMapped(protect, mappedStart, mappedEnd, cj + 1)) {
                     cj++;
                 }
-                int subStrokeStart = mappedStart[ci];
-                int subStrokeEnd = mappedEnd[cj];
-                boolean ordered = subStrokeStart >= 0 && subStrokeEnd >= subStrokeStart
-                        && subStrokeEnd < candidates.size();
-                if (ordered) {
-                    for (int k = ci; k <= cj; k++) {
-                        if (mappedStart[k] < subStrokeStart || mappedEnd[k] > subStrokeEnd
-                                || mappedStart[k] < 0) {
-                            ordered = false;
-                            break;
-                        }
+                int subStrokeStart = Integer.MAX_VALUE;
+                int subStrokeEnd = -1;
+                boolean ordered = true;
+                for (int k = ci; k <= cj; k++) {
+                    if (mappedStart[k] < 0 || mappedEnd[k] < mappedStart[k]
+                            || mappedEnd[k] >= candidates.size()) {
+                        ordered = false;
+                        break;
                     }
+                    if (mappedStart[k] < subStrokeStart) subStrokeStart = mappedStart[k];
+                    if (mappedEnd[k] > subStrokeEnd) subStrokeEnd = mappedEnd[k];
                 }
+                if (subStrokeStart < 0 || subStrokeEnd < subStrokeStart) ordered = false;
                 // Geometry verification: only glyph-sized, non-overlapping
                 // characters may be replaced. A recognition that split one glyph
                 // into two characters (or merged two) keeps its ink instead of
                 // writing back the wrong text; accepted neighbours still convert.
                 boolean[] ok = new boolean[cj - ci + 1];
                 if (ordered) {
-                    ok = TextRunGuard.acceptable(points, mappedStart, mappedEnd, ci, cj);
+                    ok = (rec != null && rec.ocrCorroborated)
+                            ? TextRunGuard.acceptable(points, mappedStart, mappedEnd, ci, cj,
+                                    TextRunGuard.CURSIVE_MAX_OVERLAP_RATIO)
+                            : TextRunGuard.acceptable(points, mappedStart, mappedEnd, ci, cj);
                 }
                 int k = 0;
                 while (k < ok.length) {
@@ -1073,14 +1081,16 @@ public final class Converter<T> {
         for (int c = ci; c <= cj; c++) {
             if (charTouchesMapped(protect, mappedStart, mappedEnd, c)) return;
         }
-        int subStrokeStart = mappedStart[ci];
-        int subStrokeEnd = mappedEnd[cj];
+        int subStrokeStart = Integer.MAX_VALUE;
+        int subStrokeEnd = -1;
+        for (int c = ci; c <= cj; c++) {
+            if (mappedStart[c] < 0 || mappedEnd[c] < mappedStart[c]
+                    || mappedEnd[c] >= candidates.size()) return;
+            if (mappedStart[c] < subStrokeStart) subStrokeStart = mappedStart[c];
+            if (mappedEnd[c] > subStrokeEnd) subStrokeEnd = mappedEnd[c];
+        }
         if (subStrokeStart < 0 || subStrokeEnd < subStrokeStart
                 || subStrokeEnd >= candidates.size()) return;
-        for (int c = ci; c <= cj; c++) {
-            if (mappedStart[c] < subStrokeStart || mappedEnd[c] > subStrokeEnd
-                    || mappedStart[c] < 0) return;
-        }
         // Only the mapped strokes of these characters may be removed; protected
         // or unmapped ink inside the span stays untouched.
         ArrayList<T> strokes = new ArrayList<T>();
@@ -1168,6 +1178,7 @@ public final class Converter<T> {
             int charStart = i;
             int strokeStart = start[i];
             int strokeEnd = end[i];
+            int prevCharStart = -1;
             StringBuilder run = new StringBuilder();
             while (i < text.length() && isCjkChar(text.charAt(i))) {
                 char cjk = text.charAt(i);
@@ -1176,14 +1187,19 @@ public final class Converter<T> {
                 int e0 = end[i];
                 if (s0 < 0 || e0 < s0 || e0 >= strokeCount) return null;
                 if (run.length() > 0 && s0 != strokeEnd + 1) {
-                    // Allow a gap only when the skipped ink is protected.
-                    if (s0 <= strokeEnd + 1) return null;
-                    for (int k = strokeEnd + 1; k < s0; k++) {
-                        if (protect == null || k >= protect.length || !protect[k]) return null;
+                    if (s0 <= strokeEnd) {
+                        // Allow connected cursive stroke shared with previous CJK char.
+                        if (s0 < prevCharStart) return null;
+                    } else {
+                        // Allow a gap only when the skipped ink is protected.
+                        for (int k = strokeEnd + 1; k < s0; k++) {
+                            if (protect == null || k >= protect.length || !protect[k]) return null;
+                        }
                     }
                 }
                 if (run.length() == 0) strokeStart = s0;
-                strokeEnd = e0;
+                if (e0 > strokeEnd) strokeEnd = e0;
+                prevCharStart = s0;
                 run.append(cjk);
                 i++;
             }
@@ -1390,16 +1406,41 @@ public final class Converter<T> {
             return null;
         }
         Geom.Box[] charBoxes = new Geom.Box[text.length()];
-        int lastEnd = -1;
+        ArrayList<Integer> visIdx = new ArrayList<Integer>(text.length());
         for (int ci = 0; ci < text.length(); ci++) {
-            char ch = text.charAt(ci);
-            if (Character.isWhitespace(ch)) continue;
+            if (!Character.isWhitespace(text.charAt(ci))) visIdx.add(ci);
+        }
+        int lastStart = -1;
+        int lastEnd = -1;
+        int v = 0;
+        while (v < visIdx.size()) {
+            int ci = visIdx.get(v);
             int s = start[ci];
             int e = end[ci];
             if (s < 0 || e < s || e >= strokeCount) return null;
+            if (s < lastStart) return null;
             if (s <= lastEnd) return null;
+            int spanEndV = v;
+            int spanStrokeStart = s;
+            int spanStrokeEnd = e;
+            int prevS = s;
+            while (spanEndV + 1 < visIdx.size()) {
+                int nextCi = visIdx.get(spanEndV + 1);
+                int ns = start[nextCi];
+                int ne = end[nextCi];
+                if (ns < 0 || ne < ns || ne >= strokeCount) return null;
+                if (ns < prevS) return null;
+                if (ns <= spanStrokeEnd) {
+                    spanEndV++;
+                    if (ne > spanStrokeEnd) spanStrokeEnd = ne;
+                    prevS = ns;
+                } else {
+                    break;
+                }
+            }
+            int spanLen = spanEndV - v + 1;
             ArrayList<Geom.Point> sub = new ArrayList<Geom.Point>();
-            for (int k = s; k <= e; k++) sub.addAll(points.get(k));
+            for (int k = spanStrokeStart; k <= spanStrokeEnd; k++) sub.addAll(points.get(k));
             Geom.Box cb;
             try {
                 cb = Geom.bbox(sub);
@@ -1407,8 +1448,30 @@ public final class Converter<T> {
                 return null;
             }
             if (cb.width() <= 0f && cb.height() <= 0f) return null;
-            charBoxes[ci] = cb;
-            lastEnd = e;
+            if (spanLen == 1) {
+                charBoxes[ci] = cb;
+            } else {
+                int[] spanS = new int[spanLen];
+                int[] spanE = new int[spanLen];
+                for (int m = 0; m < spanLen; m++) {
+                    int mci = visIdx.get(v + m);
+                    spanS[m] = start[mci];
+                    spanE[m] = end[mci];
+                }
+                if (!TextRunGuard.isValidCursiveSpanGeometry(points, spanS, spanE,
+                        0, spanLen - 1, cb, spanLen)) {
+                    return null;
+                }
+                float subW = cb.width() / spanLen;
+                for (int m = 0; m < spanLen; m++) {
+                    charBoxes[visIdx.get(v + m)] = new Geom.Box(
+                            cb.left + subW * m, cb.top,
+                            cb.left + subW * (m + 1), cb.bottom);
+                }
+            }
+            lastStart = prevS;
+            lastEnd = spanStrokeEnd;
+            v = spanEndV + 1;
         }
         Geom.LineAnchor anchor = (allowTypographyAnchor && typography != null)
                 ? typography.resolveAnchor(text, charBoxes) : null;

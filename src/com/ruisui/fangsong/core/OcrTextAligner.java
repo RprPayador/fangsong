@@ -47,6 +47,16 @@ public final class OcrTextAligner {
     public static final float FALLBACK_OUTER_HALF_RATIO = 0.75f;
     /** Conservative half-width around interior center midpoints treated as ambiguous. */
     public static final float FALLBACK_MID_AMBIGUITY_RATIO = 0.04f;
+    /**
+     * Corroborated thresholds used ONLY when a Samsung HWR N-best candidate
+     * (cands[1..4]) independently agrees with offline PP-OCRv5.
+     */
+    public static final float CONSENSUS_MIN_CHAR_CONFIDENCE = 0.45f;
+    public static final float CONSENSUS_MIN_CHAR_MARGIN = 0.15f;
+    public static final float CONSENSUS_FALLBACK_MIN_LINE_CONFIDENCE = 0.65f;
+    public static final float CONSENSUS_FALLBACK_MIN_CHAR_CONFIDENCE = 0.60f;
+    public static final float CONSENSUS_FALLBACK_MIN_CHAR_MARGIN = 0.30f;
+    private static final int MAX_NBEST_CANDIDATES = 5;
 
     private OcrTextAligner() {}
 
@@ -187,7 +197,9 @@ public final class OcrTextAligner {
         int n = hIdx.size();
         int[] strokeStart = new int[n];
         int[] strokeEnd = new int[n];
+        int prevStrokeStart = -1;
         int prevStrokeEnd = -1;
+        boolean hasSharedCursive = false;
         for (int j = 0; j < n; j++) {
             int hi = hIdx.get(j);
             char hc = hwr.text.charAt(hi);
@@ -197,11 +209,74 @@ public final class OcrTextAligner {
             boolean cjk = Converter.isCjkChar(hc);
             if (cjk && !valid) return reject(hwr, "hwr_map_invalid");
             if (valid) {
-                if (s <= prevStrokeEnd) return reject(hwr, "hwr_map_overlap");
-                prevStrokeEnd = e;
+                if (s < prevStrokeStart) return reject(hwr, "hwr_map_overlap");
+                if (s <= prevStrokeEnd) {
+                    hasSharedCursive = true;
+                }
+                prevStrokeStart = s;
+                if (e > prevStrokeEnd) prevStrokeEnd = e;
             }
             strokeStart[j] = valid ? s : -1;
             strokeEnd[j] = valid ? e : -1;
+        }
+
+        // Build per-position HWR boxes, merging adjacent characters that share
+        // a connected cursive stroke into contiguous horizontal sub-boxes while
+        // rejecting non-contiguous holes or geometrically invalid overlaps.
+        Geom.Box[] hwrBoxes = new Geom.Box[n];
+        if (!hasSharedCursive) {
+            for (int j = 0; j < n; j++) {
+                if (strokeStart[j] < 0) continue;
+                hwrBoxes[j] = strokeBox(points, strokeStart[j], strokeEnd[j]);
+                if (hwrBoxes[j] == null) return reject(hwr, "geometry_invalid");
+            }
+        } else {
+            int j = 0;
+            while (j < n) {
+                if (strokeStart[j] < 0) {
+                    j++;
+                    continue;
+                }
+                int spanStart = j;
+                int spanEnd = j;
+                int spanS = strokeStart[j];
+                int spanE = strokeEnd[j];
+                while (spanEnd + 1 < n && strokeStart[spanEnd + 1] >= 0
+                        && strokeStart[spanEnd + 1] <= spanE) {
+                    spanEnd++;
+                    if (strokeEnd[spanEnd] > spanE) spanE = strokeEnd[spanEnd];
+                }
+                int spanLen = spanEnd - spanStart + 1;
+                if (spanLen == 1) {
+                    hwrBoxes[spanStart] = strokeBox(points, spanS, spanE);
+                    if (hwrBoxes[spanStart] == null) return reject(hwr, "geometry_invalid");
+                } else {
+                    // Any merged cursive span must stay contiguous with its
+                    // neighbouring strokes (no skipped strokes / holes).
+                    for (int k = spanEnd + 1; k < n; k++) {
+                        if (strokeStart[k] >= 0) {
+                            if (strokeStart[k] > spanE + 1) {
+                                return reject(hwr, "hwr_map_overlap");
+                            }
+                            break;
+                        }
+                    }
+                    Geom.Box spanBox = strokeBox(points, spanS, spanE);
+                    if (!TextRunGuard.isValidCursiveSpanGeometry(points, strokeStart, strokeEnd,
+                            spanStart, spanEnd, spanBox, spanLen)) {
+                        return reject(hwr, "hwr_map_overlap");
+                    }
+                    float subW = spanBox.width() / spanLen;
+                    for (int m = 0; m < spanLen; m++) {
+                        hwrBoxes[spanStart + m] = new Geom.Box(
+                                spanBox.left + subW * m,
+                                spanBox.top,
+                                spanBox.left + subW * (m + 1),
+                                spanBox.bottom);
+                    }
+                }
+                j = spanEnd + 1;
+            }
         }
 
         // Geometry must be consistent for every position before any text is
@@ -228,7 +303,7 @@ public final class OcrTextAligner {
                 hwrCenters[j] = Float.NaN;
                 continue;
             }
-            Geom.Box box = strokeBox(points, strokeStart[j], strokeEnd[j]);
+            Geom.Box box = hwrBoxes[j];
             if (box == null) return reject(hwr, "geometry_invalid");
             float hwrCenter = image.projectX(box.centerX());
             float hwrLeft = image.projectX(box.left);
@@ -266,12 +341,15 @@ public final class OcrTextAligner {
             float conf = ocr.charConfidence[oi];
             float margin = ocr.charMargin != null && oi < ocr.charMargin.length
                     ? ocr.charMargin[oi] : Float.NaN;
-            if (!Geom.finite(conf) || conf < MIN_CHAR_CONFIDENCE) {
+            boolean nbestConsensus = candidateAgreesChar(hwr.candidates, n, j, oc);
+            float minCharConf = nbestConsensus ? CONSENSUS_MIN_CHAR_CONFIDENCE : MIN_CHAR_CONFIDENCE;
+            float minCharMargin = nbestConsensus ? CONSENSUS_MIN_CHAR_MARGIN : MIN_CHAR_MARGIN;
+            if (!Geom.finite(conf) || conf < minCharConf) {
                 rejected++;
                 lastReject = "low_char_confidence";
                 continue;
             }
-            if (!Geom.finite(margin) || margin < MIN_CHAR_MARGIN) {
+            if (!Geom.finite(margin) || margin < minCharMargin) {
                 rejected++;
                 lastReject = "low_char_margin";
                 continue;
@@ -293,6 +371,7 @@ public final class OcrTextAligner {
         out.candidates = hwr.candidates == null ? new String[0] : hwr.candidates.clone();
         out.start = hwr.start.clone();
         out.end = hwr.end.clone();
+        out.ocrCorroborated = true;
         return new Result(out, true, "aligned", changed, accepted);
     }
 
@@ -321,14 +400,24 @@ public final class OcrTextAligner {
         if (ocrIdx == null || ocrIdx.isEmpty() || ocrIdx.size() > OcrProtocol.MAX_TEXT_CHARS) {
             return new SpatialResult(null, "char_count");
         }
+        int n = ocrIdx.size();
+        StringBuilder ocrVisSb = new StringBuilder(n);
+        for (int j = 0; j < n; j++) ocrVisSb.append(ocr.text.charAt(ocrIdx.get(j)));
+        boolean nbestConsensus = hwr != null
+                && hasCandidateConsensus(hwr.candidates, ocrVisSb.toString());
+        float minLineConf = nbestConsensus
+                ? CONSENSUS_FALLBACK_MIN_LINE_CONFIDENCE : FALLBACK_MIN_LINE_CONFIDENCE;
+        float minCharConf = nbestConsensus
+                ? CONSENSUS_FALLBACK_MIN_CHAR_CONFIDENCE : FALLBACK_MIN_CHAR_CONFIDENCE;
+        float minCharMargin = nbestConsensus
+                ? CONSENSUS_FALLBACK_MIN_CHAR_MARGIN : FALLBACK_MIN_CHAR_MARGIN;
         if (!Geom.finite(ocr.confidence)
-                || ocr.confidence < FALLBACK_MIN_LINE_CONFIDENCE) {
+                || ocr.confidence < minLineConf) {
             return new SpatialResult(null, "low_line_confidence");
         }
         if (SelectionMath.spatialRows(points) != 1) {
             return new SpatialResult(null, "not_single_row");
         }
-        int n = ocrIdx.size();
         char[] chars = new char[n];
         float[] startX = new float[n];
         float[] endX = new float[n];
@@ -342,10 +431,10 @@ public final class OcrTextAligner {
             float conf = ocr.charConfidence[oi];
             float margin = ocr.charMargin != null && oi < ocr.charMargin.length
                     ? ocr.charMargin[oi] : Float.NaN;
-            if (!Geom.finite(conf) || conf < FALLBACK_MIN_CHAR_CONFIDENCE) {
+            if (!Geom.finite(conf) || conf < minCharConf) {
                 return new SpatialResult(null, "low_char_confidence");
             }
-            if (!Geom.finite(margin) || margin < FALLBACK_MIN_CHAR_MARGIN) {
+            if (!Geom.finite(margin) || margin < minCharMargin) {
                 return new SpatialResult(null, "low_char_margin");
             }
             float c0 = ocr.charStartX[oi];
@@ -450,6 +539,35 @@ public final class OcrTextAligner {
                     if (rawHits > 1) return new SpatialResult(null, "mapping_ambiguous");
                 }
             }
+            // Check if a wide connected cursive stroke spans 2+ consecutive
+            // OCR character centers horizontally.
+            int spanFirst = -1;
+            int spanLast = -1;
+            float strokeW = boxes[i].width();
+            float strokeH = Math.max(1f, Math.max(boxes[i].height(), lineHeight * 0.5f));
+            if (n >= 2 && strokeW >= strokeH
+                    * MappingCoverage.MIN_CURSIVE_SPAN_WIDTH_PER_CHAR * 2f) {
+                for (int j = 0; j < n; j++) {
+                    if (boxes[i].left <= srcCenter[j] && boxes[i].right >= srcCenter[j]) {
+                        if (spanFirst < 0) spanFirst = j;
+                        spanLast = j;
+                    }
+                }
+                int coveredChars = spanFirst >= 0 ? (spanLast - spanFirst + 1) : 0;
+                if (coveredChars < 2 || strokeW < strokeH
+                        * MappingCoverage.MIN_CURSIVE_SPAN_WIDTH_PER_CHAR * coveredChars) {
+                    spanFirst = -1;
+                    spanLast = -1;
+                }
+            }
+            if (spanFirst >= 0 && spanLast > spanFirst) {
+                for (int j = spanFirst; j <= spanLast; j++) {
+                    counts[j]++;
+                    if (i < minIdx[j]) minIdx[j] = i;
+                    if (i > maxIdx[j]) maxIdx[j] = i;
+                }
+                continue;
+            }
             for (int j = 0; j < n - 1; j++) {
                 if (Math.abs(x - midBounds[j]) <= midAmbiguity[j]) {
                     return new SpatialResult(null, "mapping_ambiguous");
@@ -470,30 +588,64 @@ public final class OcrTextAligner {
         int[] starts = new int[n];
         int[] ends = new int[n];
         int expected = 0;
+        int prevMin = -1;
         for (int j = 0; j < n; j++) {
             if (counts[j] == 0) return new SpatialResult(null, "mapping_uncovered");
             if (maxIdx[j] - minIdx[j] + 1 != counts[j]) {
                 return new SpatialResult(null, "mapping_noncontiguous");
             }
-            if (minIdx[j] != expected) {
-                return new SpatialResult(null, "mapping_order");
+            if (j == 0) {
+                if (minIdx[j] != 0) return new SpatialResult(null, "mapping_order");
+            } else {
+                if (minIdx[j] < prevMin || minIdx[j] > expected) {
+                    return new SpatialResult(null, "mapping_order");
+                }
             }
             starts[j] = minIdx[j];
             ends[j] = maxIdx[j];
-            expected = maxIdx[j] + 1;
+            prevMin = minIdx[j];
+            if (maxIdx[j] + 1 > expected) expected = maxIdx[j] + 1;
         }
         if (expected != strokeCount) {
             return new SpatialResult(null, "mapping_coverage");
         }
-        boolean[] glyphOk = TextRunGuard.acceptable(points, starts, ends, 0, n - 1);
+        boolean[] glyphOk = TextRunGuard.acceptable(points, starts, ends, 0, n - 1,
+                TextRunGuard.CURSIVE_MAX_OVERLAP_RATIO);
+        Geom.Box[] evalBoxes = new Geom.Box[n];
+        int jIdx = 0;
+        while (jIdx < n) {
+            int spStart = jIdx;
+            int spEnd = jIdx;
+            int spS = starts[jIdx];
+            int spE = ends[jIdx];
+            while (spEnd + 1 < n && starts[spEnd + 1] <= spE) {
+                spEnd++;
+                if (ends[spEnd] > spE) spE = ends[spEnd];
+            }
+            Geom.Box spBox = null;
+            for (int k = spS; k <= spE; k++) {
+                if (spBox == null) spBox = boxes[k].copy();
+                else spBox.include(boxes[k]);
+            }
+            int spLen = spEnd - spStart + 1;
+            if (spBox != null) {
+                if (spLen == 1) {
+                    evalBoxes[spStart] = spBox;
+                } else {
+                    float subW = spBox.width() / spLen;
+                    for (int m = 0; m < spLen; m++) {
+                        evalBoxes[spStart + m] = new Geom.Box(
+                                spBox.left + subW * m, spBox.top,
+                                spBox.left + subW * (m + 1), spBox.bottom);
+                    }
+                }
+            }
+            jIdx = spEnd + 1;
+        }
         float prevCharCenter = Float.NaN;
         for (int j = 0; j < n; j++) {
             if (!glyphOk[j]) return new SpatialResult(null, "glyph_geometry");
-            Geom.Box charBox = null;
-            for (int k = starts[j]; k <= ends[j]; k++) {
-                if (charBox == null) charBox = boxes[k].copy();
-                else charBox.include(boxes[k]);
-            }
+            Geom.Box charBox = evalBoxes[j];
             if (charBox == null) return new SpatialResult(null, "glyph_geometry");
             float hwrCenter = image.projectX(charBox.centerX());
             float hwrLeft = image.projectX(charBox.left);
@@ -519,11 +671,51 @@ public final class OcrTextAligner {
                 ? new String[]{out.text} : hwr.candidates.clone();
         out.start = starts;
         out.end = ends;
+        out.ocrCorroborated = true;
         boolean[] accepted = new boolean[n];
         for (int j = 0; j < n; j++) accepted[j] = true;
         Result result = new Result(out, true, "spatial_fallback", n, accepted,
                 true, true, "accepted");
         return new SpatialResult(result, "accepted");
+    }
+
+    private static boolean candidateAgreesChar(String[] candidates, int expectedVisibleCount,
+            int visiblePos, char oc) {
+        if (candidates == null || candidates.length <= 1) return false;
+        int limit = Math.min(MAX_NBEST_CANDIDATES, candidates.length);
+        for (int c = 1; c < limit; c++) {
+            String cand = candidates[c];
+            if (cand == null || cand.isEmpty()) continue;
+            int visCount = 0;
+            char atPos = 0;
+            for (int i = 0; i < cand.length(); i++) {
+                char ch = cand.charAt(i);
+                if (Character.isWhitespace(ch)) continue;
+                if (visCount == visiblePos) atPos = ch;
+                visCount++;
+            }
+            if (visCount == expectedVisibleCount && atPos == oc) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasCandidateConsensus(String[] candidates, String ocrVisible) {
+        if (candidates == null || candidates.length <= 1
+                || ocrVisible == null || ocrVisible.isEmpty()) {
+            return false;
+        }
+        int limit = Math.min(MAX_NBEST_CANDIDATES, candidates.length);
+        for (int c = 1; c < limit; c++) {
+            String cand = candidates[c];
+            if (cand == null || cand.isEmpty()) continue;
+            StringBuilder sb = new StringBuilder(cand.length());
+            for (int i = 0; i < cand.length(); i++) {
+                char ch = cand.charAt(i);
+                if (!Character.isWhitespace(ch)) sb.append(ch);
+            }
+            if (ocrVisible.equals(sb.toString())) return true;
+        }
+        return false;
     }
 
     private static float median(float[] values) {
