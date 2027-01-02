@@ -10,6 +10,7 @@ import android.content.Context;
 import android.util.Log;
 import com.ruisui.fangsong.core.BertWordPieceTokenizer;
 import com.ruisui.fangsong.core.ChineseLexicon;
+import com.ruisui.fangsong.core.Converter;
 import com.ruisui.fangsong.core.MaskedLmScorer;
 import com.ruisui.fangsong.core.OcrIpcCodec;
 import com.ruisui.fangsong.core.OcrModelCache;
@@ -24,7 +25,10 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.LongBuffer;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -119,6 +123,17 @@ final class LmEngine {
                 String visibleText, int[] maskedPositions, char[][] candidatesPerPosition)
                 throws Exception {
             return scoreIfReady(visibleText, maskedPositions, candidatesPerPosition);
+        }
+
+        @Override public float[][][] scoreJointMaskedPairs(
+                String visibleText, int[] pairStarts, char[][] candsAtFirst,
+                char[][] candsAtSecond) throws Exception {
+            return scoreJointPairsIfReady(visibleText, pairStarts, candsAtFirst, candsAtSecond);
+        }
+
+        @Override public List<CscProposal> proposeSemanticFixes(
+                String visibleText, int[] suspectPositions) throws Exception {
+            return proposeSemanticFixesIfReady(visibleText, suspectPositions);
         }
     };
 
@@ -416,6 +431,268 @@ final class LmEngine {
                 out[i] = single[0];
             }
             return out;
+        }
+    }
+
+    float[][][] scoreJointPairsIfReady(String visibleText, int[] pairStarts,
+            char[][] candsAtFirst, char[][] candsAtSecond) {
+        if (!modelReady || closed || visibleText == null || pairStarts == null
+                || candsAtFirst == null || candsAtSecond == null || pairStarts.length == 0
+                || pairStarts.length != candsAtFirst.length
+                || pairStarts.length != candsAtSecond.length) {
+            return null;
+        }
+        synchronized (inferLock) {
+            if (!modelReady || closed || session == null || tokenizer == null || env == null) {
+                return null;
+            }
+            try {
+                return scoreJointPairsLocked(visibleText, pairStarts, candsAtFirst, candsAtSecond);
+            } catch (Throwable t) {
+                logWarn("lm-engine joint-pair infer failed: " + OcrEngine.safeCategory(
+                        t.getClass().getSimpleName() + ": " + t.getMessage(), 120));
+                return null;
+            }
+        }
+    }
+
+    private float[][][] scoreJointPairsLocked(String visibleText, int[] pairStarts,
+            char[][] candsAtFirst, char[][] candsAtSecond) throws Exception {
+        int b = pairStarts.length;
+        int len = visibleText.length();
+        int maxContent = OcrProtocol.MAX_LM_SEQ_LEN - 2;
+        int winStart = 0;
+        int winEnd = len;
+        if (len > maxContent) {
+            int minPos = len;
+            int maxPos = 0;
+            for (int i = 0; i < b; i++) {
+                if (pairStarts[i] < minPos) minPos = pairStarts[i];
+                if (pairStarts[i] + 1 > maxPos) maxPos = pairStarts[i] + 1;
+            }
+            int mid = (minPos + maxPos) / 2;
+            winStart = Math.max(0, mid - maxContent / 2);
+            winEnd = Math.min(len, winStart + maxContent);
+            winStart = Math.max(0, winEnd - maxContent);
+        }
+        long[] baseIds = tokenizer.encodeVisibleSpan(visibleText, winStart, winEnd);
+        int seqLen = baseIds.length;
+        long[][] batchIds = new long[b][seqLen];
+        int[] tp1 = new int[b];
+        int[] tp2 = new int[b];
+        for (int i = 0; i < b; i++) {
+            System.arraycopy(baseIds, 0, batchIds[i], 0, seqLen);
+            int rel0 = pairStarts[i] - winStart;
+            int rel1 = rel0 + 1;
+            if (rel0 < 0 || rel1 >= winEnd - winStart) return null;
+            tp1[i] = rel0 + 1;
+            tp2[i] = rel1 + 1;
+            batchIds[i][tp1[i]] = BertWordPieceTokenizer.MASK_ID;
+            batchIds[i][tp2[i]] = BertWordPieceTokenizer.MASK_ID;
+        }
+        try {
+            return runJointPairsBatch(env, session, tokenizer,
+                    inputIdsName, attentionMaskName, tokenTypeIdsName,
+                    vocabSize, batchIds, tp1, tp2, candsAtFirst, candsAtSecond);
+        } catch (Throwable batchError) {
+            if (b == 1) throw batchError;
+            float[][][] out = new float[b][][];
+            for (int i = 0; i < b; i++) {
+                float[][][] single = runJointPairsBatch(env, session, tokenizer,
+                        inputIdsName, attentionMaskName, tokenTypeIdsName,
+                        vocabSize, new long[][]{batchIds[i]}, new int[]{tp1[i]}, new int[]{tp2[i]},
+                        new char[][]{candsAtFirst[i]}, new char[][]{candsAtSecond[i]});
+                out[i] = single[0];
+            }
+            return out;
+        }
+    }
+
+    private static float[][][] runJointPairsBatch(OrtEnvironment env, OrtSession session,
+            BertWordPieceTokenizer tokenizer, String inputIdsName, String attentionMaskName,
+            String tokenTypeIdsName, int vocabSize, long[][] batchIds, int[] tp1, int[] tp2,
+            char[][] candsAtFirst, char[][] candsAtSecond) throws Exception {
+        int b = batchIds.length;
+        int seqLen = batchIds[0].length;
+        int total = b * seqLen;
+        long[] shape = new long[]{b, seqLen};
+        LongBuffer idsBuf = allocDirectLong(total);
+        LongBuffer maskBuf = allocDirectLong(total);
+        LongBuffer typeBuf = allocDirectLong(total);
+        for (int i = 0; i < b; i++) {
+            for (int j = 0; j < seqLen; j++) {
+                idsBuf.put(batchIds[i][j]);
+                maskBuf.put(1L);
+                typeBuf.put(0L);
+            }
+        }
+        idsBuf.flip();
+        maskBuf.flip();
+        typeBuf.flip();
+
+        OnnxTensor idsTensor = null;
+        OnnxTensor maskTensor = null;
+        OnnxTensor typeTensor = null;
+        OrtSession.Result result = null;
+        try {
+            idsTensor = OnnxTensor.createTensor(env, idsBuf, shape);
+            maskTensor = OnnxTensor.createTensor(env, maskBuf, shape);
+            typeTensor = OnnxTensor.createTensor(env, typeBuf, shape);
+            Map<String, OnnxTensor> inputs = new HashMap<String, OnnxTensor>(4);
+            inputs.put(inputIdsName, idsTensor);
+            inputs.put(attentionMaskName, maskTensor);
+            inputs.put(tokenTypeIdsName, typeTensor);
+            result = session.run(inputs);
+            OnnxValue val = result.get(0);
+            if (!(val instanceof OnnxTensor)) {
+                throw new IllegalStateException("lm output is not a tensor");
+            }
+            OnnxTensor outTensor = (OnnxTensor) val;
+            FloatBuffer fb = outTensor.getFloatBuffer();
+            if (fb == null) throw new IllegalStateException("lm output buffer unavailable");
+            long needed = (long) b * seqLen * vocabSize;
+            fb.position(0);
+            if (fb.remaining() < needed) {
+                throw new IllegalStateException("lm output element count mismatch");
+            }
+            float[][][] out = new float[b][2][];
+            float[] rowLogits = new float[vocabSize];
+            for (int i = 0; i < b; i++) {
+                out[i][0] = extractCandidateLogProbs(fb, (i * seqLen + tp1[i]) * vocabSize,
+                        rowLogits, vocabSize, tokenizer, candsAtFirst[i]);
+                out[i][1] = extractCandidateLogProbs(fb, (i * seqLen + tp2[i]) * vocabSize,
+                        rowLogits, vocabSize, tokenizer, candsAtSecond[i]);
+            }
+            return out;
+        } finally {
+            if (result != null) try { result.close(); } catch (Throwable ignored) {}
+            if (idsTensor != null) try { idsTensor.close(); } catch (Throwable ignored) {}
+            if (maskTensor != null) try { maskTensor.close(); } catch (Throwable ignored) {}
+            if (typeTensor != null) try { typeTensor.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static float[] extractCandidateLogProbs(FloatBuffer fb, int offset,
+            float[] rowLogits, int vocabSize, BertWordPieceTokenizer tokenizer, char[] cands) {
+        FloatBuffer slice = fb.duplicate();
+        slice.position(offset);
+        slice.get(rowLogits, 0, vocabSize);
+        float logZ = logSumExp(rowLogits, vocabSize);
+        float[] scores = new float[cands.length];
+        for (int c = 0; c < cands.length; c++) {
+            int tid = tokenizer.charTokenId(cands[c]);
+            if (tid == BertWordPieceTokenizer.UNK_ID || tid < 0 || tid >= vocabSize) {
+                scores[c] = SentenceCandidateRescorer.MIN_LM_LOG_PROB;
+            } else {
+                scores[c] = SentenceCandidateRescorer.clampLmLogProb(rowLogits[tid] - logZ);
+            }
+        }
+        return scores;
+    }
+
+    List<MaskedLmScorer.CscProposal> proposeSemanticFixesIfReady(
+            String visibleText, int[] suspectPositions) {
+        if (!modelReady || closed || visibleText == null || suspectPositions == null
+                || suspectPositions.length == 0) {
+            return Collections.emptyList();
+        }
+        synchronized (inferLock) {
+            if (!modelReady || closed || session == null || tokenizer == null || env == null) {
+                return Collections.emptyList();
+            }
+            try {
+                return proposeSemanticFixesLocked(visibleText, suspectPositions);
+            } catch (Throwable t) {
+                logWarn("lm-engine csc propose failed: " + OcrEngine.safeCategory(
+                        t.getClass().getSimpleName() + ": " + t.getMessage(), 120));
+                return Collections.emptyList();
+            }
+        }
+    }
+
+    private List<MaskedLmScorer.CscProposal> proposeSemanticFixesLocked(
+            String visibleText, int[] suspectPositions) throws Exception {
+        int len = visibleText.length();
+        int maxContent = OcrProtocol.MAX_LM_SEQ_LEN - 2;
+        int winStart = 0;
+        int winEnd = Math.min(len, maxContent);
+        long[] baseIds = tokenizer.encodeVisibleSpan(visibleText, winStart, winEnd);
+        int seqLen = baseIds.length;
+        long[] shape = new long[]{1L, seqLen};
+        LongBuffer idsBuf = allocDirectLong(seqLen);
+        LongBuffer maskBuf = allocDirectLong(seqLen);
+        LongBuffer typeBuf = allocDirectLong(seqLen);
+        for (int j = 0; j < seqLen; j++) {
+            idsBuf.put(baseIds[j]);
+            maskBuf.put(1L);
+            typeBuf.put(0L);
+        }
+        idsBuf.flip();
+        maskBuf.flip();
+        typeBuf.flip();
+
+        OnnxTensor idsTensor = null;
+        OnnxTensor maskTensor = null;
+        OnnxTensor typeTensor = null;
+        OrtSession.Result result = null;
+        try {
+            idsTensor = OnnxTensor.createTensor(env, idsBuf, shape);
+            maskTensor = OnnxTensor.createTensor(env, maskBuf, shape);
+            typeTensor = OnnxTensor.createTensor(env, typeBuf, shape);
+            Map<String, OnnxTensor> inputs = new HashMap<String, OnnxTensor>(4);
+            inputs.put(inputIdsName, idsTensor);
+            inputs.put(attentionMaskName, maskTensor);
+            inputs.put(tokenTypeIdsName, typeTensor);
+            result = session.run(inputs);
+            OnnxValue val = result.get(0);
+            if (!(val instanceof OnnxTensor)) return Collections.emptyList();
+            FloatBuffer fb = ((OnnxTensor) val).getFloatBuffer();
+            if (fb == null) return Collections.emptyList();
+            fb.position(0);
+            if (fb.remaining() < (long) seqLen * vocabSize) return Collections.emptyList();
+
+            float[] rowLogits = new float[vocabSize];
+            ArrayList<MaskedLmScorer.CscProposal> out =
+                    new ArrayList<MaskedLmScorer.CscProposal>();
+            for (int i = 0; i < suspectPositions.length; i++) {
+                int pos = suspectPositions[i];
+                if (pos < winStart || pos >= winEnd) continue;
+                int tp = (pos - winStart) + 1;
+                FloatBuffer slice = fb.duplicate();
+                slice.position(tp * vocabSize);
+                slice.get(rowLogits, 0, vocabSize);
+                float logZ = logSumExp(rowLogits, vocabSize);
+                char origChar = visibleText.charAt(pos);
+                int origId = tokenizer.charTokenId(origChar);
+                float origProb = (origId >= 0 && origId < vocabSize
+                        && origId != BertWordPieceTokenizer.UNK_ID)
+                        ? (float) Math.exp(rowLogits[origId] - logZ) : 0f;
+                if (origProb > SentenceCandidateRescorer.MAX_CSC_ORIG_PROB) continue;
+
+                int bestId = -1;
+                float bestLogit = Float.NEGATIVE_INFINITY;
+                for (int tid = 0; tid < vocabSize; tid++) {
+                    float lv = rowLogits[tid];
+                    if (lv > bestLogit && !Float.isNaN(lv)) {
+                        bestLogit = lv;
+                        bestId = tid;
+                    }
+                }
+                if (bestId < 0 || bestId == origId) continue;
+                float bestProb = (float) Math.exp(bestLogit - logZ);
+                if (bestProb < SentenceCandidateRescorer.MIN_CSC_PROPOSAL_PROB) continue;
+                String tok = tokenizer.tokenAt(bestId);
+                if (tok == null || tok.length() != 1) continue;
+                char bestChar = tok.charAt(0);
+                if (!Converter.isCjkChar(bestChar) || bestChar == origChar) continue;
+                out.add(new MaskedLmScorer.CscProposal(pos, bestChar, bestProb, origProb));
+            }
+            return out;
+        } finally {
+            if (result != null) try { result.close(); } catch (Throwable ignored) {}
+            if (idsTensor != null) try { idsTensor.close(); } catch (Throwable ignored) {}
+            if (maskTensor != null) try { maskTensor.close(); } catch (Throwable ignored) {}
+            if (typeTensor != null) try { typeTensor.close(); } catch (Throwable ignored) {}
         }
     }
 

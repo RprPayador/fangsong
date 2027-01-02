@@ -54,6 +54,7 @@ import com.ruisui.fangsong.core.ClosedNoteLogPolicy;
 import com.ruisui.fangsong.core.FaultLogPolicy;
 import com.ruisui.fangsong.core.BrushProfile;
 import com.ruisui.fangsong.core.FormulaTracer;
+import com.ruisui.fangsong.core.SelectionAsyncCoordinator;
 import com.ruisui.fangsong.core.SelectionBatch;
 import com.ruisui.fangsong.core.SelectionBinding;
 import com.ruisui.fangsong.core.SelectionMath;
@@ -96,6 +97,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.WeakHashMap;
@@ -193,6 +195,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
     static Geom.Box selectionFormulaBound = null;
     /** Per-selection cached recognition context; always cleared in finally. */
     static SelectionRecognitionContext<Object> selectionGroupRecognitionContext = null;
+    /** Pre-refined per-row contexts from async selection refinement; always cleared in finally. */
+    static ArrayList<SelectionRecognitionContext<Object>> selectionPreRefinedRows = null;
+    static final SelectionAsyncCoordinator selectionAsyncCoordinator =
+            new SelectionAsyncCoordinator();
+    private static final Object selectionRefineExecLock = new Object();
+    private static ThreadPoolExecutor selectionRefineExecutor;
+    private static final AtomicReference<SelectionAsyncTask> latestSelectionAsyncSlot =
+            new AtomicReference<SelectionAsyncTask>();
     static float lastFormulaPenSize = FormulaTracer.DEFAULT_PEN_SIZE;
     static final ArrayList<WeakReference<View>> toolbarButtons =
             new ArrayList<WeakReference<View>>();
@@ -777,11 +787,29 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     };
 
+    static final UndoReconcile.KeyResolver<Object> UNDO_KEY_RESOLVER =
+            new UndoReconcile.KeyResolver<Object>() {
+        @Override public PageTracker.ObjectKey keyOf(Object obj) {
+            return SamsungBridge.objectKey(obj);
+        }
+    };
+    static final UndoReconcile.EndpointProbe<Object> UNDO_ENDPOINT_PROBE =
+            new UndoReconcile.EndpointProbe<Object>() {
+        @Override public boolean fillEndpoints(Object obj, float[] out5) {
+            return SamsungBridge.strokeEndpoints(obj, out5);
+        }
+    };
+    static Runnable pendingPostHistorySyncTask;
+    static int pendingPostHistoryType = -1;
+    static int historyBurstEventCount = 0;
+    static long lastHistoryBurstLogMs = 0L;
+
     static final class UndoEntry {
         final ArrayList<SamsungBridge.StrokeData> originals;
         final ArrayList<Object> added;
         final String pageId;
         final long groupId;
+        final UndoReconcile.TransactionTracker<Object> tracker;
 
         UndoEntry(ArrayList<SamsungBridge.StrokeData> originals, List<Object> added,
                 String pageId, long groupId) {
@@ -789,6 +817,32 @@ public class FangSongModule implements IXposedHookLoadPackage {
             this.added = new ArrayList<Object>(added);
             this.pageId = pageId;
             this.groupId = groupId;
+            ArrayList<PageTracker.ObjectKey> origKeys =
+                    new ArrayList<PageTracker.ObjectKey>(originals.size());
+            ArrayList<UndoReconcile.StrokeFingerprint> origFps =
+                    new ArrayList<UndoReconcile.StrokeFingerprint>(originals.size());
+            for (int i = 0; i < originals.size(); i++) {
+                SamsungBridge.StrokeData d = originals.get(i);
+                if (d == null) continue;
+                if (d.objectKey != null) origKeys.add(d.objectKey);
+                if (d.xs != null && d.ys != null && d.xs.length >= 2) {
+                    int last = d.xs.length - 1;
+                    origFps.add(new UndoReconcile.StrokeFingerprint(
+                            d.xs.length, d.xs[0], d.ys[0], d.xs[last], d.ys[last]));
+                }
+            }
+            this.tracker = new UndoReconcile.TransactionTracker<Object>(
+                    this.added, origKeys, origFps, UNDO_KEY_RESOLVER);
+        }
+    }
+
+    static final class NoteHistoryScope {
+        final Object note;
+        final boolean startedGroup;
+
+        NoteHistoryScope(Object note, boolean startedGroup) {
+            this.note = note;
+            this.startedGroup = startedGroup;
         }
     }
 
@@ -1067,13 +1121,141 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return false;
     }
 
+    private static Object resolveActiveNoteLocked(Object targetPage) {
+        if (targetPage == null) return null;
+        String targetPageId = pageIdOf(targetPage);
+        for (int i = registeredNotes.size() - 1; i >= 0; i--) {
+            Object note = registeredNotes.get(i).get();
+            if (note == null) {
+                registeredNotes.remove(i);
+                continue;
+            }
+            if (isNoteClosed(note)) continue;
+            if (pageClass != null && pageClass.isInstance(targetPage)) {
+                try {
+                    Object idx = note.getClass().getMethod("getPageIndex", pageClass)
+                            .invoke(note, targetPage);
+                    if (idx instanceof Integer && ((Integer) idx).intValue() >= 0) {
+                        return note;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (targetPageId != null && !targetPageId.isEmpty()) {
+                try {
+                    Object idx = note.getClass().getMethod("getPageIndexById", String.class)
+                            .invoke(note, targetPageId);
+                    if (idx instanceof Integer && ((Integer) idx).intValue() >= 0) {
+                        return note;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static boolean isNoteGroupingHistory(Object note) {
+        if (note == null) return false;
+        try {
+            Object v = note.getClass().getMethod("isGroupingHistory").invoke(note);
+            return v instanceof Boolean && ((Boolean) v).booleanValue();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static NoteHistoryScope beginNoteHistoryGroupLocked(Object targetPage) {
+        Object note = resolveActiveNoteLocked(targetPage);
+        if (note == null || isNoteClosed(note)) return null;
+        if (isNoteGroupingHistory(note)) {
+            return new NoteHistoryScope(note, false);
+        }
+        try {
+            note.getClass().getMethod("commitHistory").invoke(note);
+        } catch (Throwable ignored) {}
+        boolean started = false;
+        try {
+            Object ok = note.getClass().getMethod("beginHistoryGroup").invoke(note);
+            started = !(ok instanceof Boolean) || ((Boolean) ok).booleanValue();
+        } catch (Throwable t) {
+            log("history: beginHistoryGroup failed err=" + FaultLogPolicy.safeExceptionName(t));
+        }
+        return new NoteHistoryScope(note, started);
+    }
+
+    private static void finishNoteHistoryGroupLocked(NoteHistoryScope scope, boolean committed) {
+        if (scope == null || scope.note == null || isNoteClosed(scope.note)) return;
+        if (scope.startedGroup) {
+            try {
+                scope.note.getClass().getMethod("endHistoryGroup").invoke(scope.note);
+            } catch (Throwable t) {
+                log("history: endHistoryGroup failed err=" + FaultLogPolicy.safeExceptionName(t));
+            }
+        }
+        if (committed && !isNoteGroupingHistory(scope.note)) {
+            try {
+                scope.note.getClass().getMethod("commitHistory").invoke(scope.note);
+            } catch (Throwable t) {
+                log("history: commitHistory failed err=" + FaultLogPolicy.safeExceptionName(t));
+            }
+        }
+    }
+
+    private static boolean isNoteUndoableLocked(Object targetPage) {
+        Object note = resolveActiveNoteLocked(targetPage);
+        if (note == null || isNoteClosed(note)) return false;
+        try {
+            Object v = note.getClass().getMethod("isUndoable").invoke(note);
+            return v instanceof Boolean && ((Boolean) v).booleanValue();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void schedulePostHistorySyncLocked(int historyType) {
+        pendingPostHistoryType = historyType;
+        if (pendingPostHistorySyncTask != null) return;
+        if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+        final Runnable[] selfRef = new Runnable[1];
+        Runnable task = new Runnable() {
+            @Override public void run() {
+                synchronized (lock) {
+                    if (pendingPostHistorySyncTask != selfRef[0]) return;
+                    pendingPostHistorySyncTask = null;
+                    int burstEvents = historyBurstEventCount;
+                    historyBurstEventCount = 0;
+                    int hType = pendingPostHistoryType;
+                    if (modifying || page == null) return;
+                    refreshLastListForceLocked();
+                    if (lastList != null) {
+                        pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
+                    }
+                    int count = livePageCountLocked();
+                    if (count >= 0) {
+                        autoBaseline = count;
+                        lastSeenSize = count;
+                        pageTracker.updateBaseline(count, count);
+                    }
+                    reconcileUndoWithSnapshotLocked(hType);
+                    log("history: post-sync type=" + hType + " events=" + burstEvents
+                            + " count=" + count + " undoDepth=" + undoStack.size());
+                }
+            }
+        };
+        selfRef[0] = task;
+        pendingPostHistorySyncTask = task;
+        if (!mainHandler.post(task)) {
+            pendingPostHistorySyncTask = null;
+        }
+    }
+
     private static void onObjectAddedEvent(Object note, Object[] args) {
         if (args == null || args.length < 3) return;
         Object pageObj = args[0];
         Object listObj = args[1];
         int historyType = args[2] instanceof Integer ? (Integer) args[2] : -1;
         if (!(pageObj instanceof Object) || !(listObj instanceof List)) return;
-        int added = ((List<?>) listObj).size();
+        List<?> addedList = (List<?>) listObj;
+        int added = addedList.size();
         synchronized (lock) {
             if (modifying) {
                 log("object listener: module write ignored (modifying)");
@@ -1083,11 +1265,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 // Samsung's own undo/redo/remove restored existing ink. It is not
                 // new handwriting: cancel pending work, adopt the restored object
                 // count as the new baseline, and suppress auto conversion until a
-                // genuine user addition arrives.
+                // genuine user addition arrives. Keep per-stroke work O(K) and
+                // coalesce full snapshot refresh + typography prune to one task
+                // after the history replay unwinds to avoid UI-thread ANR.
                 cancelPendingLocked();
                 clearPendingAddedLocked();
+                invalidateSelectionAsyncLocked("history-add");
                 int restored = publicObjectCount(pageObj);
-                if (restored < 0) restored = Math.max(0, lastSeenSize);
+                if (restored < 0) restored = Math.max(0, lastSeenSize + added);
                 page = pageObj;
                 String histId = pageIdOf(pageObj);
                 PageTracker.Decision adopted = pageTracker.forceBaseline(pageObj, histId,
@@ -1099,16 +1284,20 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 if (adopted.pageChanged) {
                     pageTypography.ensureGroup(adopted.groupId);
                 }
-                refreshLastListForceLocked();
-                pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
                 if (adopted.clearUndo && !undoStack.isEmpty()) {
                     undoStack.clear();
                     log("history: page group changed; cleared in-memory undo");
                 }
-                reconcileUndoAfterHistoryLocked(historyType);
-                log("history: type=" + historyType + " restored=" + restored
-                        + " baseline=" + adopted.baseline + " auto suppressed"
-                        + " undoDepth=" + undoStack.size());
+                reconcileUndoAfterHistoryLocked(historyType, addedList, null);
+                historyBurstEventCount++;
+                schedulePostHistorySyncLocked(historyType);
+                long nowMs = SystemClock.uptimeMillis();
+                if (historyBurstEventCount == 1 || nowMs - lastHistoryBurstLogMs >= 250L) {
+                    lastHistoryBurstLogMs = nowMs;
+                    log("history: type=" + historyType + " restored=" + restored
+                            + " baseline=" + adopted.baseline + " auto suppressed"
+                            + " undoDepth=" + undoStack.size());
+                }
                 return;
             }
             if (!PageTracker.isUserAddEvent(historyType)) {
@@ -1129,6 +1318,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         + " reason=" + decision.reason);
                 return;
             }
+            invalidateSelectionAsyncLocked("user-add");
             page = pageObj;
             if (id != null || decision.pageChanged) lastPageId = id;
             autoBaseline = decision.baseline;
@@ -1184,6 +1374,38 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             page = pageObj;
             if (id != null) lastPageId = id;
+
+            if (HistoryGuard.isHistoryEvent(historyType)) {
+                // Fast O(K) path during Samsung history replay: never marshal the
+                // full page object list or prune all typography per stroke.
+                cancelPendingLocked();
+                clearPendingAddedLocked();
+                invalidateSelectionAsyncLocked("history-remove");
+                removePendingObjectsLocked(removedList);
+                pageTypography.onObjectsRemoved(removedList, OBJECT_KEY_OF);
+                int after = publicObjectCount(pageObj);
+                if (after < 0) after = Math.max(0, lastSeenSize - removed);
+                if (after == 0) {
+                    pageTypography.clear();
+                }
+                historyGuard.onHistoryEvent(historyType, pageTracker.currentGroupId());
+                PageTracker.Decision adopted = pageTracker.forceBaseline(pageObj, id,
+                        runtimeHandle, after, "remove-history-" + historyType);
+                autoBaseline = adopted.baseline;
+                lastSeenSize = adopted.lastSeen;
+                reconcileUndoAfterHistoryLocked(historyType, null, removedList);
+                historyBurstEventCount++;
+                schedulePostHistorySyncLocked(historyType);
+                long nowMs = SystemClock.uptimeMillis();
+                if (historyBurstEventCount == 1 || nowMs - lastHistoryBurstLogMs >= 250L) {
+                    lastHistoryBurstLogMs = nowMs;
+                    log("object removed (history): type=" + historyType + " removed=" + removed
+                            + " after=" + after + " baseline=" + adopted.baseline
+                            + " undoDepth=" + undoStack.size());
+                }
+                return;
+            }
+
             refreshLastListForceLocked();
             int after = publicObjectCount(pageObj);
             if (after < 0 && lastList != null) after = lastList.size();
@@ -1199,21 +1421,6 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 pageTypography.pruneMissing(lastList, OBJECT_KEY_OF);
             }
 
-            if (HistoryGuard.isHistoryEvent(historyType)) {
-                cancelPendingLocked();
-                clearPendingAddedLocked();
-                historyGuard.onHistoryEvent(historyType, pageTracker.currentGroupId());
-                PageTracker.Decision adopted = pageTracker.forceBaseline(pageObj, id,
-                        runtimeHandle, after, "remove-history-" + historyType);
-                autoBaseline = adopted.baseline;
-                lastSeenSize = adopted.lastSeen;
-                reconcileUndoAfterHistoryLocked(historyType);
-                log("object removed (history): type=" + historyType + " removed=" + removed
-                        + " after=" + after + " baseline=" + adopted.baseline
-                        + " undoDepth=" + undoStack.size());
-                return;
-            }
-
             int remainingPending = (pending.groupId() == pageTracker.currentGroupId())
                     ? pending.size() : 0;
             PageTracker.Decision decision = pageTracker.onObjectRemovedEvent(
@@ -1226,6 +1433,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             autoBaseline = decision.baseline;
             lastSeenSize = decision.lastSeen;
             cancelOcrPrefetchLocked();
+            invalidateSelectionAsyncLocked("user-remove");
             if (remainingPending == 0 || decision.lastSeen <= decision.baseline) {
                 cancelPendingLocked();
                 clearPendingAddedLocked();
@@ -1356,6 +1564,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     + " reason=" + decision.reason);
             return;
         }
+        invalidateSelectionAsyncLocked("user-append");
         page = pageObj;
         if (id != null || decision.pageChanged) lastPageId = id;
         autoBaseline = decision.baseline;
@@ -1416,56 +1625,49 @@ public class FangSongModule implements IXposedHookLoadPackage {
     /**
      * Drops the module's top undo entry only when Samsung's own history removed
      * every object it added and the restored originals are back on the page, so
-     * the depth stays consistent and no entry is consumed twice.
+     * the depth stays consistent and no entry is consumed twice. Uses O(K)
+     * incremental identity/UUID/handle/endpoint tracking without scanning the
+     * whole page or allocating point lists on each history callback.
      */
     private static void reconcileUndoAfterHistoryLocked(int historyType) {
+        reconcileUndoWithSnapshotLocked(historyType);
+    }
+
+    private static void reconcileUndoAfterHistoryLocked(int historyType,
+            List<?> eventAdded, List<?> eventRemoved) {
         if (undoStack.isEmpty()) return;
         UndoEntry entry = undoStack.get(undoStack.size() - 1);
-        ArrayList<Object> current = new ArrayList<Object>();
-        if (lastList != null) {
-            for (Object o : lastList) if (o != null) current.add(o);
+        if (eventRemoved != null && !eventRemoved.isEmpty()) {
+            entry.tracker.onHistoryRemoved(eventRemoved, UNDO_KEY_RESOLVER);
         }
-        boolean anyAdded = false;
-        for (Object added : entry.added) {
-            for (Object o : current) {
-                if (o == added) { anyAdded = true; break; }
-            }
-            if (anyAdded) break;
+        if (eventAdded != null && !eventAdded.isEmpty()) {
+            entry.tracker.onHistoryAdded(eventAdded, UNDO_KEY_RESOLVER, UNDO_ENDPOINT_PROBE);
         }
-        boolean anyOriginal = false;
-        if (!anyAdded) {
-            for (SamsungBridge.StrokeData data : entry.originals) {
-                for (Object o : current) {
-                    if (sameStrokeShape(data, o)) { anyOriginal = true; break; }
-                }
-                if (anyOriginal) break;
-            }
-        }
+        applyUndoReconcileDecisionLocked(historyType, entry, false);
+    }
+
+    private static void reconcileUndoWithSnapshotLocked(int historyType) {
+        if (undoStack.isEmpty()) return;
+        UndoEntry entry = undoStack.get(undoStack.size() - 1);
+        entry.tracker.reconcileWithSnapshot(lastList, UNDO_KEY_RESOLVER, UNDO_ENDPOINT_PROBE);
+        applyUndoReconcileDecisionLocked(historyType, entry, true);
+    }
+
+    private static void applyUndoReconcileDecisionLocked(int historyType, UndoEntry entry,
+            boolean logKeep) {
         UndoReconcile.Action action = UndoReconcile.decide(historyType,
-                entry.groupId, pageTracker.currentGroupId(), anyAdded, anyOriginal);
+                entry.groupId, pageTracker.currentGroupId(),
+                entry.tracker.anyAddedStillPresent(),
+                entry.tracker.anyOriginalPresent());
         if (action == UndoReconcile.Action.CLEAR) {
             undoStack.clear();
             log("history: page group changed; cleared in-memory undo");
         } else if (action == UndoReconcile.Action.DROP) {
             undoStack.remove(undoStack.size() - 1);
             log("history: module transaction undone by Notes; undo depth=" + undoStack.size());
-        } else {
+        } else if (logKeep) {
             log("history: undo entry kept; depth=" + undoStack.size());
         }
-    }
-
-    /** Compares a saved snapshot with a live stroke by point count and ends only. */
-    private static boolean sameStrokeShape(SamsungBridge.StrokeData data, Object live) {
-        if (data == null || live == null || !SamsungBridge.isStroke(live)) return false;
-        List<Geom.Point> pts = SamsungBridge.points(live);
-        if (pts == null || pts.size() != data.xs.length || pts.size() < 2) return false;
-        Geom.Point first = pts.get(0);
-        Geom.Point last = pts.get(pts.size() - 1);
-        float tol = 2f;
-        return Math.abs(first.x - data.xs[0]) <= tol
-                && Math.abs(first.y - data.ys[0]) <= tol
-                && Math.abs(last.x - data.xs[data.xs.length - 1]) <= tol
-                && Math.abs(last.y - data.ys[data.ys.length - 1]) <= tol;
     }
 
     private static void onPageObjects(XC_MethodHook.MethodHookParam p) {
@@ -1535,6 +1737,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
             if (decision.pageChanged) {
                 cancelPendingLocked();
                 clearPendingAddedLocked();
+                invalidateSelectionAsyncLocked("page-changed");
                 pageTypography.ensureGroup(decision.groupId);
                 log("page changed; wrapper=" + wrapperTag + " id=" + id
                         + " runtime=" + runtimeHandle + " baseline=" + decision.baseline
@@ -1749,13 +1952,28 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     SelectionMode.isAreaMode(selectionMode));
             conversionSettings.preferred = ConversionSettings.byTool(prefs.getString(
                     ConversionSettings.KEY_PREFERRED, ConversionSettings.TOOL_RECT));
+            // Keep explicit area selection (and formula) active on cold start when
+            // selectionEnabled=true and selectionMode != off, even if stale enabled=false
+            // was left on disk alongside auto=false. Genuine master-off persists
+            // selectionMode="off" and stays gated off below.
+            if (conversionSettings.resolveColdStartActiveSelection(selectionMode)) {
+                conversionSettings.enabled = true;
+                saveBoolLocked(ConversionSettings.KEY_ENABLED, true);
+                log("settings: cold-start kept active selection mode=" + selectionMode
+                        + " formula=" + conversionSettings.formula + " auto=" + conversionSettings.auto);
+            }
             if (!conversionSettings.enabled) {
                 selectionMode = SelectionMode.OFF;
                 autoEnabled = false;
                 formulaEnabled = false;
             } else {
-                conversionSettings.auto = autoEnabled;
-                conversionSettings.formula = formulaEnabled;
+                autoEnabled = conversionSettings.runtimeAutoEnabled();
+                formulaEnabled = conversionSettings.runtimeFormulaEnabled();
+                if (conversionSettings.selection && !SelectionMode.isAreaMode(selectionMode)) {
+                    selectionMode = conversionSettings.selectionModeKey();
+                } else if (!conversionSettings.selection) {
+                    selectionMode = SelectionMode.OFF;
+                }
             }
             log("settings: loaded enabled=" + conversionSettings.enabled
                     + " auto=" + autoEnabled + " formula=" + formulaEnabled
@@ -1767,6 +1985,9 @@ public class FangSongModule implements IXposedHookLoadPackage {
             // the process default false.
             autoEnabledBeforeArea = autoEnabled;
             settingsLoaded = true;
+            if (SelectionMode.isAreaMode(selectionMode)) {
+                warmOcrForAreaLocked();
+            }
             log("settings loaded: auto=" + autoEnabled + " inkStyle=" + inkStyle.key
                     + " handStyle=" + handStyle.key
                     + " mixed=" + mixedEnabled + " formula=" + formulaEnabled
@@ -2203,19 +2424,38 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
     }
 
+    private static void clearClosedPageStateLocked(String reason) {
+        page = null;
+        lastList = null;
+        autoBaseline = -1;
+        lastSeenSize = -1;
+        pageTracker.updateBaseline(-1, -1);
+        log("refreshLastList: skipped closed page (" + reason + ")");
+    }
+
     /**
      * Re-reads the public object list unconditionally (including after erasures
      * that shrink the page). Delegates to {@link #readPageObjectListLocked} so
-     * the module's own read cannot re-enter the snapshot hook.
+     * the module's own read cannot re-enter the snapshot hook. Guards cleanly
+     * against closed {@code SpenWPage} wrappers after a note is closed.
      */
     private static void refreshLastListForceLocked() {
         if (page == null) return;
+        if (pageIsValidMethod != null && !pageIsValid(page)) {
+            clearClosedPageStateLocked("invalid");
+            return;
+        }
         try {
             List<?> list = readPageObjectListLocked(page);
             if (list != null) {
                 lastList = list;
             }
         } catch (Throwable t) {
+            Throwable root = rootCause(t);
+            if (isAlreadyClosed(root) || isAlreadyClosed(t)) {
+                clearClosedPageStateLocked("already-closed");
+                return;
+            }
             logT("refreshLastList", t);
         }
     }
@@ -2377,10 +2617,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 recognizerAdapter, factory, PAGE_OPS, adapter, observer,
                 formulaFactory, diagnostics, mixedEnabled, formulaEnabled,
                 pageTypography, OBJECT_KEY_OF, ocrRefiner);
-        Converter.Outcome outcome;
+        NoteHistoryScope historyScope = beginNoteHistoryGroupLocked(page);
+        Converter.Outcome outcome = null;
         try {
             outcome = converter.convertLine(line);
         } finally {
+            finishNoteHistoryGroupLocked(historyScope, outcome != null && outcome.converted);
             activeSourcePenName = previousPen;
         }
         if (outcome.converted && outcome.text != null && !outcome.text.isEmpty()) {
@@ -3316,10 +3558,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         if (page != null) {
             refreshLastListForceLocked();
-            int n = livePageCountLocked();
-            autoBaseline = n;
-            lastSeenSize = n;
-            pageTracker.updateBaseline(n, n);
+            if (page != null) {
+                int n = livePageCountLocked();
+                autoBaseline = n;
+                lastSeenSize = n;
+                pageTracker.updateBaseline(n, n);
+            }
         }
         if (SelectionMode.isAreaMode(selectionMode)) warmOcrForAreaLocked();
         refreshToolbarButtonsLocked();
@@ -3969,6 +4213,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
         conversionSettings.selection = SelectionMode.isAreaMode(next);
         if (SelectionMode.isAreaMode(next)) conversionSettings.enabled = true;
         saveStringLocked("selectionMode", selectionMode);
+        saveBoolLocked(ConversionSettings.KEY_SELECTION, conversionSettings.selection);
+        saveBoolLocked(ConversionSettings.KEY_ENABLED, conversionSettings.enabled);
         if (nowArea) warmOcrForAreaLocked();
         if (!nowArea && wasArea) {
             if (restoreAuto) {
@@ -3981,10 +4227,12 @@ public class FangSongModule implements IXposedHookLoadPackage {
         clearPendingAddedLocked();
         if (page != null) {
             refreshLastListForceLocked();
-            int n = livePageCountLocked();
-            autoBaseline = n;
-            lastSeenSize = n;
-            pageTracker.updateBaseline(n, n);
+            if (page != null) {
+                int n = livePageCountLocked();
+                autoBaseline = n;
+                lastSeenSize = n;
+                pageTracker.updateBaseline(n, n);
+            }
         }
         refreshToolbarButtonsLocked();
         if (changed || nowArea) {
@@ -4005,6 +4253,11 @@ public class FangSongModule implements IXposedHookLoadPackage {
         return dot >= 0 ? s.substring(dot + 1) : s;
     }
 
+    private static void invalidateSelectionAsyncLocked(String reason) {
+        selectionAsyncCoordinator.invalidate();
+        latestSelectionAsyncSlot.set(null);
+    }
+
     private static void cancelPendingSelectionLocked() {
         if (pendingSelectionTask != null && mainHandler != null) {
             mainHandler.removeCallbacks(pendingSelectionTask);
@@ -4012,6 +4265,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
         pendingSelectionTask = null;
         clearPendingSelectionDataLocked();
         cancelOcrPrefetchLocked();
+        invalidateSelectionAsyncLocked("cancel-pending-selection");
     }
 
     private static void clearPendingSelectionDataLocked() {
@@ -4057,6 +4311,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 mainHandler.removeCallbacks(pendingTask);
                 pendingTask = null;
             }
+            invalidateSelectionAsyncLocked("new-selection");
             clearPendingAddedLocked();
             pendingSelectionPages.clear();
             pendingSelectionPages.addAll(pages);
@@ -4249,13 +4504,296 @@ public class FangSongModule implements IXposedHookLoadPackage {
         }
         cancelPendingLocked();
         clearPendingAddedLocked();
+        // Split selected strokes into spatial rows so multi-row and text/mixed
+        // selections can run PP-OCRv5 + MacBERT4CSC + jieba rescoring off the
+        // main UI thread with full per-row timeout budgets (zero 200ms batch
+        // starvation and zero UI-thread ANR risk). Compact standalone 2D math
+        // expressions stay on the direct synchronous whole-group path.
+        if (shouldRunAsyncSelectionRefineLocked(liveSelected)) {
+            SelectionAsyncTask asyncTask = prepareSelectionAsyncTaskLocked(
+                    pageObj, liveSelected, typeName, mode);
+            if (asyncTask != null) {
+                dispatchSelectionAsyncRefine(asyncTask);
+                return;
+            }
+        }
+        commitSelectionConversionLocked(liveSelected, mode, typeName, null);
+    }
+
+    private static final class SelectionAsyncTask {
+        final long generation;
+        final Object pageObj;
+        final ArrayList<Object> selected;
+        final String typeName;
+        final String mode;
+        final ArrayList<SelectionAsyncCoordinator.RowWork<Object>> rows;
+        final List<String> initialPageTerms;
+        final OcrTextRefiner<Object> refiner;
+
+        SelectionAsyncTask(long generation, Object pageObj, ArrayList<Object> selected,
+                String typeName, String mode,
+                ArrayList<SelectionAsyncCoordinator.RowWork<Object>> rows,
+                List<String> initialPageTerms, OcrTextRefiner<Object> refiner) {
+            this.generation = generation;
+            this.pageObj = pageObj;
+            this.selected = selected;
+            this.typeName = typeName;
+            this.mode = mode;
+            this.rows = rows;
+            this.initialPageTerms = initialPageTerms;
+            this.refiner = refiner;
+        }
+    }
+
+    private static final Runnable SELECTION_ASYNC_DRAIN = new Runnable() {
+        @Override public void run() {
+            while (true) {
+                SelectionAsyncTask task = latestSelectionAsyncSlot.getAndSet(null);
+                if (task == null) return;
+                runSelectionAsyncRefine(task);
+            }
+        }
+    };
+
+    private static ThreadPoolExecutor getSelectionRefineExecutor() {
+        synchronized (selectionRefineExecLock) {
+            if (selectionRefineExecutor == null) {
+                ThreadFactory factory = new ThreadFactory() {
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "FangSongSelRefine");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                };
+                ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                        1, 1, 60L, TimeUnit.SECONDS,
+                        new ArrayBlockingQueue<Runnable>(1),
+                        factory,
+                        new ThreadPoolExecutor.DiscardPolicy());
+                exec.allowCoreThreadTimeOut(true);
+                selectionRefineExecutor = exec;
+            }
+            return selectionRefineExecutor;
+        }
+    }
+
+    private static final Geom.BoxOf<Object> STROKE_BOX_OF = new Geom.BoxOf<Object>() {
+        @Override public Geom.Box boxOf(Object o) {
+            List<Geom.Point> pts = SamsungBridge.points(o);
+            if (Geom.shapeOf(pts) == null) return null;
+            try {
+                return Geom.bbox(pts);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+    };
+
+    @SuppressWarnings("unchecked")
+    private static boolean shouldRunAsyncSelectionRefineLocked(List<Object> liveSelected) {
+        if (ocrClient == null || !(ocrRefiner instanceof OcrTextRefiner)) return false;
+        if (liveSelected == null || liveSelected.isEmpty()) return false;
+        ArrayList<List<Geom.Point>> allPts = new ArrayList<List<Geom.Point>>(liveSelected.size());
+        for (Object o : liveSelected) {
+            if (!SamsungBridge.isStroke(o)) continue;
+            List<Geom.Point> pts = SamsungBridge.points(o);
+            if (Geom.shapeOf(pts) != null) allPts.add(pts);
+        }
+        if (allPts.isEmpty()) return false;
+        int rows = SelectionMath.spatialRows(allPts);
+        // Compact standalone 2D math groups (<= 64 strokes, <= 2 rows, strong
+        // bound math geometry) stay on the synchronous whole-group HME path so
+        // limits/fractions can be evaluated as one 2D expression without
+        // splitting across rows.
+        if (allPts.size() <= SelectionMath.MAX_WHOLE_STROKES && rows <= 2) {
+            SelectionMath.Structure probe = SelectionMath.analyze(allPts);
+            if (SelectionMath.hasMathContext(allPts) && probe.strong && probe.boundCount >= 2) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SelectionAsyncTask prepareSelectionAsyncTaskLocked(Object pageObj,
+            ArrayList<Object> liveSelected, String typeName, String mode) {
+        try {
+            List<List<Object>> spatialRows = Geom.splitSpatialGroups(liveSelected, STROKE_BOX_OF);
+            if (spatialRows.isEmpty()) return null;
+            ArrayList<SelectionAsyncCoordinator.RowWork<Object>> rowWorks =
+                    new ArrayList<SelectionAsyncCoordinator.RowWork<Object>>(spatialRows.size());
+            for (int r = 0; r < spatialRows.size(); r++) {
+                List<Object> row = spatialRows.get(r);
+                ArrayList<Object> valid = new ArrayList<Object>(row.size());
+                ArrayList<List<Geom.Point>> ptsList = new ArrayList<List<Geom.Point>>(row.size());
+                for (Object o : row) {
+                    if (!SamsungBridge.isStroke(o)) continue;
+                    List<Geom.Point> pts = SamsungBridge.points(o);
+                    if (Geom.shapeOf(pts) == null) continue;
+                    valid.add(o);
+                    ptsList.add(Collections.unmodifiableList(pts));
+                }
+                Converter.Recognition rawRec = null;
+                if (!valid.isEmpty()) {
+                    try {
+                        // Run Samsung HWR per row on UI thread (preserving native
+                        // thread affinity); PP-OCRv5 + MacBERT4CSC run off-thread.
+                        rawRec = recognizeStrokes(valid, false);
+                    } catch (Throwable t) {
+                        log("selection: async-phase1 row=" + r + " hwr err="
+                                + FaultLogPolicy.safeExceptionName(t));
+                    }
+                }
+                rowWorks.add(new SelectionAsyncCoordinator.RowWork<Object>(
+                        r, valid, ptsList, rawRec));
+            }
+            List<String> initialTerms = pageSemanticContext.userDictionaryWords(
+                    pageTracker.currentGroupId());
+            long gen = selectionAsyncCoordinator.begin();
+            ocrClient.ensureBound();
+            if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+            log("selection: async refine dispatched gen=" + gen
+                    + " rows=" + rowWorks.size()
+                    + " selected=" + liveSelected.size() + " mode=" + mode);
+            return new SelectionAsyncTask(gen, pageObj, liveSelected, typeName, mode,
+                    rowWorks, initialTerms, (OcrTextRefiner<Object>) ocrRefiner);
+        } catch (Throwable t) {
+            logT("selection async prepare", t);
+            return null;
+        }
+    }
+
+    private static void dispatchSelectionAsyncRefine(SelectionAsyncTask task) {
+        if (task == null) return;
+        latestSelectionAsyncSlot.set(task);
+        try {
+            getSelectionRefineExecutor().execute(SELECTION_ASYNC_DRAIN);
+        } catch (Throwable t) {
+            selectionAsyncCoordinator.invalidate();
+            logT("selection async dispatch", t);
+        }
+    }
+
+    private static void runSelectionAsyncRefine(final SelectionAsyncTask task) {
+        if (task == null || !selectionAsyncCoordinator.isCurrent(task.generation)) return;
+        final SelectionAsyncCoordinator.BatchResult<Object> batch =
+                selectionAsyncCoordinator.refineBatch(
+                        task.generation,
+                        task.rows,
+                        task.initialPageTerms,
+                        new SelectionAsyncCoordinator.RowRefiner<Object>() {
+                            @Override public Converter.Recognition refineRow(
+                                    SelectionAsyncCoordinator.RowWork<Object> row,
+                                    List<String> rollingPageTerms) {
+                                return task.refiner.refine(
+                                        row.strokes, row.points, row.rawHwr, rollingPageTerms);
+                            }
+                        });
+        if (batch == null || !selectionAsyncCoordinator.isCurrent(task.generation)) {
+            log("selection: async refine canceled gen=" + task.generation);
+            return;
+        }
+        log("selection: async refine done gen=" + task.generation
+                + " rows=" + batch.rows.size()
+                + " refined=" + batch.refinedCount
+                + " ms=" + batch.elapsedMs);
+        Handler h = mainHandler != null ? mainHandler : new Handler(Looper.getMainLooper());
+        h.post(new Runnable() {
+            @Override public void run() {
+                synchronized (lock) {
+                    try {
+                        commitAsyncSelectionLocked(task, batch);
+                    } catch (Throwable t) {
+                        logT("selection async commit", t);
+                    }
+                }
+            }
+        });
+    }
+
+    private static void commitAsyncSelectionLocked(SelectionAsyncTask task,
+            SelectionAsyncCoordinator.BatchResult<Object> batch) throws Exception {
+        if (task == null || batch == null
+                || !selectionAsyncCoordinator.isCurrent(task.generation)) {
+            log("selection: async commit skipped (stale-gen)");
+            return;
+        }
+        if (modifying) {
+            log("selection: async commit skipped (modifying)");
+            return;
+        }
+        if (!conversionSettings.conversionAllowed() || !bridgeReady
+                || !SelectionMode.isAreaMode(selectionMode)
+                || !task.mode.equals(selectionMode)) {
+            log("selection: async commit skipped (mode-changed)");
+            return;
+        }
+        if (task.pageObj == null || !pageIsValid(task.pageObj)) {
+            log("selection: async commit skipped (page-closed)");
+            return;
+        }
+        List<?> liveNow;
+        try {
+            liveNow = readPageObjectListLocked(task.pageObj);
+        } catch (Throwable t) {
+            log("selection: async commit skipped (live-read-failed err="
+                    + FaultLogPolicy.safeExceptionName(t) + ")");
+            return;
+        }
+        SelectionBinding.Result rebind = SelectionBinding.resolve(
+                task.selected, liveNow, SELECTION_KEY_OF);
+        if (!rebind.allLive || rebind.distinctResolved != task.selected.size()
+                || rebind.liveObjects.size() != task.selected.size()) {
+            log("selection: async commit skipped (stale-live-strokes allLive="
+                    + rebind.allLive + " distinct=" + rebind.distinctResolved
+                    + "/" + task.selected.size() + ")");
+            return;
+        }
+        IdentityHashMap<Object, Object> oldToLive =
+                new IdentityHashMap<Object, Object>(task.selected.size());
+        ArrayList<Object> liveSelected = new ArrayList<Object>(task.selected.size());
+        for (int i = 0; i < task.selected.size(); i++) {
+            Object liveObj = rebind.liveObjects.get(i);
+            if (liveObj == null) {
+                log("selection: async commit skipped (null-live-object)");
+                return;
+            }
+            oldToLive.put(task.selected.get(i), liveObj);
+            liveSelected.add(liveObj);
+        }
+        ArrayList<SelectionRecognitionContext<Object>> preRefined =
+                new ArrayList<SelectionRecognitionContext<Object>>(batch.rows.size());
+        for (int r = 0; r < batch.rows.size(); r++) {
+            SelectionAsyncCoordinator.RowOutcome<Object> ro = batch.rows.get(r);
+            ArrayList<Object> liveRowStrokes = new ArrayList<Object>(ro.strokes.size());
+            boolean rowOk = true;
+            for (int k = 0; k < ro.strokes.size(); k++) {
+                Object mapped = oldToLive.get(ro.strokes.get(k));
+                if (mapped == null) { rowOk = false; break; }
+                liveRowStrokes.add(mapped);
+            }
+            if (rowOk && !liveRowStrokes.isEmpty()) {
+                preRefined.add(new SelectionRecognitionContext<Object>(
+                        liveRowStrokes, ro.points, null, null,
+                        ro.rawHwr, true, ro.refined, true));
+            }
+        }
+        page = task.pageObj;
+        commitSelectionConversionLocked(liveSelected, task.mode, task.typeName, preRefined);
+    }
+
+    private static void commitSelectionConversionLocked(ArrayList<Object> liveSelected,
+            String mode, String typeName,
+            ArrayList<SelectionRecognitionContext<Object>> preRefinedRows) throws Exception {
         modifying = true;
-        if (ocrClient != null) ocrClient.beginMainThreadBatch();
+        boolean useMainThreadBatch = preRefinedRows == null && ocrClient != null;
+        selectionPreRefinedRows = preRefinedRows;
+        if (useMainThreadBatch) ocrClient.beginMainThreadBatch();
         try {
             SelectionBatch.Result<Object> result = convertSelectionLocked(liveSelected, mode);
             if (result.ok && result.removed == 0 && result.added == 0 && result.kept > 0) {
                 log("selection: action kept math structure mode=" + mode + " type=" + typeName
-                        + " selected=" + selected.size() + " keptMathStrokes=" + result.kept
+                        + " selected=" + liveSelected.size() + " keptMathStrokes=" + result.kept
                         + " (no ink changed)");
                 refreshLastListForceLocked();
                 int keptCount = livePageCountLocked();
@@ -4274,7 +4812,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                     pageTracker.updateBaseline(-1, -1);
                 }
                 log("selection: action failed mode=" + mode + " type=" + typeName
-                        + " selected=" + selected.size() + " lines=" + result.lines
+                        + " selected=" + liveSelected.size() + " lines=" + result.lines
                         + " reason=" + result.error
                         + " rollbackIncomplete=" + result.rollbackIncomplete);
                 return;
@@ -4288,12 +4826,15 @@ public class FangSongModule implements IXposedHookLoadPackage {
             pageTracker.forceBaseline(page, lastPageId, pageRuntimeHandleOf(page), n,
                     "selection-" + mode);
             log("selection: action ok mode=" + mode + " type=" + typeName
-                    + " selected=" + selected.size() + " lines=" + result.lines
+                    + " selected=" + liveSelected.size() + " lines=" + result.lines
                     + " removed=" + result.removed + " addedStrokes=" + result.added
                     + " keptMathStrokes=" + result.kept
-                    + " undoDepth=" + undoStack.size() + " baseline=" + autoBaseline);
+                    + " undoDepth=" + undoStack.size()
+                    + " noteUndoable=" + isNoteUndoableLocked(page)
+                    + " baseline=" + autoBaseline);
         } finally {
-            if (ocrClient != null) ocrClient.endMainThreadBatch();
+            selectionPreRefinedRows = null;
+            if (useMainThreadBatch) ocrClient.endMainThreadBatch();
             modifying = false;
         }
     }
@@ -4338,8 +4879,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 return planSelectionGroupFormulaLocked(all);
             }
         };
+        NoteHistoryScope historyScope = beginNoteHistoryGroupLocked(page);
+        SelectionBatch.Result<Object> batchResult = null;
         try {
-            SelectionBatch.Result<Object> batchResult = SelectionBatch.convert(
+            batchResult = SelectionBatch.convert(
                     selected, planner, new Geom.BoxOf<Object>() {
             @Override public Geom.Box boxOf(Object o) {
                 List<Geom.Point> pts = SamsungBridge.points(o);
@@ -4361,6 +4904,8 @@ public class FangSongModule implements IXposedHookLoadPackage {
             }
             return batchResult;
         } finally {
+            finishNoteHistoryGroupLocked(historyScope,
+                    batchResult != null && batchResult.ok && batchResult.removed > 0);
             selectionPlannedOutcomes.clear();
             selectionFormulaBound = null;
             selectionGroupRecognitionContext = null;
@@ -4396,6 +4941,14 @@ public class FangSongModule implements IXposedHookLoadPackage {
     private static SelectionBatch.Plan<Object> planSelectionGroupFormulaLocked(
             List<Object> all) throws Exception {
         if (all == null || all.isEmpty()) return null;
+        if (selectionPreRefinedRows != null && !selectionPreRefinedRows.isEmpty()) {
+            // Already routed through the per-row async OCR+LM pipeline; let
+            // each row consume its pre-refined SelectionRecognitionContext.
+            selectionGroupIsMath = false;
+            selectionGroupHasMath = false;
+            selectionGroupIsText = selectionPreRefinedRows.size() <= 1;
+            return null;
+        }
         ArrayList<Object> valid = new ArrayList<Object>();
         ArrayList<List<Geom.Point>> points = new ArrayList<List<Geom.Point>>();
         for (Object o : all) {
@@ -4662,11 +5215,22 @@ public class FangSongModule implements IXposedHookLoadPackage {
         // math block into the wrong HWR CJK reading.
         String previousPen = activeSourcePenName;
         activeSourcePenName = dominantPenName(line);
+        SelectionRecognitionContext<Object> prevGroupCtx = selectionGroupRecognitionContext;
+        if (selectionPreRefinedRows != null) {
+            for (int i = 0; i < selectionPreRefinedRows.size(); i++) {
+                SelectionRecognitionContext<Object> candidate = selectionPreRefinedRows.get(i);
+                if (candidate != null && candidate.matchesStrokes(line)) {
+                    selectionGroupRecognitionContext = candidate;
+                    break;
+                }
+            }
+        }
         Converter.SelectionOutcome<Object> sel;
         try {
             sel = converter.convertSelectionLine(
                     line, allowFormula, ignoreMathMask, selectionGroupRecognitionContext);
         } finally {
+            selectionGroupRecognitionContext = prevGroupCtx;
             activeSourcePenName = previousPen;
         }
         Converter.Outcome outcome = sel == null ? null : sel.outcome;
@@ -5427,6 +5991,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
     }
 
     private static String doUndoLocked() {
+        invalidateSelectionAsyncLocked("module-undo");
         if (page == null || undoStack.isEmpty()) {
             log("undo: nothing");
             return ControlProtocol.UNDO_NONE;
@@ -5450,8 +6015,10 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 return ControlProtocol.UNDO_FAILED;
             }
             modifying = true;
+            NoteHistoryScope historyScope = beginNoteHistoryGroupLocked(page);
+            Replacement.Result<Object> r = null;
             try {
-                Replacement.Result<Object> r = Replacement.replace(entry.added, restored, PAGE_OPS, null);
+                r = Replacement.replace(entry.added, restored, PAGE_OPS, null);
                 if (r.ok) {
                     undoStack.remove(undoStack.size() - 1);
                     clearPendingAddedLocked();
@@ -5481,6 +6048,7 @@ public class FangSongModule implements IXposedHookLoadPackage {
                 }
                 return ControlProtocol.UNDO_FAILED;
             } finally {
+                finishNoteHistoryGroupLocked(historyScope, r != null && r.ok);
                 modifying = false;
             }
         } catch (Throwable t) {
@@ -5574,14 +6142,19 @@ public class FangSongModule implements IXposedHookLoadPackage {
                         autoRestoreCaptured = true;
                     }
                     saveAutoLocked(enable);
+                    if (enable) saveBoolLocked(ConversionSettings.KEY_ENABLED, true);
                     clearPendingAddedLocked();
                     if (enable) {
                         refreshLastListForceLocked();
-                        int n = livePageCountLocked();
-                        autoBaseline = n;
-                        lastSeenSize = n;
-                        pageTracker.updateBaseline(n, n);
-                        log("auto ON baseline=" + n);
+                        if (page != null) {
+                            int n = livePageCountLocked();
+                            autoBaseline = n;
+                            lastSeenSize = n;
+                            pageTracker.updateBaseline(n, n);
+                            log("auto ON baseline=" + n);
+                        } else {
+                            log("auto ON (no active page)");
+                        }
                     } else {
                         log("auto OFF");
                     }

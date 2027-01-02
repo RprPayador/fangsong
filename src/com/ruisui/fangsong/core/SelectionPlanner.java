@@ -214,11 +214,16 @@ public final class SelectionPlanner<T> {
             // wide plain heading has no such cluster and converts as text.
             // Unmapped ink is protected too, so a partially mapped character is
             // never rebuilt from a subset of its strokes.
-            // Protection follows proven 2D math geometry only: HWR of a real
-            // formula often comes back as CJK garbage, so the reading cannot be
-            // trusted to decide. A wide heading has no bound stacked cluster
-            // (probe.strong false), so its text still converts.
-            boolean mathGeometry = !ignoreMathMask && probe.strong && probe.boundCount >= 2;
+            // Protection follows proven 2D math geometry, EXCEPT when the row
+            // is clearly a pure Chinese text line (4+ mapped CJK chars, 4+
+            // horizontal clusters, no math tokens/tall fraction bar, and every
+            // anchor stroke belongs to a mapped CJK character). This prevents
+            // slanted or tall CJK strokes in multi-row text blocks from locking
+            // pure Chinese sentences into protected-text / keep.
+            boolean pureChineseRow = !ignoreMathMask && rec != null
+                    && SelectionMath.isPureChineseTextRow(text, allPoints, rec.start, rec.end);
+            boolean mathGeometry = !ignoreMathMask && !pureChineseRow
+                    && probe.strong && probe.boundCount >= 2;
             boolean[] protect;
             if (mathGeometry) {
                 // Math-shaped ink that reads as text: convert only characters
@@ -533,25 +538,29 @@ public final class SelectionPlanner<T> {
     private Converter.SelectionOutcome<T> convertInlineMixedSelectionLine(
             List<T> candidates, final List<List<Geom.Point>> points, boolean[] protect,
             boolean hasProtect, String text, Converter.Recognition rec, long t0) throws Exception {
+        MixedFormulaPlanner.GlyphLookup glyphLookup = new MixedFormulaPlanner.GlyphLookup() {
+            @Override public boolean hasGlyph(char ch) {
+                return glyphFactory.hasGlyph(ch);
+            }
+        };
+        MixedFormulaPlanner.BoxLookup boxLookup = new MixedFormulaPlanner.BoxLookup() {
+            @Override public Geom.Box boxOf(int strokeIndex) {
+                if (strokeIndex < 0 || strokeIndex >= points.size()) return null;
+                List<Geom.Point> pts = points.get(strokeIndex);
+                if (Geom.shapeOf(pts) == null) return null;
+                try {
+                    return Geom.bbox(pts);
+                } catch (IllegalArgumentException e) {
+                    return null;
+                }
+            }
+        };
         List<MixedFormulaPlanner.Segment> segments = MixedFormulaPlanner.plan(
-                text, rec.start, rec.end, candidates.size(),
-                new MixedFormulaPlanner.GlyphLookup() {
-                    @Override public boolean hasGlyph(char ch) {
-                        return glyphFactory.hasGlyph(ch);
-                    }
-                },
-                new MixedFormulaPlanner.BoxLookup() {
-                    @Override public Geom.Box boxOf(int strokeIndex) {
-                        if (strokeIndex < 0 || strokeIndex >= points.size()) return null;
-                        List<Geom.Point> pts = points.get(strokeIndex);
-                        if (Geom.shapeOf(pts) == null) return null;
-                        try {
-                            return Geom.bbox(pts);
-                        } catch (IllegalArgumentException e) {
-                            return null;
-                        }
-                    }
-                });
+                text, rec.start, rec.end, candidates.size(), glyphLookup, boxLookup);
+        if (segments == null || segments.isEmpty()) {
+            segments = MixedFormulaPlanner.planSelectionTolerant(
+                    text, rec.start, rec.end, candidates.size(), glyphLookup, boxLookup);
+        }
         if (segments == null || segments.isEmpty()) return null;
         boolean hasFormulaSegment = false;
         for (MixedFormulaPlanner.Segment seg : segments) {
@@ -562,6 +571,20 @@ public final class SelectionPlanner<T> {
         }
         if (!hasFormulaSegment) return null;
 
+        // Once MixedFormulaPlanner has partitioned the line into disjoint CJK
+        // and FORMULA segments, surrounding CJK spans must NOT be blocked by
+        // the flooded 2D math mask (protect); only unmapped strokes and strokes
+        // belonging to FORMULA segments stay protected from CJK replacement.
+        boolean[] cjkProtect = withUnmappedProtected(
+                new boolean[candidates.size()], rec, text, candidates.size());
+        for (MixedFormulaPlanner.Segment seg : segments) {
+            if (seg.kind == MixedFormulaPlanner.Kind.FORMULA) {
+                for (int k = seg.strokeStart; k <= seg.strokeEnd && k < cjkProtect.length; k++) {
+                    if (k >= 0) cjkProtect[k] = true;
+                }
+            }
+        }
+
         ArrayList<T> runStrokes = new ArrayList<T>();
         ArrayList<T> additions = new ArrayList<T>();
         ArrayList<Converter.BuiltCjk<T>> builtRuns = new ArrayList<Converter.BuiltCjk<T>>();
@@ -571,13 +594,13 @@ public final class SelectionPlanner<T> {
             if (seg.kind == MixedFormulaPlanner.Kind.CJK) {
                 int ci = seg.charStart;
                 while (ci <= seg.charEnd) {
-                    if (charTouchesMapped(protect, rec.start, rec.end, ci)) {
+                    if (charTouchesMapped(cjkProtect, rec.start, rec.end, ci)) {
                         ci++;
                         continue;
                     }
                     int cj = ci;
                     while (cj + 1 <= seg.charEnd
-                            && !charTouchesMapped(protect, rec.start, rec.end, cj + 1)) {
+                            && !charTouchesMapped(cjkProtect, rec.start, rec.end, cj + 1)) {
                         cj++;
                     }
                     boolean[] ok = rec.ocrCorroborated
@@ -591,7 +614,7 @@ public final class SelectionPlanner<T> {
                         while (k + 1 < ok.length && ok[k + 1]) k++;
                         int segEnd = k;
                         emitTextSpan(ci + segStart, ci + segEnd, text, rec.start, rec.end,
-                                candidates, points, protect, runStrokes, additions,
+                                candidates, points, cjkProtect, runStrokes, additions,
                                 builtRuns, convertedText);
                         k++;
                     }
@@ -863,19 +886,20 @@ public final class SelectionPlanner<T> {
     }
 
     /**
-     * Builds contiguous CJK runs from the accepted character map. Gaps are
-     * allowed only when every skipped stroke is protected (unmapped ink or math
-     * structure), so one missed stroke in a long selection cannot break the
-     * whole plan while no unprotected ink is ever dropped.
+     * Builds disjoint CJK runs from the accepted character map. A single
+     * character with a missing glyph, out-of-order stroke index, or unprotected
+     * inter-character gap skips only that individual character (leaving its ink
+     * untouched) instead of aborting the entire line.
      */
     private List<MixedPlanner.Run> textRuns(String text, int[] start, int[] end,
             boolean[] protect, int strokeCount) {
         if (text == null || start == null || end == null
-                || start.length != text.length() || end.length != text.length()) {
+                || start.length != text.length() || end.length != text.length()
+                || strokeCount <= 0) {
             return null;
         }
         ArrayList<MixedPlanner.Run> runs = new ArrayList<MixedPlanner.Run>();
-        int prevEnd = -1;
+        boolean[] claimed = new boolean[strokeCount];
         int i = 0;
         while (i < text.length()) {
             char ch = text.charAt(i);
@@ -884,38 +908,85 @@ public final class SelectionPlanner<T> {
                 continue;
             }
             int charStart = i;
-            int strokeStart = start[i];
-            int strokeEnd = end[i];
+            int strokeStart = -1;
+            int strokeEnd = -1;
             int prevCharStart = -1;
             StringBuilder run = new StringBuilder();
             while (i < text.length() && Converter.isCjkChar(text.charAt(i))) {
                 char cjk = text.charAt(i);
-                if (!glyphFactory.hasGlyph(cjk)) return null;
                 int s0 = start[i];
                 int e0 = end[i];
-                if (s0 < 0 || e0 < s0 || e0 >= strokeCount) return null;
-                if (run.length() > 0 && s0 != strokeEnd + 1) {
-                    if (s0 <= strokeEnd) {
-                        // Allow connected cursive stroke shared with previous CJK char.
-                        if (s0 < prevCharStart) return null;
-                    } else {
-                        // Allow a gap only when the skipped ink is protected.
-                        for (int k = strokeEnd + 1; k < s0; k++) {
-                            if (protect == null || k >= protect.length || !protect[k]) return null;
+                if (!glyphFactory.hasGlyph(cjk) || s0 < 0 || e0 < s0 || e0 >= strokeCount) {
+                    if (run.length() > 0) break;
+                    if (s0 >= 0 && e0 >= s0) {
+                        for (int k = s0; k <= e0 && k < strokeCount; k++) claimed[k] = true;
+                    }
+                    i++;
+                    charStart = i;
+                    continue;
+                }
+                if (run.length() == 0) {
+                    if (anyStrokeClaimed(claimed, s0, e0)) {
+                        i++;
+                        charStart = i;
+                        continue;
+                    }
+                    strokeStart = s0;
+                    strokeEnd = e0;
+                    prevCharStart = s0;
+                    run.append(cjk);
+                    i++;
+                } else if (s0 == strokeEnd + 1) {
+                    if (anyStrokeClaimed(claimed, s0, e0)) break;
+                    strokeEnd = e0;
+                    prevCharStart = s0;
+                    run.append(cjk);
+                    i++;
+                } else if (s0 <= strokeEnd) {
+                    // Allow connected cursive stroke shared with previous CJK char.
+                    if (s0 < prevCharStart
+                            || anyStrokeClaimed(claimed, Math.max(s0, strokeEnd + 1), e0)) {
+                        break;
+                    }
+                    if (e0 > strokeEnd) strokeEnd = e0;
+                    prevCharStart = s0;
+                    run.append(cjk);
+                    i++;
+                } else {
+                    // Gap between characters: stay in one run only when every
+                    // skipped stroke is protected; otherwise end this run cleanly
+                    // so the next CJK character starts a new run without touching
+                    // the gap stroke.
+                    boolean gapAllProtected = true;
+                    for (int k = strokeEnd + 1; k < s0; k++) {
+                        if (protect == null || k >= protect.length || !protect[k]) {
+                            gapAllProtected = false;
+                            break;
                         }
                     }
+                    if (!gapAllProtected || anyStrokeClaimed(claimed, s0, e0)) break;
+                    strokeEnd = e0;
+                    prevCharStart = s0;
+                    run.append(cjk);
+                    i++;
                 }
-                if (run.length() == 0) strokeStart = s0;
-                if (e0 > strokeEnd) strokeEnd = e0;
-                prevCharStart = s0;
-                run.append(cjk);
-                i++;
             }
-            if (strokeStart <= prevEnd) return null;
-            prevEnd = strokeEnd;
-            runs.add(new MixedPlanner.Run(run.toString(), charStart, strokeStart, strokeEnd));
+            if (run.length() > 0 && strokeStart >= 0 && strokeEnd >= strokeStart) {
+                for (int k = strokeStart; k <= strokeEnd && k < strokeCount; k++) {
+                    claimed[k] = true;
+                }
+                runs.add(new MixedPlanner.Run(run.toString(), charStart, strokeStart, strokeEnd));
+            }
         }
         return runs;
+    }
+
+    private static boolean anyStrokeClaimed(boolean[] claimed, int from, int toInclusive) {
+        if (toInclusive < from) return false;
+        for (int k = from; k <= toInclusive && k < claimed.length; k++) {
+            if (k >= 0 && claimed[k]) return true;
+        }
+        return false;
     }
 
     private static boolean charTouchesMapped(boolean[] protect, int[] start, int[] end,

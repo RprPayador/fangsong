@@ -23,7 +23,7 @@ public final class OcrProtocol {
     public static final int MAX_LM_PAGE_TERMS = 64;
     public static final int MAX_LM_TERM_CHARS = 16;
     public static final int MAX_LM_SEQ_LEN = 128;
-    public static final int MAX_LM_AMBIGUOUS_POSITIONS = 4;
+    public static final int MAX_LM_AMBIGUOUS_POSITIONS = 8;
     public static final int MAX_MAIN_THREAD_LM_AMBIGUOUS_POSITIONS = 2;
     public static final int MIN_LM_REMAINING_BUDGET_MS = 45;
 

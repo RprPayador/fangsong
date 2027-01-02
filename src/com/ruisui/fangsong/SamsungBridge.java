@@ -114,6 +114,33 @@ final class SamsungBridge {
         return o != null && strokeClass != null && strokeClass.isInstance(o);
     }
 
+    /**
+     * Lightweight endpoint probe for fallback undo reconciliation without
+     * allocating {@code ArrayList<Geom.Point>} or per-point objects.
+     * Fills {@code out5 = {pointCount, x0, y0, xLast, yLast}}.
+     */
+    static boolean strokeEndpoints(Object stroke, float[] out5) {
+        if (out5 == null || out5.length < 5 || !isStroke(stroke)
+                || strokeGetPointsMethod == null) {
+            return false;
+        }
+        try {
+            PointF[] pts = (PointF[]) strokeGetPointsMethod.invoke(stroke);
+            if (pts == null || pts.length < 2) return false;
+            PointF first = pts[0];
+            PointF last = pts[pts.length - 1];
+            if (first == null || last == null) return false;
+            out5[0] = pts.length;
+            out5[1] = first.x;
+            out5[2] = first.y;
+            out5[3] = last.x;
+            out5[4] = last.y;
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     static List<Geom.Point> points(Object stroke) {
         if (!isStroke(stroke) || strokeGetPointsMethod == null) return null;
         try {
@@ -211,9 +238,11 @@ final class SamsungBridge {
         final float[] ys;
         final float[] pressures;
         final int[] timestamps;
+        final PageTracker.ObjectKey objectKey;
 
         private StrokeData(String penName, int color, float penSize,
-                float[] xs, float[] ys, float[] pressures, int[] timestamps) {
+                float[] xs, float[] ys, float[] pressures, int[] timestamps,
+                PageTracker.ObjectKey objectKey) {
             this.penName = penName;
             this.color = color;
             this.penSize = penSize;
@@ -221,10 +250,12 @@ final class SamsungBridge {
             this.ys = ys;
             this.pressures = pressures;
             this.timestamps = timestamps;
+            this.objectKey = objectKey;
         }
 
         static StrokeData from(Object stroke) throws Exception {
             if (!isStroke(stroke)) throw new IllegalArgumentException("not a stroke");
+            PageTracker.ObjectKey key = objectKey(stroke);
             Method getPenName = strokeGetPenNameMethod != null
                     ? strokeGetPenNameMethod : strokeClass.getMethod("getPenName");
             String pen = (String) getPenName.invoke(stroke);
@@ -268,7 +299,7 @@ final class SamsungBridge {
             } else {
                 ts = ts.clone();
             }
-            return new StrokeData(pen, color, size, xs, ys, pres, ts);
+            return new StrokeData(pen, color, size, xs, ys, pres, ts, key);
         }
 
         Object build() throws Exception {

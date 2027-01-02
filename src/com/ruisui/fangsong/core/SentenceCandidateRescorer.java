@@ -40,6 +40,22 @@ public final class SentenceCandidateRescorer {
 
     /** Minimum OCR top-K prob to enter the closed-set candidate list (top-1 always enters). */
     public static final float MIN_OCR_ALT_PROB = 0.02f;
+    /** Minimum CJK length to allow strictly-gated MacBERT4CSC broken-singleton proposals. */
+    public static final int MIN_CSC_PROPOSAL_CJK = 6;
+    /** Minimum MacBERT4CSC probability for a broken-singleton semantic proposal. */
+    public static final float MIN_CSC_PROPOSAL_PROB = 0.90f;
+    /** Maximum MacBERT4CSC probability on the broken original char to allow CSC proposal. */
+    public static final float MAX_CSC_ORIG_PROB = 0.02f;
+    /** Minimum jieba multi-char word frequency required for a CSC proposal to enter a slot. */
+    public static final int MIN_CSC_WORD_FREQ = 100;
+    /** Minimum whole-line lexicon DP score gain required for a CSC proposal to enter a slot. */
+    public static final double MIN_CSC_LEXICON_DELTA = 3.0d;
+    /** Maximum adjacent ambiguous pairs scored with joint 2-char [MASK][MASK]. */
+    public static final int MAX_JOINT_MASK_PAIRS = 4;
+    /** Pure grammatical particles/connectors that legitimately stand alone as singletons. */
+    private static final String SINGLETON_SAFE_PARTICLES =
+            "\u7684\u4e86\u662f\u5728\u548c\u4e0e\u6216\u4e3a\u6709\u4e0d\u4e5f\u90fd\u5f88"
+            + "\u5c31\u628a\u88ab\u5c06\u5bf9\u4ece\u5411\u7ed9\u4e4b\u5219\u82e5\u8bbe\u8fd9\u90a3\u5176";
 
     private SentenceCandidateRescorer() {}
 
@@ -95,21 +111,30 @@ public final class SentenceCandidateRescorer {
      */
     public static CandidateSlot[] buildSlots(String hwrVisible, String[] hwrCandidates,
             OcrResult ocr, boolean includeOcr) {
-        if (hwrVisible == null || hwrVisible.isEmpty()) return new CandidateSlot[0];
-        int n = hwrVisible.length();
-        String[] hwrVisCands = normalizeVisibleCandidates(hwrVisible, hwrCandidates);
-
-        String ocrVis = null;
-        int[] ocrVisIdx = null;
-        if (includeOcr && ocr != null && ocr.text != null && !ocr.text.isEmpty()) {
+        int[] alignedOcrIdx = null;
+        if (includeOcr && ocr != null && ocr.text != null && !ocr.text.isEmpty()
+                && hwrVisible != null && !hwrVisible.isEmpty()) {
             int[] idx = visibleIndices(ocr.text);
-            if (idx.length == n) {
-                StringBuilder sb = new StringBuilder(n);
-                for (int j = 0; j < n; j++) sb.append(ocr.text.charAt(idx[j]));
-                ocrVis = sb.toString();
-                ocrVisIdx = idx;
+            if (idx.length == hwrVisible.length()) {
+                alignedOcrIdx = idx;
             }
         }
+        return buildSlots(hwrVisible, hwrCandidates, ocr, alignedOcrIdx);
+    }
+
+    /**
+     * Builds per-position candidate slots using an explicit per-position OCR
+     * alignment table ({@code alignedOcrIdx[j] = raw index into ocr.text}, or
+     * {@code -1} when unmatched), plus DP-aligned Samsung HWR N-best candidates
+     * even when a runner-up candidate differs slightly in character count.
+     */
+    public static CandidateSlot[] buildSlots(String hwrVisible, String[] hwrCandidates,
+            OcrResult ocr, int[] alignedOcrIdx) {
+        if (hwrVisible == null || hwrVisible.isEmpty()) return new CandidateSlot[0];
+        int n = hwrVisible.length();
+        char[][] alignedHwrCands = alignVisibleCandidates(hwrVisible, hwrCandidates);
+        boolean hasAlignedOcr = ocr != null && ocr.text != null && !ocr.text.isEmpty()
+                && alignedOcrIdx != null && alignedOcrIdx.length == n;
 
         CandidateSlot[] slots = new CandidateSlot[n];
         for (int j = 0; j < n; j++) {
@@ -128,11 +153,9 @@ public final class SentenceCandidateRescorer {
             bufOcr[count] = 0f;
             count++;
 
-            for (int c = 1; c < hwrVisCands.length && count < MAX_CANDIDATES_PER_POS; c++) {
-                String cand = hwrVisCands[c];
-                if (cand == null) continue;
-                char ch = cand.charAt(j);
-                if (!Converter.isCjkChar(ch)) continue;
+            for (int c = 1; c < alignedHwrCands.length && count < MAX_CANDIDATES_PER_POS; c++) {
+                char ch = alignedHwrCands[c][j];
+                if (ch == 0 || !Converter.isCjkChar(ch)) continue;
                 if (indexOfChar(bufChars, count, ch) < 0) {
                     bufChars[count] = ch;
                     bufRanks[count] = c;
@@ -141,38 +164,40 @@ public final class SentenceCandidateRescorer {
                 }
             }
 
-            if (ocrVis != null && ocrVisIdx != null) {
-                int oi = ocrVisIdx[j];
-                if (ocr.hasTopK()) {
-                    for (int k = 0; k < OcrResult.TOP_K; k++) {
-                        char oc = ocr.topKChar(oi, k);
-                        float op = ocr.topKProb(oi, k);
-                        if (!Converter.isCjkChar(oc) || !Geom.finite(op)) continue;
-                        if (k > 0 && op < MIN_OCR_ALT_PROB) continue;
-                        int existing = indexOfChar(bufChars, count, oc);
-                        if (existing >= 0) {
-                            if (op > bufOcr[existing]) bufOcr[existing] = op;
-                        } else if (count < MAX_CANDIDATES_PER_POS) {
-                            bufChars[count] = oc;
-                            bufRanks[count] = -1;
-                            bufOcr[count] = op;
-                            count++;
+            if (hasAlignedOcr) {
+                int oi = alignedOcrIdx[j];
+                if (oi >= 0 && oi < ocr.text.length()) {
+                    if (ocr.hasTopK()) {
+                        for (int k = 0; k < OcrResult.TOP_K; k++) {
+                            char oc = ocr.topKChar(oi, k);
+                            float op = ocr.topKProb(oi, k);
+                            if (!Converter.isCjkChar(oc) || !Geom.finite(op)) continue;
+                            if (k > 0 && op < MIN_OCR_ALT_PROB) continue;
+                            int existing = indexOfChar(bufChars, count, oc);
+                            if (existing >= 0) {
+                                if (op > bufOcr[existing]) bufOcr[existing] = op;
+                            } else if (count < MAX_CANDIDATES_PER_POS) {
+                                bufChars[count] = oc;
+                                bufRanks[count] = -1;
+                                bufOcr[count] = op;
+                                count++;
+                            }
                         }
-                    }
-                } else {
-                    char oc = ocrVis.charAt(j);
-                    float op = (ocr.charConfidence != null && oi < ocr.charConfidence.length
-                            && Geom.finite(ocr.charConfidence[oi]))
-                            ? ocr.charConfidence[oi] : 0f;
-                    if (Converter.isCjkChar(oc) && op > 0f) {
-                        int existing = indexOfChar(bufChars, count, oc);
-                        if (existing >= 0) {
-                            if (op > bufOcr[existing]) bufOcr[existing] = op;
-                        } else if (count < MAX_CANDIDATES_PER_POS) {
-                            bufChars[count] = oc;
-                            bufRanks[count] = -1;
-                            bufOcr[count] = op;
-                            count++;
+                    } else {
+                        char oc = ocr.text.charAt(oi);
+                        float op = (ocr.charConfidence != null && oi < ocr.charConfidence.length
+                                && Geom.finite(ocr.charConfidence[oi]))
+                                ? ocr.charConfidence[oi] : 0f;
+                        if (Converter.isCjkChar(oc) && op > 0f) {
+                            int existing = indexOfChar(bufChars, count, oc);
+                            if (existing >= 0) {
+                                if (op > bufOcr[existing]) bufOcr[existing] = op;
+                            } else if (count < MAX_CANDIDATES_PER_POS) {
+                                bufChars[count] = oc;
+                                bufRanks[count] = -1;
+                                bufOcr[count] = op;
+                                count++;
+                            }
                         }
                     }
                 }
@@ -198,25 +223,35 @@ public final class SentenceCandidateRescorer {
         }
 
         int n = baseVisible.length();
+        // Work on a local shallow copy of slots so optional strictly-gated CSC
+        // proposals never mutate caller-owned arrays.
+        CandidateSlot[] activeSlots = slots.clone();
+        boolean cscInjected = false;
+        if (lexicon != null && lmScorer != null && maxAmbiguousLm > 0
+                && countCjkChars(baseVisible) >= MIN_CSC_PROPOSAL_CJK) {
+            cscInjected = injectStrictlyGatedCscProposals(
+                    baseVisible, activeSlots, lexicon, lmScorer, pageTerms);
+        }
+
         ArrayList<Integer> ambiguousIdx = new ArrayList<Integer>();
         for (int j = 0; j < n; j++) {
-            if (slots[j] != null && slots[j].isAmbiguous()) {
+            if (activeSlots[j] != null && activeSlots[j].isAmbiguous()) {
                 ambiguousIdx.add(j);
             }
         }
         if (ambiguousIdx.isEmpty()) {
-            return new RescoreOutput(baseVisible, false, false, false, 0f, 0, 0,
+            return new RescoreOutput(baseVisible, false, false, lexicon != null, 0f, 0, 0,
                     "unanimous", extractTermsSafe(baseVisible, lexicon));
         }
 
-        int cap = Math.max(0, maxAmbiguousLm);
+        int cap = Math.max(0, Math.min(OcrProtocol.MAX_LM_AMBIGUOUS_POSITIONS, maxAmbiguousLm));
         int lmCount = Math.min(cap, ambiguousIdx.size());
         int[] selectedPositions = new int[lmCount];
         char[][] selectedCands = new char[lmCount][];
         if (lmCount > 0) {
             Integer[] ordered = ambiguousIdx.toArray(new Integer[ambiguousIdx.size()]);
             if (ordered.length > lmCount) {
-                final CandidateSlot[] slotRef = slots;
+                final CandidateSlot[] slotRef = activeSlots;
                 Arrays.sort(ordered, new java.util.Comparator<Integer>() {
                     @Override public int compare(Integer a, Integer b) {
                         float pa = positionPriority(slotRef[a.intValue()]);
@@ -229,7 +264,7 @@ public final class SentenceCandidateRescorer {
             for (int i = 0; i < lmCount; i++) {
                 int pos = ordered[i].intValue();
                 selectedPositions[i] = pos;
-                selectedCands[i] = slots[pos].chars;
+                selectedCands[i] = activeSlots[pos].chars;
             }
         }
 
@@ -264,6 +299,16 @@ public final class SentenceCandidateRescorer {
             posToLmIdx[selectedPositions[i]] = i;
         }
 
+        // Joint 2-char [MASK][MASK] scoring for adjacent ambiguous positions
+        // where an alternative pair forms a real multi-character lexicon word
+        // (e.g. 王强->互联 in 互联网, 和秋->称为). Both original and alternative
+        // chars are scored under the identical [MASK][MASK] context so comparison
+        // remains strictly unbiased.
+        if (lmApplied && lmScorer != null && lexicon != null && lmCount >= 2) {
+            applyJointTwoCharMasking(baseVisible, activeSlots, posToLmIdx, lmLogProbs,
+                    lexicon, lmScorer);
+        }
+
         // Beam search across ambiguous slots using local priors + LM scores,
         // then re-rank top complete sentences with whole-line lexicon DP + page context.
         List<BeamState> beam = new ArrayList<BeamState>(BEAM_WIDTH);
@@ -271,7 +316,7 @@ public final class SentenceCandidateRescorer {
 
         for (int idx = 0; idx < ambiguousIdx.size(); idx++) {
             int pos = ambiguousIdx.get(idx).intValue();
-            CandidateSlot slot = slots[pos];
+            CandidateSlot slot = activeSlots[pos];
             int lmIdx = posToLmIdx[pos];
             boolean hasOcrForPos = hasAnyOcr(slot);
 
@@ -298,7 +343,7 @@ public final class SentenceCandidateRescorer {
 
         boolean lexiconApplied = lexicon != null;
         float baseScore = scoreCompleteLine(
-                baseVisible, slots, posToLmIdx, lmApplied ? lmLogProbs : null,
+                baseVisible, activeSlots, posToLmIdx, lmApplied ? lmLogProbs : null,
                 lexicon, pageTerms);
 
         String bestText = baseVisible;
@@ -307,7 +352,7 @@ public final class SentenceCandidateRescorer {
             String cand = new String(beam.get(b).chars);
             float sc = cand.equals(baseVisible)
                     ? baseScore
-                    : scoreCompleteLine(cand, slots, posToLmIdx,
+                    : scoreCompleteLine(cand, activeSlots, posToLmIdx,
                             lmApplied ? lmLogProbs : null, lexicon, pageTerms);
             if (sc > bestScore) {
                 bestScore = sc;
@@ -320,7 +365,8 @@ public final class SentenceCandidateRescorer {
         String finalText = changed ? bestText : baseVisible;
         String reason;
         if (changed) {
-            if (lmApplied && lexiconApplied) reason = "lm_lexicon_rescore";
+            if (cscInjected && lmApplied && lexiconApplied) reason = "lm_csc_lexicon_rescore";
+            else if (lmApplied && lexiconApplied) reason = "lm_lexicon_rescore";
             else if (lmApplied) reason = "lm_rescore";
             else if (lexiconApplied) reason = "lexicon_rescore";
             else reason = "prior_rescore";
@@ -341,6 +387,231 @@ public final class SentenceCandidateRescorer {
                 lmApplied ? lmCount : 0,
                 reason,
                 extractTermsSafe(finalText, lexicon));
+    }
+
+    private static int countCjkChars(String s) {
+        int count = 0;
+        for (int i = 0; i < s.length(); i++) {
+            if (Converter.isCjkChar(s.charAt(i))) count++;
+        }
+        return count;
+    }
+
+    /**
+     * Identifies lexicon-broken singleton CJK positions (not inside any multi-char
+     * lexicon word, not a grammatical particle, and not covered by {@code pageTerms})
+     * and asks {@code lmScorer.proposeSemanticFixes} for ultra-high-confidence
+     * semantic spelling fixes. Every proposal must form a high-frequency lexicon
+     * word ({@code freq >= 100}) or known page term AND raise whole-line lexicon
+     * DP score by {@code >= 3.0}; accepted proposals enter the slot with
+     * {@code hwrRank = -1} so they still compete against {@link #HWR_ABSENT_PENALTY}.
+     */
+    private static boolean injectStrictlyGatedCscProposals(String baseVisible,
+            CandidateSlot[] slots, ChineseLexicon lexicon, MaskedLmScorer lmScorer,
+            List<String> pageTerms) {
+        int n = baseVisible.length();
+        boolean[] inMultiWord = markMultiCharWordPositions(baseVisible, lexicon);
+        boolean[] inPageTerm = markPageTermPositions(baseVisible, pageTerms);
+        ArrayList<Integer> suspects = new ArrayList<Integer>();
+        for (int j = 0; j < n; j++) {
+            if (inMultiWord[j] || inPageTerm[j]) continue;
+            CandidateSlot slot = slots[j];
+            if (slot == null || !slot.cjk) continue;
+            char ch = baseVisible.charAt(j);
+            if (!Converter.isCjkChar(ch)) continue;
+            if (SINGLETON_SAFE_PARTICLES.indexOf(ch) >= 0) continue;
+            suspects.add(Integer.valueOf(j));
+        }
+        if (suspects.isEmpty()) return false;
+        int[] suspectArr = new int[suspects.size()];
+        for (int i = 0; i < suspects.size(); i++) suspectArr[i] = suspects.get(i).intValue();
+
+        List<MaskedLmScorer.CscProposal> proposals;
+        try {
+            proposals = lmScorer.proposeSemanticFixes(baseVisible, suspectArr);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        if (proposals == null || proposals.isEmpty()) return false;
+
+        double baseLexScore = lexicon.segmentScore(baseVisible);
+        boolean injectedAny = false;
+        for (int i = 0; i < proposals.size(); i++) {
+            MaskedLmScorer.CscProposal prop = proposals.get(i);
+            if (prop == null) continue;
+            int pos = prop.position;
+            if (pos < 0 || pos >= n || inMultiWord[pos] || inPageTerm[pos]) continue;
+            CandidateSlot slot = slots[pos];
+            if (slot == null || !slot.cjk) continue;
+            char proposed = prop.proposedChar;
+            char orig = baseVisible.charAt(pos);
+            if (!Converter.isCjkChar(proposed) || proposed == orig) continue;
+            if (!Geom.finite(prop.proposedProb) || !Geom.finite(prop.origProb)) continue;
+            if (prop.proposedProb < MIN_CSC_PROPOSAL_PROB || prop.origProb > MAX_CSC_ORIG_PROB) {
+                continue;
+            }
+            if (indexOfChar(slot.chars, slot.chars.length, proposed) >= 0) continue;
+            if (slot.chars.length >= MAX_CANDIDATES_PER_POS) continue;
+
+            char[] trial = baseVisible.toCharArray();
+            trial[pos] = proposed;
+            String trialStr = new String(trial);
+            boolean formsPageTerm = formsPageTermAt(trialStr, pos, pageTerms);
+            if (!formsPageTerm) {
+                boolean formsStrongWord = formsStrongLexiconWordAt(trialStr, pos, lexicon);
+                if (!formsStrongWord) continue;
+                double lexDelta = lexicon.segmentScore(trialStr) - baseLexScore;
+                if (lexDelta < MIN_CSC_LEXICON_DELTA) continue;
+            }
+
+            int oldLen = slot.chars.length;
+            char[] newChars = Arrays.copyOf(slot.chars, oldLen + 1);
+            int[] newRanks = Arrays.copyOf(slot.hwrRanks, oldLen + 1);
+            float[] newOcr = Arrays.copyOf(slot.ocrProbs, oldLen + 1);
+            newChars[oldLen] = proposed;
+            newRanks[oldLen] = -1;
+            newOcr[oldLen] = 0f;
+            slots[pos] = new CandidateSlot(newChars, newRanks, newOcr, true);
+            injectedAny = true;
+        }
+        return injectedAny;
+    }
+
+    private static boolean[] markMultiCharWordPositions(String text, ChineseLexicon lexicon) {
+        int n = text.length();
+        boolean[] covered = new boolean[n];
+        List<String> words = lexicon.segmentWords(text);
+        int cursor = 0;
+        for (int i = 0; i < words.size(); i++) {
+            String w = words.get(i);
+            if (w == null || w.isEmpty()) continue;
+            int idx = text.indexOf(w, cursor);
+            if (idx < 0) continue;
+            if (w.length() >= 2) {
+                for (int k = idx; k < idx + w.length() && k < n; k++) covered[k] = true;
+            }
+            cursor = idx + w.length();
+        }
+        return covered;
+    }
+
+    private static boolean[] markPageTermPositions(String text, List<String> pageTerms) {
+        int n = text.length();
+        boolean[] covered = new boolean[n];
+        if (pageTerms == null || pageTerms.isEmpty()) return covered;
+        for (int i = 0; i < pageTerms.size(); i++) {
+            String term = pageTerms.get(i);
+            if (term == null || term.length() < 2) continue;
+            int from = 0;
+            while (from < n) {
+                int idx = text.indexOf(term, from);
+                if (idx < 0) break;
+                for (int k = idx; k < idx + term.length() && k < n; k++) covered[k] = true;
+                from = idx + 1;
+            }
+        }
+        return covered;
+    }
+
+    private static boolean formsPageTermAt(String trial, int pos, List<String> pageTerms) {
+        if (pageTerms == null || pageTerms.isEmpty()) return false;
+        for (int i = 0; i < pageTerms.size(); i++) {
+            String term = pageTerms.get(i);
+            if (term == null || term.length() < 2) continue;
+            int startMin = Math.max(0, pos - term.length() + 1);
+            for (int s = startMin; s <= pos && s + term.length() <= trial.length(); s++) {
+                if (trial.regionMatches(s, term, 0, term.length())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean formsStrongLexiconWordAt(String trial, int pos,
+            ChineseLexicon lexicon) {
+        List<String> words = lexicon.segmentWords(trial);
+        int cursor = 0;
+        for (int i = 0; i < words.size(); i++) {
+            String w = words.get(i);
+            if (w == null || w.isEmpty()) continue;
+            int idx = trial.indexOf(w, cursor);
+            if (idx < 0) continue;
+            if (pos >= idx && pos < idx + w.length()) {
+                return w.length() >= 2 && lexicon.freq(w) >= MIN_CSC_WORD_FREQ;
+            }
+            cursor = idx + w.length();
+        }
+        return false;
+    }
+
+    private static void applyJointTwoCharMasking(String baseVisible, CandidateSlot[] slots,
+            int[] posToLmIdx, float[][] lmLogProbs, ChineseLexicon lexicon,
+            MaskedLmScorer lmScorer) {
+        int n = baseVisible.length();
+        ArrayList<Integer> pairStartsList = new ArrayList<Integer>(MAX_JOINT_MASK_PAIRS);
+        for (int p = 0; p + 1 < n && pairStartsList.size() < MAX_JOINT_MASK_PAIRS; p++) {
+            if (posToLmIdx[p] < 0 || posToLmIdx[p + 1] < 0) continue;
+            CandidateSlot s0 = slots[p];
+            CandidateSlot s1 = slots[p + 1];
+            if (s0 == null || s1 == null || !s0.isAmbiguous() || !s1.isAmbiguous()) continue;
+            if (!hasLexiconAltPair(baseVisible, p, s0, s1, lexicon)) continue;
+            pairStartsList.add(Integer.valueOf(p));
+            p++; // non-overlapping adjacent pairs
+        }
+        if (pairStartsList.isEmpty()) return;
+        int count = pairStartsList.size();
+        int[] pairStarts = new int[count];
+        char[][] cands0 = new char[count][];
+        char[][] cands1 = new char[count][];
+        for (int k = 0; k < count; k++) {
+            int p = pairStartsList.get(k).intValue();
+            pairStarts[k] = p;
+            cands0[k] = slots[p].chars;
+            cands1[k] = slots[p + 1].chars;
+        }
+        float[][][] joint;
+        try {
+            joint = lmScorer.scoreJointMaskedPairs(baseVisible, pairStarts, cands0, cands1);
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (joint == null || joint.length != count) return;
+        for (int k = 0; k < count; k++) {
+            if (joint[k] == null || joint[k].length != 2
+                    || joint[k][0] == null || joint[k][1] == null
+                    || joint[k][0].length != cands0[k].length
+                    || joint[k][1].length != cands1[k].length) {
+                continue;
+            }
+            int p = pairStarts[k];
+            int idx0 = posToLmIdx[p];
+            int idx1 = posToLmIdx[p + 1];
+            if (idx0 >= 0 && idx1 >= 0) {
+                lmLogProbs[idx0] = joint[k][0];
+                lmLogProbs[idx1] = joint[k][1];
+            }
+        }
+    }
+
+    private static boolean hasLexiconAltPair(String baseVisible, int p,
+            CandidateSlot s0, CandidateSlot s1, ChineseLexicon lexicon) {
+        char orig0 = baseVisible.charAt(p);
+        char orig1 = baseVisible.charAt(p + 1);
+        char[] buf = baseVisible.toCharArray();
+        int len = buf.length;
+        for (int a = 0; a < s0.chars.length; a++) {
+            for (int b = 0; b < s1.chars.length; b++) {
+                char c0 = s0.chars[a];
+                char c1 = s1.chars[b];
+                if (c0 == orig0 && c1 == orig1) continue;
+                buf[p] = c0;
+                buf[p + 1] = c1;
+                String pair = new String(buf, p, 2);
+                if (lexicon.freq(pair) > 0) return true;
+                if (p + 2 < len && lexicon.freq(new String(buf, p, 3)) > 0) return true;
+                if (p > 0 && lexicon.freq(new String(buf, p - 1, 3)) > 0) return true;
+            }
+        }
+        return false;
     }
 
     /** Convenience helper scoring one candidate character directly for unit/debug checks. */
@@ -413,25 +684,91 @@ public final class SentenceCandidateRescorer {
         return false;
     }
 
-    private static String[] normalizeVisibleCandidates(String hwrVisible, String[] rawCandidates) {
-        if (rawCandidates == null || rawCandidates.length == 0) {
-            return new String[]{hwrVisible};
-        }
-        ArrayList<String> out = new ArrayList<String>(rawCandidates.length);
-        out.add(hwrVisible);
+    private static char[][] alignVisibleCandidates(String hwrVisible, String[] rawCandidates) {
         int targetLen = hwrVisible.length();
+        ArrayList<char[]> out = new ArrayList<char[]>(
+                rawCandidates == null ? 1 : rawCandidates.length + 1);
+        out.add(hwrVisible.toCharArray());
+        if (rawCandidates == null || rawCandidates.length == 0) {
+            return out.toArray(new char[out.size()][]);
+        }
+        ArrayList<String> seen = new ArrayList<String>(rawCandidates.length + 1);
+        seen.add(hwrVisible);
         for (int i = 0; i < rawCandidates.length; i++) {
             String raw = rawCandidates[i];
             if (raw == null || raw.isEmpty()) continue;
             String vis = stripWhitespace(raw);
-            if (vis.length() != targetLen || vis.equals(hwrVisible)) continue;
-            boolean dup = false;
-            for (int j = 0; j < out.size(); j++) {
-                if (vis.equals(out.get(j))) { dup = true; break; }
+            if (vis.isEmpty() || seen.contains(vis)) continue;
+            seen.add(vis);
+            if (vis.length() == targetLen) {
+                out.add(vis.toCharArray());
+            } else if (targetLen >= 3 && Math.abs(vis.length() - targetLen) <= 4
+                    && vis.length() <= OcrProtocol.MAX_TEXT_CHARS) {
+                char[] aligned = alignCandidateChars(hwrVisible, vis);
+                if (aligned != null) out.add(aligned);
             }
-            if (!dup) out.add(vis);
         }
-        return out.toArray(new String[out.size()]);
+        return out.toArray(new char[out.size()][]);
+    }
+
+    /** Aligns a slightly different-length HWR N-best candidate onto {@code base}. */
+    private static char[] alignCandidateChars(String base, String cand) {
+        int n = base.length();
+        int m = cand.length();
+        int[][] dp = new int[n + 1][m + 1];
+        byte[][] dir = new byte[n + 1][m + 1];
+        for (int i = 1; i <= n; i++) {
+            dp[i][0] = -i * 2;
+            dir[i][0] = 2;
+        }
+        for (int j = 1; j <= m; j++) {
+            dp[0][j] = -j * 2;
+            dir[0][j] = 3;
+        }
+        for (int i = 1; i <= n; i++) {
+            char bc = base.charAt(i - 1);
+            boolean bCjk = Converter.isCjkChar(bc);
+            for (int j = 1; j <= m; j++) {
+                char cc = cand.charAt(j - 1);
+                boolean cCjk = Converter.isCjkChar(cc);
+                int best = dp[i - 1][j] - 2;
+                byte d = 2;
+                int left = dp[i][j - 1] - 2;
+                if (left > best) { best = left; d = 3; }
+                if (bc == cc || (bCjk && cCjk) || (!bCjk && !cCjk)) {
+                    int sub = (bc == cc) ? 5 : (bCjk && cCjk ? 1 : 0);
+                    int diag = dp[i - 1][j - 1] + sub;
+                    if (diag > best) { best = diag; d = 1; }
+                }
+                dp[i][j] = best;
+                dir[i][j] = d;
+            }
+        }
+        char[] out = new char[n];
+        int i = n;
+        int j = m;
+        int matches = 0;
+        while (i > 0 || j > 0) {
+            byte d = dir[i][j];
+            if (d == 1 && i > 0 && j > 0) {
+                char bc = base.charAt(i - 1);
+                char cc = cand.charAt(j - 1);
+                if (bc == cc) matches++;
+                if (Converter.isCjkChar(bc) && Converter.isCjkChar(cc)) {
+                    out[i - 1] = cc;
+                }
+                i--;
+                j--;
+            } else if (d == 2 && i > 0) {
+                i--;
+            } else if (j > 0) {
+                j--;
+            } else {
+                break;
+            }
+        }
+        // Require anchor agreement so completely unrelated runner-up noise is ignored.
+        return matches * 2 >= Math.min(n, m) ? out : null;
     }
 
     public static String stripWhitespace(String s) {

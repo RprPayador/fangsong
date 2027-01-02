@@ -72,6 +72,16 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
     @Override
     public Converter.Recognition refine(List<T> strokes, List<List<Geom.Point>> points,
             Converter.Recognition hwr) {
+        return refine(strokes, points, hwr, null);
+    }
+
+    /**
+     * Thread-safe refinement overload accepting an explicit snapshot of page
+     * terms so background multi-row selection refinement can propagate terms
+     * across rows without touching UI-thread state.
+     */
+    public Converter.Recognition refine(List<T> strokes, List<List<Geom.Point>> points,
+            Converter.Recognition hwr, List<String> pageTermsOverride) {
         if (hwr == null || hwr.text == null || hwr.text.length() == 0) return hwr;
         if (client == null && localLexicon == null && localLmScorer == null) {
             report(false, "no_client", 0, 0L);
@@ -120,10 +130,19 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
                 ? OcrTextAligner.checkOneToOneGeometry(hwr, points, response.result, image)
                 : null;
 
-        // If HWR was empty/non-CJK/count-mismatched and OCR returned valid output,
-        // try demoted OcrTextAligner spatialFallback (0.90 / 0.60 or N-best consensus).
+        int hwrCjkCount = 0;
+        for (int j = 0; j < hwr.text.length(); j++) {
+            if (Converter.isCjkChar(hwr.text.charAt(j))) hwrCjkCount++;
+        }
+
+        // Only when HWR produced ZERO CJK characters at all ("no_cjk" or
+        // non-CJK count mismatch) do we shortcut to whole-line OCR
+        // spatialFallback. When HWR has CJK text, ocr_count_mismatch /
+        // low_confidence / ocr_timeout MUST NOT abort DP alignment or
+        // MacBERT4CSC + lexicon semantic rescoring.
         if (geom != null && !geom.ok) {
-            if ("ocr_count_mismatch".equals(geom.reason) || "no_cjk".equals(geom.reason)) {
+            if ("no_cjk".equals(geom.reason)
+                    || ("ocr_count_mismatch".equals(geom.reason) && hwrCjkCount == 0)) {
                 OcrTextAligner.Result fbResult;
                 try {
                     fbResult = OcrTextAligner.align(hwr, points, response, image);
@@ -149,7 +168,7 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
             }
         }
 
-        // Verify HWR stroke map before closed-set candidate fusion when OCR wasn't aligned.
+        // Verify HWR stroke map before closed-set candidate fusion.
         String hwrVisible = SentenceCandidateRescorer.stripWhitespace(hwr.text);
         int[] hwrVisIdx = SentenceCandidateRescorer.visibleIndices(hwr.text);
         boolean mapOk = hasValidCjkStrokeMap(hwr, hwrVisIdx, points);
@@ -162,11 +181,25 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
             return hwr;
         }
 
-        boolean includeOcr = geom != null && geom.ok;
+        // Sequence-align auxiliary OCR onto HWR (handles ocr_count_mismatch,
+        // dropped/merged OCR chars, and low line confidence cleanly).
+        OcrTextAligner.SequenceAlignment seqAlign =
+                (response != null && response.isOk() && response.result != null && image != null)
+                        ? OcrTextAligner.alignSequence(hwr, points, response.result, image)
+                        : null;
+        boolean includeOcr = seqAlign != null && seqAlign.ok;
         SentenceCandidateRescorer.CandidateSlot[] slots = SentenceCandidateRescorer.buildSlots(
                 hwrVisible, hwr.candidates,
                 includeOcr ? response.result : null,
-                includeOcr);
+                includeOcr ? seqAlign.alignedOcrIdx : null);
+
+        int cjkCount = 0;
+        for (int j = 0; j < hwrVisible.length(); j++) {
+            if (Converter.isCjkChar(hwrVisible.charAt(j))) cjkCount++;
+        }
+        boolean ocrCorroboratedLine = includeOcr && cjkCount > 0
+                && (seqAlign.exactCjkMatches * 2 >= cjkCount || (geom != null && geom.ok));
+
         boolean anyAmbiguous = false;
         for (int i = 0; i < slots.length; i++) {
             if (slots[i] != null && slots[i].isAmbiguous()) {
@@ -174,8 +207,10 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
                 break;
             }
         }
+        boolean eligibleForCsc = cjkCount >= SentenceCandidateRescorer.MIN_CSC_PROPOSAL_CJK
+                && (localLmScorer != null || (localLexicon == null && client != null));
 
-        if (!anyAmbiguous) {
+        if (!anyAmbiguous && !eligibleForCsc) {
             long ms = elapsed(t0);
             if (response != null && !response.isOk() && localLexicon == null && localLmScorer == null) {
                 String r = OcrTextAligner.statusReason(response.status, response.detail);
@@ -184,17 +219,22 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
                         false, false, 0f, r, hwrTop, ms);
                 return hwr;
             }
+            if (ocrCorroboratedLine) hwr.ocrCorroborated = true;
             report(false, "no_change", 0, ms);
             reportDiagnostic(hwrTop, hwrRunnerUp, ocrTop, ocrConf,
                     false, false, 0f, "unanimous", hwrTop, ms);
             return hwr;
         }
 
-        List<String> pageTerms = pageContextProvider != null
-                ? pageContextProvider.currentPageTerms()
-                : Collections.<String>emptyList();
+        List<String> pageTerms = pageTermsOverride != null
+                ? pageTermsOverride
+                : (pageContextProvider != null
+                        ? pageContextProvider.currentPageTerms()
+                        : Collections.<String>emptyList());
         int maxAmbiguousLm = OcrProtocol.MAX_LM_AMBIGUOUS_POSITIONS;
-        if (elapsed(t0) > OcrProtocol.MIN_LM_REMAINING_BUDGET_MS) {
+        long remainingBudget = timeoutMs - elapsed(t0);
+        if (timeoutMs <= OcrProtocol.MAIN_THREAD_WAIT_MS
+                || remainingBudget < OcrProtocol.MIN_LM_REMAINING_BUDGET_MS * 3L) {
             maxAmbiguousLm = OcrProtocol.MAX_MAIN_THREAD_LM_AMBIGUOUS_POSITIONS;
         }
 
@@ -206,7 +246,7 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
             try {
                 OcrIpcCodec.RescoreRequest req = new OcrIpcCodec.RescoreRequest(
                         hwrVisible, slots, pageTerms, maxAmbiguousLm);
-                long remaining = Math.max(40L, timeoutMs - elapsed(t0));
+                long remaining = Math.max(120L, timeoutMs);
                 OcrIpcCodec.RescoreResponse resp = client.rescore(req, remaining);
                 if (resp != null && resp.isOk()) {
                     rescored = resp.output;
@@ -237,7 +277,7 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
                             ? new String[0] : hwr.candidates.clone();
                     out.start = hwr.start.clone();
                     out.end = hwr.end.clone();
-                    out.ocrCorroborated = includeOcr;
+                    out.ocrCorroborated = ocrCorroboratedLine || includeOcr;
                     out.extractedTerms = rescored.extractedTerms;
                     report(true, rescored.reason, changedCount, ms);
                     reportDiagnostic(hwrTop, hwrRunnerUp, ocrTop, ocrConf,
@@ -246,6 +286,7 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
                     return out;
                 }
             }
+            if (ocrCorroboratedLine) hwr.ocrCorroborated = true;
             if (!rescored.extractedTerms.isEmpty()) {
                 hwr.extractedTerms = rescored.extractedTerms;
             }
@@ -275,6 +316,7 @@ public final class OcrTextRefiner<T> implements Converter.TextRefiner<T> {
         report(result.applied, result.reason, result.changed, ms);
         if (result.fallbackAttempted) reportFallback(result, ms);
         Converter.Recognition outRec = result.recognition == null ? hwr : result.recognition;
+        if (ocrCorroboratedLine && outRec != null) outRec.ocrCorroborated = true;
         reportDiagnostic(hwrTop, hwrRunnerUp, ocrTop, ocrConf,
                 false, false, 0f, result.reason, outRec.text, ms);
         return outRec;

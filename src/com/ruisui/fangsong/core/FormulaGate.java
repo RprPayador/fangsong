@@ -39,7 +39,8 @@ public final class FormulaGate {
             // relations / arrows / operators
             "leq", "le", "geq", "ge", "lt", "gt", "neq", "ne", "approx", "equiv",
             "sim", "simeq", "cong", "propto", "mid", "in", "notin", "ni", "subset",
-            "subseteq", "supset", "supseteq", "cup", "cap", "forall", "exists",
+            "subseteq", "supset", "supseteq", "cup", "cap", "emptyset", "varnothing",
+            "forall", "exists",
             "perp", "parallel", "to", "rightarrow", "leftarrow", "leftrightarrow",
             "Rightarrow", "Leftarrow", "Leftrightarrow", "mapsto", "uparrow",
             "downarrow", "cdot", "times", "div", "pm", "mp", "ast", "star",

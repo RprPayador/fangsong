@@ -184,6 +184,119 @@ public final class MixedFormulaPlanner {
     }
 
     /**
+     * Tolerant planner for explicit single-row mixed selections: used only when
+     * strict {@link #plan} returns null (for example due to a shared cursive
+     * CJK stroke, an out-of-order punctuation stroke, or one missing CJK glyph).
+     * Extracts disjoint CJK runs and credible FORMULA spans without dropping
+     * the entire line.
+     */
+    static List<Segment> planSelectionTolerant(String text, int[] start, int[] end,
+            int strokeCount, GlyphLookup glyphs, BoxLookup boxes) {
+        if (text == null || text.length() == 0 || start == null || end == null
+                || start.length != text.length() || end.length != text.length()
+                || strokeCount <= 0 || glyphs == null) {
+            return null;
+        }
+        boolean[] claimed = new boolean[strokeCount];
+        ArrayList<Segment> raw = new ArrayList<Segment>();
+        int i = 0;
+        while (i < text.length()) {
+            int cls = classify(text.charAt(i), true);
+            if (cls != 1 && cls != 2) {
+                i++;
+                continue;
+            }
+            Kind kind = cls == 1 ? Kind.CJK : Kind.FORMULA;
+            int charStart = i;
+            int strokeStart = -1;
+            int strokeEnd = -1;
+            int prevCharStart = -1;
+            StringBuilder run = new StringBuilder();
+            while (i < text.length() && classify(text.charAt(i), true) == cls) {
+                char ch = text.charAt(i);
+                int s = start[i];
+                int e = end[i];
+                boolean valid = s >= 0 && e >= s && e < strokeCount;
+                if (!valid || (kind == Kind.CJK && !glyphs.hasGlyph(ch))) {
+                    if (run.length() > 0) break;
+                    i++;
+                    charStart = i;
+                    continue;
+                }
+                if (run.length() == 0) {
+                    if (anyClaimed(claimed, s, e)) {
+                        i++;
+                        charStart = i;
+                        continue;
+                    }
+                    strokeStart = s;
+                    strokeEnd = e;
+                    prevCharStart = s;
+                    run.append(ch);
+                    i++;
+                } else if (kind == Kind.CJK) {
+                    if (s == strokeEnd + 1 && !anyClaimed(claimed, s, e)) {
+                        strokeEnd = e;
+                        prevCharStart = s;
+                        run.append(ch);
+                        i++;
+                    } else if (s >= prevCharStart && s <= strokeEnd
+                            && !anyClaimed(claimed, Math.max(s, strokeEnd + 1), e)) {
+                        if (e > strokeEnd) strokeEnd = e;
+                        prevCharStart = s;
+                        run.append(ch);
+                        i++;
+                    } else {
+                        break;
+                    }
+                } else {
+                    if (s == strokeEnd + 1 && !anyClaimed(claimed, s, e)) {
+                        strokeEnd = e;
+                        prevCharStart = s;
+                        run.append(ch);
+                        i++;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if (run.length() == 0 || strokeStart < 0 || strokeEnd < strokeStart) continue;
+            int charEnd = charStart + run.length() - 1;
+            if (kind == Kind.FORMULA && !raw.isEmpty()) {
+                Segment prev = raw.get(raw.size() - 1);
+                if (prev.kind == Kind.FORMULA
+                        && onlyWhitespace(text, prev.charEnd + 1, charStart)
+                        && strokeStart == prev.strokeEnd + 1
+                        && canMergeFormula(prev, strokeStart, strokeEnd, boxes)) {
+                    for (int k = strokeStart; k <= strokeEnd; k++) claimed[k] = true;
+                    raw.set(raw.size() - 1, new Segment(Kind.FORMULA, prev.text + run.toString(),
+                            prev.charStart, charEnd, prev.strokeStart, strokeEnd));
+                    continue;
+                }
+            }
+            for (int k = strokeStart; k <= strokeEnd; k++) claimed[k] = true;
+            raw.add(new Segment(kind, run.toString(), charStart, charEnd, strokeStart, strokeEnd));
+        }
+        ArrayList<Segment> filtered = new ArrayList<Segment>(raw.size());
+        for (Segment seg : raw) {
+            if (seg.kind == Kind.FORMULA) {
+                if (seg.strokeCount() > MAX_FORMULA_STROKES) continue;
+                if (!hasFormulaEvidence(seg.text, seg.strokeStart, seg.strokeEnd, boxes)) continue;
+            }
+            filtered.add(seg);
+        }
+        return filtered.isEmpty() ? null : filtered;
+    }
+
+    private static boolean anyClaimed(boolean[] claimed, int from, int toInclusive) {
+        if (toInclusive < from) return false;
+        for (int k = from; k <= toInclusive && k < claimed.length; k++) {
+            if (k >= 0 && claimed[k]) return true;
+        }
+        return false;
+    }
+
+    /**
      * Segment-level pre-check: true when a candidate non-CJK segment has
      * textual math operators/structure or 2D geometric math structure
      * (fraction bar or super/subscript).
@@ -226,7 +339,7 @@ public final class MixedFormulaPlanner {
      * indexed variable such as f(x), sin(x), f(x,y), a[i], while rejecting
      * plain numbering like (1) or (a).
      */
-    private static boolean hasFunctionParens(String s) {
+    static boolean hasFunctionParens(String s) {
         int len = s.length();
         for (int i = 1; i < len; i++) {
             char open = s.charAt(i);
@@ -347,14 +460,28 @@ public final class MixedFormulaPlanner {
     }
 
     /**
-     * 强数学结构与微积分 Unicode 符号：无需额外操作数即可作为显式公式证据。
+     * 强数学结构、微积分与集合逻辑 Unicode 符号：无需额外操作数即可作为显式公式证据。
      */
     private static boolean isStrongUnicodeMathSymbol(char c) {
         return c == '\u221a' // √
                 || c == '\u2211' // ∑
                 || c == '\u222b' // ∫
                 || c == '\u221e' // ∞
-                || c == '\u2202'; // ∂
+                || c == '\u2202' // ∂
+                || c == '\u2229' // ∩
+                || c == '\u222a' // ∪
+                || c == '\u2205' // ∅
+                || c == '\u2208' // ∈
+                || c == '\u2209' // ∉
+                || c == '\u2282' // ⊂
+                || c == '\u2286' // ⊆
+                || c == '\u2283' // ⊃
+                || c == '\u2287' // ⊇
+                || c == '\u2200' // ∀
+                || c == '\u2203' // ∃
+                || c == '\u21d2' // ⇒
+                || c == '\u21d4' // ⇔
+                || c == '\u2207'; // ∇
     }
 
     /**
@@ -368,11 +495,12 @@ public final class MixedFormulaPlanner {
                 || c == '\u2260' // ≠
                 || c == '\u00b1' // ±
                 || c == '\u2192' // →
-                || c == '\u2248'; // ≈
+                || c == '\u2248' // ≈
+                || c == '\u00b0'; // ° (e.g. U°(P) 去心邻域)
     }
 
     /**
-     * 统一判定 13 个受支持的 Unicode 数学符号，供 classify 与 hasMathTextEvidence 共享。
+     * 统一判定受支持的 Unicode 数学符号，供 classify 与 hasMathTextEvidence 共享。
      */
     static boolean isUnicodeMathSymbol(char c) {
         return isStrongUnicodeMathSymbol(c) || isOperandUnicodeMathOperator(c);

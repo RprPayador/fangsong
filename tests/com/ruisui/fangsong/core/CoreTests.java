@@ -15,6 +15,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -150,6 +151,7 @@ public final class CoreTests {
         testOcrIpcCodecAndBuffer();
         testOcrModelCacheGzipAndValidation();
         testClosedSetRescorerAndPageContext();
+        testLiveDeviceFiveBugRegressions();
         if (failed > 0) {
             System.out.println("FAILED: " + failed + " assertion(s) failed, " + passed + " passed");
             System.exit(1);
@@ -15800,6 +15802,545 @@ public final class CoreTests {
                     "page context: caps terms per page at maxTermsPerPage=3");
         } catch (Exception e) {
             check(false, "closed-set rescorer test threw unexpected exception: " + e);
+        }
+    }
+
+    /** Build a synthetic single-row Chinese line whose strokes slant slightly downhill
+     *  and include small top/bottom strokes that would trigger SelectionMath.mathMask. */
+    private static List<Stroke> slantedChineseRowStrokes(int charCount, int[] startOut, int[] endOut) {
+        ArrayList<Stroke> strokes = new ArrayList<Stroke>(charCount * 4);
+        int idx = 0;
+        for (int c = 0; c < charCount; c++) {
+            float x = 80f + c * 78f;
+            float y = 120f + c * 2.2f; // gentle downhill handwriting slant
+            int s0 = idx;
+            // Top short dot protruding slightly above median row top on left half
+            strokes.add(line("sc_" + c + "_0", x + 22f, y - 14f, x + 36f, y - 6f, 0xFF111111));
+            idx++;
+            // Main horizontal bar
+            strokes.add(line("sc_" + c + "_1", x, y + 6f, x + 56f, y + 6f, 0xFF111111));
+            idx++;
+            // Vertical stem + lower horizontal
+            strokes.add(line("sc_" + c + "_2", x + 28f, y + 6f, x + 28f, y + 58f, 0xFF111111));
+            idx++;
+            // Bottom short dot protruding slightly below median row bottom on right half
+            strokes.add(line("sc_" + c + "_3", x + 18f, y + 68f, x + 42f, y + 74f, 0xFF111111));
+            idx++;
+            startOut[c] = s0;
+            endOut[c] = idx - 1;
+        }
+        return strokes;
+    }
+
+    private static List<List<Geom.Point>> rowPointsForVisible(String text) {
+        int[] vis = SentenceCandidateRescorer.visibleIndices(text);
+        ArrayList<List<Geom.Point>> pts = new ArrayList<List<Geom.Point>>(vis.length);
+        for (int i = 0; i < vis.length; i++) {
+            float x = 60f + i * 70f;
+            pts.add(Arrays.asList(
+                    new Geom.Point(x, 100f),
+                    new Geom.Point(x + 48f, 100f),
+                    new Geom.Point(x + 24f, 160f)));
+        }
+        return pts;
+    }
+
+    private static OcrResult buildOcrResultForText(String text, float conf, float charMargin) {
+        int n = text.length();
+        float[] cc = new float[n];
+        float[] cm = new float[n];
+        float[] cs = new float[n];
+        float[] ce = new float[n];
+        for (int i = 0; i < n; i++) {
+            cc[i] = conf;
+            cm[i] = charMargin;
+            cs[i] = (float) i / Math.max(1, n);
+            ce[i] = (float) (i + 1) / Math.max(1, n);
+        }
+        return new OcrResult(text, conf, cc, cm, cs, ce);
+    }
+
+    private static void testLiveDeviceFiveBugRegressions() {
+        // =====================================================================
+        // Bug 1: Cold-start selectionMode=on kept active when auto=false
+        // =====================================================================
+        {
+            ConversionSettings cs = new ConversionSettings();
+            cs.enabled = false;
+            cs.auto = false;
+            cs.selection = true;
+            cs.formula = true;
+            cs.preferred = ConversionSettings.TOOL_RECT;
+            check(cs.resolveColdStartActiveSelection(SelectionMode.ON),
+                    "live-bug1: cold-start enabled=false + selection=true + mode=on stays active");
+            check(cs.resolveColdStartActiveSelection(SelectionMode.RECT),
+                    "live-bug1: cold-start enabled=false + selection=true + mode=rect stays active");
+            check(cs.resolveColdStartActiveSelection(SelectionMode.LASSO),
+                    "live-bug1: cold-start enabled=false + selection=true + mode=lasso stays active");
+            check(!cs.resolveColdStartActiveSelection(SelectionMode.OFF),
+                    "live-bug1: genuine master-off (mode=off) remains gated off");
+            cs.enabled = true;
+            check(!cs.runtimeAutoEnabled(),
+                    "live-bug1: auto stays false when only selection + formula were active");
+            check(cs.runtimeFormulaEnabled(),
+                    "live-bug1: formula stays true on cold start");
+            checkEq(cs.selectionModeKey(), SelectionMode.ON,
+                    "live-bug1: active selection mode key stays on");
+            checkEq(cs.preferred, ConversionSettings.TOOL_RECT,
+                    "live-bug1: preferred rect selection tool preserved");
+            check(!cs.resolveColdStartActiveSelection(SelectionMode.ON),
+                    "live-bug1: already-enabled settings do not trigger redundant reconciliation");
+        }
+
+        // =====================================================================
+        // Bug 2: Large multi-line undo O(N) tracking without O(N^2) shape scans
+        // =====================================================================
+        {
+            final int origCount = 180;
+            final int addedCount = 420;
+            final int unrelatedCount = 1000;
+            final ArrayList<Stroke> origStrokes = new ArrayList<Stroke>(origCount);
+            final ArrayList<PageTracker.ObjectKey> origKeys = new ArrayList<PageTracker.ObjectKey>(origCount);
+            final ArrayList<UndoReconcile.StrokeFingerprint> origFps =
+                    new ArrayList<UndoReconcile.StrokeFingerprint>(origCount);
+            for (int i = 0; i < origCount; i++) {
+                Stroke s = line("orig-" + i, 50f + i * 2f, 100f, 90f + i * 2f, 140f, 0xFF111111);
+                origStrokes.add(s);
+                origKeys.add(new PageTracker.ObjectKey("uuid-orig-" + i, 10000 + i));
+                origFps.add(new UndoReconcile.StrokeFingerprint(2, 50f + i * 2f, 100f, 90f + i * 2f, 140f));
+            }
+            final ArrayList<Stroke> addedStrokes = new ArrayList<Stroke>(addedCount);
+            for (int i = 0; i < addedCount; i++) {
+                addedStrokes.add(line("add-" + i, 50f + i, 200f, 80f + i, 230f, 0xFF111111));
+            }
+            UndoReconcile.KeyResolver<Stroke> keyResolver = new UndoReconcile.KeyResolver<Stroke>() {
+                @Override public PageTracker.ObjectKey keyOf(Stroke obj) {
+                    if (obj.id.startsWith("orig-")) {
+                        int n = Integer.parseInt(obj.id.substring(5));
+                        return new PageTracker.ObjectKey("uuid-orig-" + n, 10000 + n);
+                    }
+                    if (obj.id.startsWith("add-")) {
+                        int n = Integer.parseInt(obj.id.substring(4));
+                        return new PageTracker.ObjectKey("uuid-add-" + n, 20000 + n);
+                    }
+                    return new PageTracker.ObjectKey("uuid-other-" + obj.id, 30000);
+                }
+            };
+            final int[] endpointCalls = new int[]{0};
+            UndoReconcile.EndpointProbe<Stroke> countingProbe = new UndoReconcile.EndpointProbe<Stroke>() {
+                @Override public boolean fillEndpoints(Stroke obj, float[] out5) {
+                    endpointCalls[0]++;
+                    if (obj.pts.size() < 2) return false;
+                    Geom.Point a = obj.pts.get(0);
+                    Geom.Point b = obj.pts.get(obj.pts.size() - 1);
+                    out5[0] = obj.pts.size();
+                    out5[1] = a.x; out5[2] = a.y; out5[3] = b.x; out5[4] = b.y;
+                    return true;
+                }
+            };
+
+            long t0 = System.nanoTime();
+            UndoReconcile.TransactionTracker<Stroke> tracker =
+                    new UndoReconcile.TransactionTracker<Stroke>(
+                            addedStrokes, origKeys, origFps, keyResolver);
+            // Replay 420 one-by-one removes (mirroring Samsung WNote_undo callbacks).
+            for (int i = 0; i < addedCount; i++) {
+                // Use fresh wrapper instances with same UUID to mirror JNI wrapper churn!
+                Stroke freshAddedWrapper = line("add-" + i, 50f + i, 200f, 80f + i, 230f, 0xFF111111);
+                tracker.onHistoryRemoved(Collections.singletonList(freshAddedWrapper), keyResolver);
+                if (i < addedCount - 1) {
+                    check(tracker.anyAddedStillPresent(),
+                            "live-bug2: added still present before final remove");
+                }
+            }
+            check(!tracker.anyAddedStillPresent(),
+                    "live-bug2: all 420 added strokes marked removed in O(1)/event");
+            check(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 7L, 7L,
+                    tracker.anyAddedStillPresent(), tracker.anyOriginalPresent())
+                    == UndoReconcile.Action.KEEP,
+                    "live-bug2: undo entry kept until restored originals arrive");
+            // Replay 180 one-by-one original restores.
+            for (int i = 0; i < origCount; i++) {
+                Stroke freshOrig = line("orig-" + i, 50f + i * 2f, 100f, 90f + i * 2f, 140f, 0xFF111111);
+                tracker.onHistoryAdded(Collections.singletonList(freshOrig), keyResolver, countingProbe);
+            }
+            check(tracker.anyOriginalPresent(), "live-bug2: restored original recognized by UUID");
+            check(UndoReconcile.decide(PageTracker.HISTORY_UNDO, 7L, 7L,
+                    tracker.anyAddedStillPresent(), tracker.anyOriginalPresent())
+                    == UndoReconcile.Action.DROP,
+                    "live-bug2: undo entry dropped once all added gone and originals back");
+            // Single post-burst snapshot sync across 1,180 objects on page.
+            ArrayList<Stroke> snapshot = new ArrayList<Stroke>(unrelatedCount + origCount);
+            for (int i = 0; i < unrelatedCount; i++) {
+                snapshot.add(line("u" + i, 10f, 300f, 30f, 310f, 0xFF111111));
+            }
+            snapshot.addAll(origStrokes);
+            tracker.reconcileWithSnapshot(snapshot, keyResolver, countingProbe);
+            long elapsedMs = (System.nanoTime() - t0) / 1000000L;
+            checkEq(endpointCalls[0], 0,
+                    "live-bug2: zero geometry endpoint probes when UUID/handle match");
+            check(elapsedMs < 500L,
+                    "live-bug2: 600-callback undo + 1180-stroke sync fast (<500ms), was " + elapsedMs + "ms");
+
+            // Fallback endpoint probe when restored original lacks UUID/runtimeHandle.
+            UndoReconcile.KeyResolver<Stroke> noKeyResolver = new UndoReconcile.KeyResolver<Stroke>() {
+                @Override public PageTracker.ObjectKey keyOf(Stroke obj) { return null; }
+            };
+            UndoReconcile.TransactionTracker<Stroke> epTracker =
+                    new UndoReconcile.TransactionTracker<Stroke>(
+                            Collections.singletonList(addedStrokes.get(0)),
+                            Collections.<PageTracker.ObjectKey>emptyList(),
+                            Collections.singletonList(origFps.get(0)),
+                            noKeyResolver);
+            epTracker.onHistoryRemoved(Collections.singletonList(addedStrokes.get(0)), noKeyResolver);
+            epTracker.onHistoryAdded(Collections.singletonList(origStrokes.get(0)), noKeyResolver, countingProbe);
+            check(!epTracker.anyAddedStillPresent() && epTracker.anyOriginalPresent()
+                    && endpointCalls[0] == 1,
+                    "live-bug2: lightweight endpoint fingerprint fallback works without List allocation");
+        }
+
+        // =====================================================================
+        // Bug 3: Pure Chinese rows + line-mixed Chinese & inline formula
+        // =====================================================================
+        {
+            String[] pureChineseRows = new String[]{
+                    "航位推算导航",
+                    "转发分组时只用到下三层功能",
+                    "各种导航技术的特点",
+                    "二级域名和顶级域名"
+            };
+            for (String rowText : pureChineseRows) {
+                int len = rowText.length();
+                int[] st = new int[len];
+                int[] en = new int[len];
+                List<Stroke> rowStrokes = slantedChineseRowStrokes(len, st, en);
+                Fixture f = new Fixture(rowStrokes);
+                f.recText = rowText;
+                f.recStart = st;
+                f.recEnd = en;
+                f.formulaEnabled = true;
+                // Multi-row path calls convertSelectionLine with ignoreMathMask=false!
+                Converter.SelectionOutcome<Stroke> out = f.runSelection(true, false);
+                check(out.outcome.converted && "text".equals(out.mode),
+                        "live-bug3: pure Chinese row converts as text (not protected-text/keep): " + rowText);
+                checkEq(out.kept.size(), 0,
+                        "live-bug3: pure Chinese row leaves 0 keptMathStrokes: " + rowText);
+                checkEq(out.outcome.removed, rowStrokes.size(),
+                        "live-bug3: all pure Chinese strokes replaced: " + rowText);
+            }
+
+            // Long 34-char Chinese sentence with 1 missing-glyph char: rest of line still converts!
+            String longRow = "网络层为主机之间提供逻辑通信，运输层为应用进程之间提供端到端的逻辑通信";
+            int longLen = longRow.length();
+            int[] longSt = new int[longLen];
+            int[] longEn = new int[longLen];
+            List<Stroke> longStrokes = slantedChineseRowStrokes(longLen, longSt, longEn);
+            Fixture longFix = new Fixture(longStrokes);
+            longFix.recText = longRow;
+            longFix.recStart = longSt;
+            longFix.recEnd = longEn;
+            longFix.formulaEnabled = true;
+            Converter.SelectionOutcome<Stroke> longOut = longFix.runSelection(true, false);
+            check(longOut.outcome.converted && longOut.outcome.removed == (longLen - 1) * 4,
+                    "live-bug3: 34-CJK row converts all 34 CJK chars and keeps only comma");
+
+            // Exact 9.偏导 Line 6 mixed case: "若存在点P的去心邻域U°(P)∩E=∅,则称P为E的外点"
+            // Includes 2D stacked strokes inside the formula so probe.strong && boundCount>=2!
+            check(MixedFormulaPlanner.isUnicodeMathSymbol('\u2229')
+                    && MixedFormulaPlanner.isUnicodeMathSymbol('\u2205')
+                    && MixedFormulaPlanner.isUnicodeMathSymbol('\u00b0'),
+                    "live-bug3: set/logic/degree math symbols recognized for line-mixed");
+            String mixedText = "若存在点P的去心邻域U\u00b0(P)\u2229E=\u2205,则称P为E的外点";
+            int mLen = mixedText.length();
+            ArrayList<Stroke> mixedStrokes = new ArrayList<Stroke>();
+            int[] mst = new int[mLen];
+            int[] men = new int[mLen];
+            int sIdx = 0;
+            for (int i = 0; i < mLen; i++) {
+                char ch = mixedText.charAt(i);
+                float x = 60f + i * 72f;
+                int s0 = sIdx;
+                if (ch == '\u00b0') {
+                    // Superscript ring above U triggering bound 2D math mask!
+                    mixedStrokes.add(line("m_" + i + "_0", x - 18f, 80f, x - 4f, 92f, 0xFF111111));
+                    sIdx++;
+                } else if (ch == '=') {
+                    mixedStrokes.add(line("m_" + i + "_0", x, 118f, x + 44f, 118f, 0xFF111111));
+                    sIdx++;
+                    mixedStrokes.add(line("m_" + i + "_1", x, 134f, x + 44f, 134f, 0xFF111111));
+                    sIdx++;
+                } else {
+                    mixedStrokes.add(line("m_" + i + "_0", x, 100f, x + 52f, 100f, 0xFF111111));
+                    sIdx++;
+                    mixedStrokes.add(line("m_" + i + "_1", x + 26f, 100f, x + 26f, 160f, 0xFF111111));
+                    sIdx++;
+                }
+                mst[i] = s0;
+                men[i] = sIdx - 1;
+            }
+            Fixture mixedFix = new Fixture(mixedStrokes);
+            mixedFix.recText = mixedText;
+            mixedFix.recStart = mst;
+            mixedFix.recEnd = men;
+            mixedFix.formulaEnabled = true;
+            mixedFix.latex = "U^{\\circ}(P) \\cap E = \\emptyset";
+            mixedFix.formulaOverride = Arrays.asList(
+                    line("mf1", 800f, 100f, 900f, 100f, 0xFF111111),
+                    line("mf2", 800f, 150f, 900f, 150f, 0xFF111111));
+            Converter.SelectionOutcome<Stroke> mixedOut = mixedFix.runSelection(true, false);
+            check(mixedOut.outcome.converted && "mixed".equals(mixedOut.mode),
+                    "live-bug3: 9.偏导 Line 6 converts in mixed mode");
+            check(mixedOut.outcome.text.contains("若存在点")
+                    && mixedOut.outcome.text.contains("的去心邻域")
+                    && mixedOut.outcome.text.contains("则称")
+                    && mixedOut.outcome.text.contains("为")
+                    && mixedOut.outcome.text.contains("的外点")
+                    && mixedOut.outcome.text.contains("\\emptyset"),
+                    "live-bug3: line-mixed converts BOTH inline formula AND all surrounding Chinese spans");
+            // Only the 3 standalone Latin tokens (P, P, E) = 6 strokes kept; 0 Chinese strokes left unconverted!
+            checkEq(mixedOut.kept.size(), 6,
+                    "live-bug3: line-mixed leaves 0 Chinese strokes unconverted");
+        }
+
+        // =====================================================================
+        // Bug 4: SelectionAsyncCoordinator multi-row unstarved execution + cancel
+        // =====================================================================
+        {
+            SelectionAsyncCoordinator coord = new SelectionAsyncCoordinator();
+            ArrayList<SelectionAsyncCoordinator.RowWork<Stroke>> rows =
+                    new ArrayList<SelectionAsyncCoordinator.RowWork<Stroke>>();
+            for (int r = 0; r < 10; r++) {
+                List<Stroke> st = Arrays.asList(line("r" + r, 50f, 100f + r * 120f, 120f, 150f + r * 120f, 0xFF111111));
+                Converter.Recognition raw = hwr("第" + r + "行文本", new int[]{0, 0, 0, 0, 0}, new int[]{0, 0, 0, 0, 0});
+                rows.add(new SelectionAsyncCoordinator.RowWork<Stroke>(r, st, pointsOf(st), raw));
+            }
+            long gen1 = coord.begin();
+            final ArrayList<Integer> seenTermsPerRow = new ArrayList<Integer>();
+            SelectionAsyncCoordinator.BatchResult<Stroke> batch = coord.refineBatch(
+                    gen1, rows, Collections.singletonList("初始术语"),
+                    new SelectionAsyncCoordinator.RowRefiner<Stroke>() {
+                        @Override public Converter.Recognition refineRow(
+                                SelectionAsyncCoordinator.RowWork<Stroke> row,
+                                List<String> rollingPageTerms) {
+                            seenTermsPerRow.add(rollingPageTerms.size());
+                            Converter.Recognition out = hwr(row.rawHwr.text, row.rawHwr.start, row.rawHwr.end);
+                            if (row.rowIndex == 0) {
+                                out.extractedTerms = Arrays.asList("互联网", "应用层");
+                            }
+                            return out;
+                        }
+                    });
+            check(batch != null && batch.rows.size() == 10 && batch.refinedCount == 10,
+                    "live-bug4: all 10 multi-row lines refined without 200ms starvation");
+            check(seenTermsPerRow.size() == 10 && seenTermsPerRow.get(0) == 1 && seenTermsPerRow.get(1) == 3,
+                    "live-bug4: cross-row extracted terminology propagates from row 0 to rows 1..9");
+
+            // Generation cancellation aborts stale batch mid-flight.
+            final SelectionAsyncCoordinator cancelCoord = new SelectionAsyncCoordinator();
+            final long gen2 = cancelCoord.begin();
+            final int[] processed = new int[]{0};
+            SelectionAsyncCoordinator.BatchResult<Stroke> canceled = cancelCoord.refineBatch(
+                    gen2, rows, Collections.<String>emptyList(),
+                    new SelectionAsyncCoordinator.RowRefiner<Stroke>() {
+                        @Override public Converter.Recognition refineRow(
+                                SelectionAsyncCoordinator.RowWork<Stroke> row,
+                                List<String> rollingPageTerms) {
+                            processed[0]++;
+                            if (row.rowIndex == 2) cancelCoord.invalidate();
+                            return row.rawHwr;
+                        }
+                    });
+            check(canceled == null && processed[0] == 3,
+                    "live-bug4: generation invalidation cancels stale multi-row batch immediately");
+        }
+
+        // =====================================================================
+        // Bug 5: DP alignment + unaborted MacBERT4CSC + joint 2-char mask + CSC
+        // =====================================================================
+        try {
+            final ChineseLexicon lex = loadRealTestLexicon();
+
+            // Case A: 05_应用层 Line 3 (32 vs 30 ocr_count_mismatch!)
+            final String line3Hwr = "王强网采用层次树状结构的命各方法任何一个连接在联网上的主机或终由";
+            final String line3RunnerUp = "王强网采用层次树状结构的命各方法任何一个连接在联网上的主机或路由";
+            final String line3Ocr = "互联网采用层次树状结构的命各方法活何一个标联网上的主机成路由";
+            List<List<Geom.Point>> pts32 = rowPointsForVisible(line3Hwr);
+            int[] map32 = new int[line3Hwr.length()];
+            for (int i = 0; i < map32.length; i++) map32[i] = i;
+            Converter.Recognition rec3 = hwr(line3Hwr, map32, map32);
+            rec3.candidates = new String[]{line3Hwr, line3RunnerUp};
+            OcrResult ocr3 = buildOcrResultForText(line3Ocr, 0.91f, 0.72f);
+            LineImage img32 = OcrLineRenderer.render(pts32);
+            OcrTextAligner.SequenceAlignment seq3 = OcrTextAligner.alignSequence(rec3, pts32, ocr3, img32);
+            check(seq3.ok && seq3.alignedOcrIdx[0] == 0 && seq3.alignedOcrIdx[1] == 1
+                    && seq3.alignedOcrIdx[30] == 28,
+                    "live-bug5: DP alignment aligns 王↔互, 强↔联, 终↔路 despite 32 vs 30 count mismatch");
+
+            FakeOcrClient client3 = new FakeOcrClient();
+            client3.response = OcrResponse.ok(ocr3);
+            MaskedLmScorer realNoteLm = new MaskedLmScorer() {
+                @Override public float[][] scoreMaskedPositions(String visibleText,
+                        int[] maskedPositions, char[][] candidatesPerPosition) {
+                    float[][] out = new float[maskedPositions.length][];
+                    for (int i = 0; i < maskedPositions.length; i++) {
+                        int pos = maskedPositions[i];
+                        out[i] = new float[candidatesPerPosition[i].length];
+                        for (int c = 0; c < candidatesPerPosition[i].length; c++) {
+                            char ch = candidatesPerPosition[i][c];
+                            if (visibleText.contains("命各方法") && pos == 13) {
+                                out[i][c] = ch == '名' ? -0.02f : -8.8f;
+                            } else if (visibleText.contains("终由") && pos == 30) {
+                                out[i][c] = ch == '路' ? -0.03f : -7.5f;
+                            } else if (visibleText.contains("任何") && pos == 16) {
+                                out[i][c] = ch == '任' ? -0.04f : -7.2f;
+                            } else if (visibleText.contains("主机或") && pos == 29) {
+                                out[i][c] = ch == '或' ? -0.15f : -6.5f;
+                            } else if (visibleText.contains("锄于记忆") && pos == 6) {
+                                out[i][c] = ch == '易' ? -0.03f : -8.5f;
+                            } else if (visibleText.contains("去集") && pos == 0) {
+                                out[i][c] = ch == '点' ? -0.03f : -8.2f;
+                            } else if (visibleText.contains("内去") && pos == 3) {
+                                out[i][c] = ch == '点' ? -0.02f : -8.5f;
+                            } else {
+                                // Single-mask blinded on adjacent 2-char errors (王强/和秋) or neutral.
+                                out[i][c] = -5.0f;
+                            }
+                        }
+                    }
+                    return out;
+                }
+
+                @Override public float[][][] scoreJointMaskedPairs(String visibleText,
+                        int[] pairStarts, char[][] candsAtFirst, char[][] candsAtSecond) {
+                    float[][][] out = new float[pairStarts.length][2][];
+                    for (int k = 0; k < pairStarts.length; k++) {
+                        out[k][0] = new float[candsAtFirst[k].length];
+                        out[k][1] = new float[candsAtSecond[k].length];
+                        for (int a = 0; a < candsAtFirst[k].length; a++) {
+                            char ch = candsAtFirst[k][a];
+                            if (visibleText.contains("王强网") && pairStarts[k] == 0) {
+                                out[k][0][a] = ch == '互' ? -0.04f : -9.0f;
+                            } else if (visibleText.contains("和秋") && pairStarts[k] == 6) {
+                                out[k][0][a] = ch == '称' ? -0.04f : -9.0f;
+                            } else {
+                                out[k][0][a] = -4.0f;
+                            }
+                        }
+                        for (int b = 0; b < candsAtSecond[k].length; b++) {
+                            char ch = candsAtSecond[k][b];
+                            if (visibleText.contains("王强网") && pairStarts[k] == 0) {
+                                out[k][1][b] = ch == '联' ? -0.04f : -9.0f;
+                            } else if (visibleText.contains("和秋") && pairStarts[k] == 6) {
+                                out[k][1][b] = ch == '为' ? -0.04f : -9.0f;
+                            } else {
+                                out[k][1][b] = -4.0f;
+                            }
+                        }
+                    }
+                    return out;
+                }
+
+                @Override public List<CscProposal> proposeSemanticFixes(String visibleText,
+                        int[] suspectPositions) {
+                    ArrayList<CscProposal> props = new ArrayList<CscProposal>();
+                    for (int pos : suspectPositions) {
+                        if (visibleText.contains("命各方法") && pos == 13) {
+                            props.add(new CscProposal(13, '名', 0.96f, 0.005f));
+                        } else if (visibleText.contains("锄于记忆") && pos == 6) {
+                            props.add(new CscProposal(6, '易', 0.95f, 0.004f));
+                        } else if (visibleText.contains("内去") && pos == 3) {
+                            props.add(new CscProposal(3, '点', 0.97f, 0.003f));
+                        } else if (visibleText.contains("艾周围") && pos == 2) {
+                            // Adversarial proposal trying to overwrite surname 艾 -> 在
+                            props.add(new CscProposal(2, '在', 0.98f, 0.001f));
+                        }
+                    }
+                    return props;
+                }
+            };
+
+            final boolean[] diagLmRan = new boolean[]{false};
+            OcrTextRefiner<Stroke> refiner3 = new OcrTextRefiner<Stroke>(
+                    client3,
+                    new OcrTextRefiner.Listener() {
+                        @Override public void onOcrResult(boolean applied, String reason,
+                                int changed, long elapsedMs) {}
+                        @Override public void onRescoreDiagnostic(String hwrTop, String hwrRunnerUp,
+                                String ocrTop, float ocrConf, boolean lexiconApplied,
+                                boolean lmApplied, float scoreDelta, String reason,
+                                String finalText, long elapsedMs) {
+                            diagLmRan[0] = lmApplied && lexiconApplied;
+                        }
+                    },
+                    OcrProtocol.REQUEST_TIMEOUT_MS, lex, realNoteLm, null);
+            Converter.Recognition fixed3 = refiner3.refine(new ArrayList<Stroke>(), pts32, rec3);
+            check(diagLmRan[0],
+                    "live-bug5: MacBERT4CSC + lexicon runs on 05_应用层 Line 3 despite ocr_count_mismatch");
+            checkEq(fixed3.text, "互联网采用层次树状结构的命名方法任何一个连接在联网上的主机或路由",
+                    "live-bug5: fixes 互联网 + 命名方法 + 路由 while preserving 任何/连接在/或");
+
+            // Case B: 05_应用层 Line 1 (38 vs 28 ocr_count_mismatch -> still runs LM + fixes 锄于记忆!)
+            String line1Hwr = "复长的域名和锄于记忆的符串是为了便于人们使用。面之长的几位二进制IP地址则";
+            String line1Ocr = "专长的城名和于忆的事是为便于人们使用，长的位二进制地址则";
+            List<List<Geom.Point>> pts1 = rowPointsForVisible(line1Hwr);
+            int[] map1 = new int[line1Hwr.length()];
+            for (int i = 0; i < map1.length; i++) map1[i] = i;
+            Converter.Recognition rec1 = hwr(line1Hwr, map1, map1);
+            FakeOcrClient client1 = new FakeOcrClient();
+            client1.response = OcrResponse.ok(buildOcrResultForText(line1Ocr, 0.85f, 0.60f));
+            OcrTextRefiner<Stroke> refiner1 = new OcrTextRefiner<Stroke>(
+                    client1, null, OcrProtocol.REQUEST_TIMEOUT_MS, lex, realNoteLm, null);
+            Converter.Recognition fixed1 = refiner1.refine(new ArrayList<Stroke>(), pts1, rec1);
+            check(fixed1.text.contains("易于记忆") && fixed1.text.contains("域名")
+                    && fixed1.text.contains("二进制IP地址"),
+                    "live-bug5: 05_应用层 Line 1 runs LM despite 38 vs 28 mismatch and fixes 锄于记忆->易于记忆");
+
+            // Case C: 9.偏导 Line 2 (DP alignment + joint 2-char mask fixes 点集 + 称为, keeps 领域!)
+            String pd2Hwr = "去集U(P)和秋却的领域";
+            String pd2Ocr = "点集U(P)称为与P的令城";
+            List<List<Geom.Point>> ptsPd2 = rowPointsForVisible(pd2Hwr);
+            int[] mapPd2 = new int[pd2Hwr.length()];
+            for (int i = 0; i < mapPd2.length; i++) mapPd2[i] = i;
+            Converter.Recognition recPd2 = hwr(pd2Hwr, mapPd2, mapPd2);
+            FakeOcrClient clientPd2 = new FakeOcrClient();
+            clientPd2.response = OcrResponse.ok(buildOcrResultForText(pd2Ocr, 0.90f, 0.70f));
+            OcrTextRefiner<Stroke> refinerPd2 = new OcrTextRefiner<Stroke>(
+                    clientPd2, null, OcrProtocol.REQUEST_TIMEOUT_MS, lex, realNoteLm, null);
+            Converter.Recognition fixedPd2 = refinerPd2.refine(new ArrayList<Stroke>(), ptsPd2, recPd2);
+            check(fixedPd2.text.startsWith("点集") && fixedPd2.text.contains("称为")
+                    && fixedPd2.text.endsWith("领域"),
+                    "live-bug5: 9.偏导 Line 2 fixes 点集 + 称为 and preserves 领域 (actual=" + fixedPd2.text + ")");
+
+            // Case D: 9.偏导 Line 3 fixes 2、内去,外点,边界点 -> 2、内点,外点,边界点 EVEN ON OCR TIMEOUT!
+            String pd3Hwr = "2、内去,外点,边界点";
+            List<List<Geom.Point>> ptsPd3 = rowPointsForVisible(pd3Hwr);
+            int[] mapPd3 = new int[pd3Hwr.length()];
+            for (int i = 0; i < mapPd3.length; i++) mapPd3[i] = i;
+            Converter.Recognition recPd3 = hwr(pd3Hwr, mapPd3, mapPd3);
+            FakeOcrClient timeoutClient = new FakeOcrClient();
+            timeoutClient.response = OcrResponse.failure(OcrProtocol.STATUS_TIMEOUT, "timeout");
+            OcrTextRefiner<Stroke> refinerPd3 = new OcrTextRefiner<Stroke>(
+                    timeoutClient, null, OcrProtocol.REQUEST_TIMEOUT_MS, lex, realNoteLm, null);
+            Converter.Recognition fixedPd3 = refinerPd3.refine(
+                    new ArrayList<Stroke>(), ptsPd3, recPd3, Arrays.asList("内点", "外点", "边界点"));
+            checkEq(fixedPd3.text, "2、内点,外点,边界点",
+                    "live-bug5: fixes 2、内去->2、内点 via MacBERT4CSC + pageTerms even when OCR times out");
+
+            // Case E: Proper noun 艾周围 and clean control 航位推算导航 stay 100% protected!
+            String safeSentence = "今天艾周围的识别效果怎么样";
+            List<List<Geom.Point>> ptsSafe = rowPointsForVisible(safeSentence);
+            int[] mapSafe = new int[safeSentence.length()];
+            for (int i = 0; i < mapSafe.length; i++) mapSafe[i] = i;
+            Converter.Recognition recSafe = hwr(safeSentence, mapSafe, mapSafe);
+            FakeOcrClient safeClient = new FakeOcrClient();
+            safeClient.response = OcrResponse.ok(buildOcrResultForText(safeSentence, 0.96f, 0.85f));
+            OcrTextRefiner<Stroke> refinerSafe = new OcrTextRefiner<Stroke>(
+                    safeClient, null, OcrProtocol.REQUEST_TIMEOUT_MS, lex, realNoteLm, null);
+            Converter.Recognition outSafe = refinerSafe.refine(new ArrayList<Stroke>(), ptsSafe, recSafe);
+            checkEq(outSafe.text, safeSentence,
+                    "live-bug5: proper noun 艾周围 remains 100% protected against adversarial CSC proposal");
+        } catch (Exception e) {
+            check(false, "live-bug5 test threw unexpected exception: " + e);
         }
     }
 }

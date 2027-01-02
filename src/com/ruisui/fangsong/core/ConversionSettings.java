@@ -160,6 +160,17 @@ public final class ConversionSettings {
     }
 
     /**
+     * Reconciles cold-start preferences where explicit area selection is saved
+     * active ({@code selectionEnabled=true} and {@code selectionMode != off})
+     * alongside a stale {@code enabled=false} (for example when {@code auto=false}
+     * or after {@code OP_SELECTION_MODE}). Genuine master-off persists
+     * {@code selectionMode="off"} and therefore stays off.
+     */
+    public boolean resolveColdStartActiveSelection(String persistedSelectionMode) {
+        return !enabled && selection && SelectionMode.isAreaMode(persistedSelectionMode);
+    }
+
+    /**
      * True when pen-up automatic conversion may run. Having selection
      * conversion enabled alongside auto conversion must NOT suppress direct
      * handwriting conversion; only master-off, auto-off, or an in-flight

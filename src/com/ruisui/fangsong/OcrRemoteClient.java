@@ -53,11 +53,67 @@ final class OcrRemoteClient implements OcrClient {
     private static final String TAG = "FangSong";
     private final Context appCtx;
     private final Object lock = new Object();
+    private final Object inFlightMonitor = new Object();
     private final OcrClientBuffer buffer = new OcrClientBuffer();
     private final OcrConnectionState<OcrConnection, IBinder, IBinder.DeathRecipient>
             connectionState = new OcrConnectionState<OcrConnection, IBinder, IBinder.DeathRecipient>();
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
     private final ThreadPoolExecutor worker;
+
+    private void releaseInFlight() {
+        inFlight.set(false);
+        synchronized (inFlightMonitor) {
+            inFlightMonitor.notifyAll();
+        }
+    }
+
+    /** Off-main-thread bounded wait for a cold bind to finish connecting. */
+    private IBinder awaitBoundOffMainThread(long maxWaitMs) {
+        long cap = Math.min(Math.max(50L, maxWaitMs), 1500L);
+        long deadline = SystemClock.elapsedRealtime() + cap;
+        synchronized (lock) {
+            while (!connectionState.isClosed()) {
+                IBinder b = connectionState.activeBinder();
+                if (b != null) return b;
+                long rem = deadline - SystemClock.elapsedRealtime();
+                if (rem <= 0L) return null;
+                try {
+                    lock.wait(Math.min(rem, 100L));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Off-main-thread bounded wait to acquire the single in-flight IPC slot. */
+    private boolean acquireInFlightOffMainThread(long maxWaitMs, LineImage cacheProbeImage,
+            OcrResponse[] cachedOut) {
+        long deadline = SystemClock.elapsedRealtime() + Math.max(50L, maxWaitMs);
+        while (true) {
+            if (cacheProbeImage != null && cachedOut != null) {
+                OcrResponse hit = takeCache(cacheProbeImage);
+                if (hit != null) {
+                    cachedOut[0] = hit;
+                    return false;
+                }
+            }
+            if (inFlight.compareAndSet(false, true)) return true;
+            long rem = deadline - SystemClock.elapsedRealtime();
+            if (rem <= 0L || isClosed()) return false;
+            synchronized (inFlightMonitor) {
+                if (!inFlight.get()) continue;
+                try {
+                    inFlightMonitor.wait(Math.min(rem, 50L));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+    }
 
     OcrRemoteClient(Context appCtx) {
         this.appCtx = appCtx.getApplicationContext() != null ? appCtx.getApplicationContext() : appCtx;
@@ -102,7 +158,11 @@ final class OcrRemoteClient implements OcrClient {
                 OcrProtocol.MODULE_PACKAGE, OcrProtocol.SERVICE_CLASS));
         boolean ok = false;
         try {
-            ok = appCtx.bindService(intent, candidate, Context.BIND_AUTO_CREATE);
+            // BIND_IMPORTANT signals foreground-client priority so Samsung
+            // FreecessController does not freeze the :ocr UID while Notes is
+            // active; background memory trims still unbind via ComponentCallbacks2.
+            ok = appCtx.bindService(intent, candidate,
+                    Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT);
             if (!ok) {
                 Log.w(TAG, "ocr: bindService returned false");
             }
@@ -112,6 +172,7 @@ final class OcrRemoteClient implements OcrClient {
         if (!ok) {
             synchronized (lock) {
                 connectionState.onBindFailed(candidate);
+                lock.notifyAll();
             }
         }
     }
@@ -141,6 +202,7 @@ final class OcrRemoteClient implements OcrClient {
             buffer.clearCache();
             buffer.clearPrefetchQueue();
             dropped = connectionState.unbind(effectiveReason);
+            lock.notifyAll();
         }
         if (dropped != null) {
             releaseDroppedConnection(dropped);
@@ -157,6 +219,7 @@ final class OcrRemoteClient implements OcrClient {
             dropped = connectionState.close("close");
             buffer.clearCache();
             buffer.clearPrefetchQueue();
+            lock.notifyAll();
         }
         if (dropped != null) {
             releaseDroppedConnection(dropped);
@@ -217,17 +280,17 @@ final class OcrRemoteClient implements OcrClient {
         final LineImage image;
         synchronized (lock) {
             if (connectionState.isClosed()) {
-                inFlight.set(false);
+                releaseInFlight();
                 return;
             }
             target = connectionState.activeBinder();
             if (target == null) {
-                inFlight.set(false);
+                releaseInFlight();
                 return;
             }
             image = buffer.pollPrefetch();
             if (image == null) {
-                inFlight.set(false);
+                releaseInFlight();
                 return;
             }
         }
@@ -243,7 +306,7 @@ final class OcrRemoteClient implements OcrClient {
                         synchronized (lock) {
                             buffer.completeInFlightPrefetch(image);
                         }
-                        inFlight.set(false);
+                        releaseInFlight();
                         drainPrefetch();
                     }
                 }
@@ -252,7 +315,7 @@ final class OcrRemoteClient implements OcrClient {
             synchronized (lock) {
                 buffer.completeInFlightPrefetch(image);
             }
-            inFlight.set(false);
+            releaseInFlight();
         }
     }
 
@@ -277,13 +340,13 @@ final class OcrRemoteClient implements OcrClient {
                     } catch (Throwable t) {
                         handleTransportFailure(b, t);
                     } finally {
-                        inFlight.set(false);
+                        releaseInFlight();
                         drainPrefetch();
                     }
                 }
             });
         } catch (RejectedExecutionException busy) {
-            inFlight.set(false);
+            releaseInFlight();
         }
     }
 
@@ -298,13 +361,14 @@ final class OcrRemoteClient implements OcrClient {
         if (cached != null) return cached;
         ensureBound();
         final boolean mainThread = onMainThread();
-        final IBinder b;
+        IBinder b;
         synchronized (lock) {
             if (connectionState.isClosed()) {
                 return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
             }
             b = connectionState.activeBinder();
         }
+        long waitMs = timeoutMs > 0 ? timeoutMs : OcrProtocol.REQUEST_TIMEOUT_MS;
         if (b == null) {
             if (mainThread) {
                 // Never wait for a cold bind on the main thread: onServiceConnected
@@ -313,9 +377,11 @@ final class OcrRemoteClient implements OcrClient {
                 prefetch(image);
                 return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "main-thread-not-ready");
             }
-            return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "not-bound");
+            b = awaitBoundOffMainThread(waitMs);
+            if (b == null) {
+                return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "not-bound");
+            }
         }
-        long waitMs = timeoutMs > 0 ? timeoutMs : OcrProtocol.REQUEST_TIMEOUT_MS;
         if (mainThread) {
             synchronized (lock) {
                 waitMs = buffer.allocateMainThreadWaitMs(waitMs);
@@ -328,17 +394,35 @@ final class OcrRemoteClient implements OcrClient {
                 return OcrResponse.failure(OcrProtocol.STATUS_TIMEOUT,
                         "main-thread-budget-exhausted");
             }
-        }
-        if (!inFlight.compareAndSet(false, true)) {
-            return OcrResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
+            if (!inFlight.compareAndSet(false, true)) {
+                return OcrResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
+            }
+        } else {
+            OcrResponse[] cachedOut = new OcrResponse[1];
+            if (!acquireInFlightOffMainThread(waitMs, image, cachedOut)) {
+                if (cachedOut[0] != null) return cachedOut[0];
+                return OcrResponse.failure(
+                        isClosed() ? OcrProtocol.STATUS_UNAVAILABLE : OcrProtocol.STATUS_BUSY,
+                        isClosed() ? "closed" : "busy");
+            }
         }
         final IBinder target = b;
+        final boolean allowBusyRetry = !mainThread;
         Future<OcrResponse> future;
         try {
             future = worker.submit(new Callable<OcrResponse>() {
                 @Override public OcrResponse call() {
                     try {
                         OcrResponse response = transactRecognize(target, image);
+                        if (allowBusyRetry && response != null
+                                && response.status == OcrProtocol.STATUS_BUSY) {
+                            try { Thread.sleep(40L); } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                            }
+                            if (!isClosed()) {
+                                response = transactRecognize(target, image);
+                            }
+                        }
                         if (response != null && response.isOk()) storeCache(image, response);
                         return response;
                     } catch (Throwable t) {
@@ -346,13 +430,13 @@ final class OcrRemoteClient implements OcrClient {
                         return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE,
                                 t.getClass().getSimpleName());
                     } finally {
-                        inFlight.set(false);
+                        releaseInFlight();
                         drainPrefetch();
                     }
                 }
             });
         } catch (RejectedExecutionException busy) {
-            inFlight.set(false);
+            releaseInFlight();
             if (isClosed()) {
                 return OcrResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
             }
@@ -398,18 +482,25 @@ final class OcrRemoteClient implements OcrClient {
         }
         ensureBound();
         final boolean mainThread = onMainThread();
-        final IBinder b;
+        IBinder b;
         synchronized (lock) {
             if (connectionState.isClosed()) {
                 return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_UNAVAILABLE, "closed");
             }
             b = connectionState.activeBinder();
         }
-        if (b == null) {
-            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_UNAVAILABLE,
-                    mainThread ? "main-thread-not-ready" : "not-bound");
-        }
         long waitMs = timeoutMs > 0 ? timeoutMs : OcrProtocol.REQUEST_TIMEOUT_MS;
+        if (b == null) {
+            if (mainThread) {
+                return OcrIpcCodec.RescoreResponse.failure(
+                        OcrProtocol.STATUS_UNAVAILABLE, "main-thread-not-ready");
+            }
+            b = awaitBoundOffMainThread(waitMs);
+            if (b == null) {
+                return OcrIpcCodec.RescoreResponse.failure(
+                        OcrProtocol.STATUS_UNAVAILABLE, "not-bound");
+            }
+        }
         if (mainThread) {
             synchronized (lock) {
                 waitMs = buffer.allocateMainThreadWaitMs(waitMs);
@@ -421,17 +512,33 @@ final class OcrRemoteClient implements OcrClient {
                 return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_TIMEOUT,
                         "main-thread-budget-exhausted");
             }
-        }
-        if (!inFlight.compareAndSet(false, true)) {
-            return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
+            if (!inFlight.compareAndSet(false, true)) {
+                return OcrIpcCodec.RescoreResponse.failure(OcrProtocol.STATUS_BUSY, "busy");
+            }
+        } else {
+            if (!acquireInFlightOffMainThread(waitMs, null, null)) {
+                return OcrIpcCodec.RescoreResponse.failure(
+                        isClosed() ? OcrProtocol.STATUS_UNAVAILABLE : OcrProtocol.STATUS_BUSY,
+                        isClosed() ? "closed" : "busy");
+            }
         }
         final IBinder target = b;
+        final boolean allowBusyRetry = !mainThread;
         Future<OcrIpcCodec.RescoreResponse> future;
         try {
             future = worker.submit(new Callable<OcrIpcCodec.RescoreResponse>() {
                 @Override public OcrIpcCodec.RescoreResponse call() {
                     try {
                         OcrIpcCodec.RescoreResponse response = transactRescoreLm(target, request);
+                        if (allowBusyRetry && response != null
+                                && response.status == OcrProtocol.STATUS_BUSY) {
+                            try { Thread.sleep(40L); } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                            }
+                            if (!isClosed()) {
+                                response = transactRescoreLm(target, request);
+                            }
+                        }
                         if (response != null && response.isOk()) {
                             synchronized (lock) {
                                 buffer.storeRescoreCache(request.cacheKeyHash, response);
@@ -443,13 +550,13 @@ final class OcrRemoteClient implements OcrClient {
                         return OcrIpcCodec.RescoreResponse.failure(
                                 OcrProtocol.STATUS_UNAVAILABLE, t.getClass().getSimpleName());
                     } finally {
-                        inFlight.set(false);
+                        releaseInFlight();
                         drainPrefetch();
                     }
                 }
             });
         } catch (RejectedExecutionException busy) {
-            inFlight.set(false);
+            releaseInFlight();
             return OcrIpcCodec.RescoreResponse.failure(
                     isClosed() ? OcrProtocol.STATUS_UNAVAILABLE : OcrProtocol.STATUS_BUSY,
                     isClosed() ? "closed" : "busy");
@@ -643,6 +750,7 @@ final class OcrRemoteClient implements OcrClient {
             if (dropped.clearCache) {
                 clearCache();
             }
+            lock.notifyAll();
         }
         releaseDroppedConnection(dropped);
     }
@@ -687,6 +795,7 @@ final class OcrRemoteClient implements OcrClient {
             boolean accepted;
             synchronized (lock) {
                 accepted = connectionState.onConnected(this, service, recipient);
+                if (accepted) lock.notifyAll();
             }
             if (!accepted) {
                 safeUnbind(this);

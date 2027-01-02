@@ -613,6 +613,156 @@ public final class SelectionMath {
     }
 
     /**
+     * Counts horizontally separated glyph clusters within a stroke set
+     * (overlapping X spans merge into one cluster). Used to distinguish a wide
+     * multi-character text row from a compact 2-3 cluster math expression.
+     */
+    static int horizontalClusterCount(Geom.Box[] boxes) {
+        if (boxes == null || boxes.length == 0) return 0;
+        ArrayList<Geom.Box> valid = new ArrayList<Geom.Box>(boxes.length);
+        for (int i = 0; i < boxes.length; i++) {
+            if (boxes[i] != null) valid.add(boxes[i]);
+        }
+        if (valid.isEmpty()) return 0;
+        java.util.Collections.sort(valid, new java.util.Comparator<Geom.Box>() {
+            @Override public int compare(Geom.Box a, Geom.Box b) {
+                int cmp = Float.compare(a.left, b.left);
+                return cmp != 0 ? cmp : Float.compare(a.right, b.right);
+            }
+        });
+        int clusters = 1;
+        float curRight = valid.get(0).right;
+        for (int i = 1; i < valid.size(); i++) {
+            Geom.Box next = valid.get(i);
+            if (next.left <= curRight) {
+                if (next.right > curRight) curRight = next.right;
+            } else {
+                clusters++;
+                curRight = next.right;
+            }
+        }
+        return clusters;
+    }
+
+    /**
+     * True when the stroke set contains a genuine tall fraction bar whose
+     * stacked numerator + bar + denominator height clearly exceeds ordinary
+     * single-row CJK glyph height.
+     */
+    private static boolean hasTallFractionBar(List<List<Geom.Point>> strokes, Geom.Box[] boxes) {
+        if (strokes == null || boxes == null || boxes.length < 3) return false;
+        ArrayList<Float> sizes = new ArrayList<Float>(boxes.length);
+        for (Geom.Box b : boxes) {
+            if (b != null) sizes.add(Math.max(b.width(), b.height()));
+        }
+        if (sizes.isEmpty()) return false;
+        float lineSize = Math.max(Geom.MIN_CELL, median(sizes));
+        float offsetScale = Math.max(lineSize, percentile(sizes, 0.70f));
+        int n = boxes.length;
+        float[] rowScale = new float[n];
+        float[] rowTopOf = new float[n];
+        float[] rowBottomOf = new float[n];
+        boolean[] hasRowBand = new boolean[n];
+        for (int i = 0; i < n; i++) rowScale[i] = offsetScale;
+        computeRowBands(boxes, offsetScale, rowScale, rowTopOf, rowBottomOf, hasRowBand);
+        float minPartHeight = Math.max(4f, lineSize * 0.25f);
+        for (int i = 0; i < n; i++) {
+            Geom.Box bar = boxes[i];
+            if (bar == null) continue;
+            float h = Math.max(1f, bar.height());
+            if (bar.width() < h * BAR_ASPECT) continue;
+            float effScale = rowScale[i];
+            if (bar.width() < effScale * 1.20f) continue;
+            boolean pierced = false;
+            for (int j = 0; j < n; j++) {
+                if (j == i || boxes[j] == null) continue;
+                Geom.Box other = boxes[j];
+                if (other.top < bar.top - 1f && other.bottom > bar.bottom + 1f
+                        && other.right >= bar.left && other.left <= bar.right) {
+                    pierced = true;
+                    break;
+                }
+            }
+            if (pierced) continue;
+            float maxBarGap = Math.min(lineSize * MAX_BAR_GAP_RATIO,
+                    Math.max(lineSize * 0.85f, bar.width() * 0.70f));
+            Geom.Box aboveBox = null;
+            Geom.Box belowBox = null;
+            for (int j = 0; j < n; j++) {
+                if (j == i || boxes[j] == null) continue;
+                boolean onBarX = overlapsX(bar, boxes[j], bar.width() * 0.25f)
+                        || (boxes[j].width() < 2f
+                        && boxes[j].centerX() >= bar.left && boxes[j].centerX() <= bar.right);
+                if (!onBarX) continue;
+                if (boxes[j].bottom <= bar.top && (bar.top - boxes[j].bottom) <= maxBarGap) {
+                    if (aboveBox == null) aboveBox = boxes[j].copy();
+                    else aboveBox.include(boxes[j]);
+                }
+                if (boxes[j].top >= bar.bottom && (boxes[j].top - bar.bottom) <= maxBarGap) {
+                    if (belowBox == null) belowBox = boxes[j].copy();
+                    else belowBox.include(boxes[j]);
+                }
+            }
+            if (aboveBox == null || belowBox == null) continue;
+            if (Math.max(aboveBox.height(), belowBox.height()) < minPartHeight) continue;
+            float stackedHeight = belowBox.bottom - aboveBox.top;
+            if (stackedHeight >= effScale * 1.55f) return true;
+        }
+        return false;
+    }
+
+    /**
+     * True when a single-row selection is clearly an ordinary Chinese text
+     * line rather than a math expression: at least 4 CJK characters (and at
+     * least 60% of visible characters are CJK), at least 4 horizontal ink
+     * clusters, no math operator/symbol/function tokens, no tall fraction bar,
+     * and every bound geometry anchor stroke belongs to a mapped CJK character
+     * (so unmapped annotations or adjacent non-CJK math clusters remain
+     * protected). Prevents slanted or tall CJK handwriting from being falsely
+     * locked into {@code protected-text} / {@code keep}.
+     */
+    public static boolean isPureChineseTextRow(String text, List<List<Geom.Point>> strokes,
+            int[] start, int[] end) {
+        if (text == null || text.trim().isEmpty() || strokes == null || strokes.isEmpty()) {
+            return false;
+        }
+        if (start == null || end == null
+                || start.length != text.length() || end.length != text.length()) {
+            return false;
+        }
+        if (hasMathToken(text) || MixedFormulaPlanner.hasFunctionParens(text)) return false;
+        int visible = 0;
+        int cjk = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) continue;
+            if (MixedFormulaPlanner.isUnicodeMathSymbol(c)) return false;
+            visible++;
+            if (Converter.isCjkChar(c)) cjk++;
+        }
+        if (cjk < 4 || visible == 0 || cjk * 10 < visible * 6) return false;
+        if (spatialRows(strokes) > 1) return false;
+        Geom.Box[] strokeBoxes = boxes(strokes);
+        if (horizontalClusterCount(strokeBoxes) < 4) return false;
+        if (hasTallFractionBar(strokes, strokeBoxes)) return false;
+        boolean[] anchor = mathMask(strokes);
+        boolean[] mappedCjk = new boolean[strokes.size()];
+        for (int i = 0; i < text.length(); i++) {
+            if (!Converter.isCjkChar(text.charAt(i))) continue;
+            int s0 = start[i];
+            int e0 = end[i];
+            if (s0 < 0 || e0 < s0) continue;
+            for (int k = s0; k <= e0 && k < mappedCjk.length; k++) {
+                mappedCjk[k] = true;
+            }
+        }
+        for (int k = 0; k < anchor.length && k < mappedCjk.length; k++) {
+            if (anchor[k] && !mappedCjk[k]) return false;
+        }
+        return true;
+    }
+
+    /**
      * A single spatial row whose reading contains CJK characters is an ordinary
      * text line, not a 2D math expression: real stacked math spans rows. Such a
      * selection must take the text plan (which keeps ink when the character map
@@ -1024,8 +1174,18 @@ public final class SelectionMath {
         //      or into an established multi-character text row band.
         //    - Within the same spatial row, require tight clusterNear spacing
         //      and cap horizontal reach relative to the originating seed span
-        //      so adjacent wide CJK text cannot be flooded.
-        float reachFactor = rows <= 1 ? MAX_CLUSTER_WIDTH_RATIO : 2.0f;
+        //      so adjacent wide CJK text cannot be flooded. Long multi-character
+        //      single rows (>= 5 horizontal clusters) keep growth tightly local
+        //      (1.5 em) so an inline math cluster never swallows neighbouring
+        //      Chinese phrases.
+        float reachFactor;
+        if (rows > 1) {
+            reachFactor = 2.0f;
+        } else if (horizontalClusterCount(boxes) >= 5) {
+            reachFactor = 1.5f;
+        } else {
+            reachFactor = MAX_CLUSTER_WIDTH_RATIO;
+        }
         while (qHead < qTail) {
             int j = queue[qHead++];
             Geom.Box bj = boxes[j];

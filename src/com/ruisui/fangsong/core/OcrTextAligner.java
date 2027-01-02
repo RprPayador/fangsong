@@ -66,6 +66,32 @@ public final class OcrTextAligner {
         }
     }
 
+    /**
+     * Local sequence alignment mapping each visible HWR character index
+     * {@code j} to its corresponding raw index in {@code ocr.text} (or
+     * {@code -1} when OCR dropped/merged that position). Used by
+     * {@link OcrTextRefiner} so {@code ocr_count_mismatch} never aborts
+     * auxiliary OCR alignment or {@code MacBERT4CSC} rescoring.
+     */
+    public static final class SequenceAlignment {
+        public final boolean ok;
+        public final String reason;
+        public final int[] alignedOcrIdx;
+        public final int matchedPairs;
+        public final int exactCjkMatches;
+        public final boolean exactLengthMatch;
+
+        SequenceAlignment(boolean ok, String reason, int[] alignedOcrIdx,
+                int matchedPairs, int exactCjkMatches, boolean exactLengthMatch) {
+            this.ok = ok;
+            this.reason = reason == null ? "" : reason;
+            this.alignedOcrIdx = alignedOcrIdx == null ? new int[0] : alignedOcrIdx;
+            this.matchedPairs = matchedPairs;
+            this.exactCjkMatches = exactCjkMatches;
+            this.exactLengthMatch = exactLengthMatch;
+        }
+    }
+
     public static final class Result {
         public final Converter.Recognition recognition;
         public final boolean applied;
@@ -327,6 +353,184 @@ public final class OcrTextAligner {
             }
         }
         return new GeometryCheck(true, "ok", hIdx, ocrIdx);
+    }
+
+    /**
+     * Geometry-guided Needleman-Wunsch sequence alignment between visible HWR
+     * characters and visible PP-OCRv5 characters. Succeeds even when OCR drops,
+     * splits, or merges characters elsewhere in the line ({@code ocr_count_mismatch}),
+     * while enforcing same-class (CJK-to-CJK) pairing and bounded horizontal
+     * proximity so distant OCR characters never bleed into the wrong slot.
+     */
+    public static SequenceAlignment alignSequence(Converter.Recognition hwr,
+            List<List<Geom.Point>> points, OcrResult ocr, LineImage image) {
+        if (hwr == null || hwr.text == null || hwr.text.isEmpty()
+                || ocr == null || ocr.text == null || ocr.text.isEmpty()) {
+            return new SequenceAlignment(false, "empty_input", null, 0, 0, false);
+        }
+        int ocrLen = ocr.text.length();
+        if (ocr.charConfidence == null || ocr.charStartX == null || ocr.charEndX == null
+                || ocr.charConfidence.length != ocrLen
+                || ocr.charStartX.length != ocrLen
+                || ocr.charEndX.length != ocrLen) {
+            return new SequenceAlignment(false, "ocr_shape_mismatch", null, 0, 0, false);
+        }
+        // Fast path: reuse exact 1-to-1 geometry check when counts and geometry match.
+        GeometryCheck exact = checkOneToOneGeometry(hwr, points, ocr, image);
+        if (exact.ok && exact.hIdx != null && exact.ocrIdx != null) {
+            int n = exact.hIdx.size();
+            int[] map = new int[n];
+            int exactCjk = 0;
+            for (int j = 0; j < n; j++) {
+                int hi = exact.hIdx.get(j).intValue();
+                int oi = exact.ocrIdx.get(j).intValue();
+                map[j] = oi;
+                char hc = hwr.text.charAt(hi);
+                if (Converter.isCjkChar(hc) && hc == ocr.text.charAt(oi)) exactCjk++;
+            }
+            return new SequenceAlignment(true, "exact", map, n, exactCjk, true);
+        }
+
+        int[] hIdx = SentenceCandidateRescorer.visibleIndices(hwr.text);
+        int[] oIdx = SentenceCandidateRescorer.visibleIndices(ocr.text);
+        int n = hIdx.length;
+        int m = oIdx.length;
+        if (n == 0 || m == 0 || n > OcrProtocol.MAX_TEXT_CHARS || m > OcrProtocol.MAX_TEXT_CHARS) {
+            return new SequenceAlignment(false, "char_count", null, 0, 0, false);
+        }
+
+        float[] hCenter = new float[n];
+        boolean[] hHasGeom = new boolean[n];
+        boolean canProject = points != null && image != null
+                && hwr.start != null && hwr.end != null
+                && hwr.start.length == hwr.text.length()
+                && hwr.end.length == hwr.text.length();
+        for (int j = 0; j < n; j++) {
+            float linear = (j + 0.5f) / (float) n;
+            hCenter[j] = linear;
+            if (!canProject) continue;
+            int hi = hIdx[j];
+            int s = hwr.start[hi];
+            int e = hwr.end[hi];
+            if (s >= 0 && e >= s && e < points.size()) {
+                Geom.Box box = strokeBox(points, s, e);
+                if (box != null) {
+                    float proj = image.projectX(box.centerX());
+                    if (Geom.finite(proj) && proj >= -0.05f && proj <= 1.05f) {
+                        hCenter[j] = proj;
+                        hHasGeom[j] = true;
+                    }
+                }
+            }
+        }
+        float[] oCenter = new float[m];
+        boolean[] oHasGeom = new boolean[m];
+        for (int k = 0; k < m; k++) {
+            int oi = oIdx[k];
+            float c0 = ocr.charStartX[oi];
+            float c1 = ocr.charEndX[oi];
+            if (Geom.finite(c0) && Geom.finite(c1) && c1 >= c0 && c0 >= -0.05f && c1 <= 1.05f) {
+                oCenter[k] = (c0 + c1) * 0.5f;
+                oHasGeom[k] = true;
+            } else {
+                oCenter[k] = (k + 0.5f) / (float) m;
+            }
+        }
+
+        final float gapPenalty = -0.45f;
+        final float forbid = -1e6f;
+        float[][] dp = new float[n + 1][m + 1];
+        byte[][] dir = new byte[n + 1][m + 1]; // 1 = diag, 2 = up (skip h), 3 = left (skip o)
+        for (int j = 1; j <= n; j++) {
+            dp[j][0] = j * gapPenalty;
+            dir[j][0] = 2;
+        }
+        for (int k = 1; k <= m; k++) {
+            dp[0][k] = k * gapPenalty;
+            dir[0][k] = 3;
+        }
+        for (int j = 1; j <= n; j++) {
+            char hc = hwr.text.charAt(hIdx[j - 1]);
+            boolean hCjk = Converter.isCjkChar(hc);
+            for (int k = 1; k <= m; k++) {
+                char oc = ocr.text.charAt(oIdx[k - 1]);
+                boolean oCjk = Converter.isCjkChar(oc);
+                float best = dp[j - 1][k] + gapPenalty;
+                byte bestDir = 2;
+                float left = dp[j][k - 1] + gapPenalty;
+                if (left > best) {
+                    best = left;
+                    bestDir = 3;
+                }
+                float pairScore = forbid;
+                float xDiff = Math.abs(hCenter[j - 1] - oCenter[k - 1]);
+                boolean bothGeom = hHasGeom[j - 1] && oHasGeom[k - 1];
+                if (hc == oc) {
+                    if (!bothGeom || xDiff <= 0.35f) {
+                        pairScore = 5.0f - 4.0f * xDiff;
+                    }
+                } else if (hCjk && oCjk) {
+                    if (!bothGeom || xDiff <= 0.25f) {
+                        pairScore = 0.80f - 4.5f * xDiff;
+                    }
+                } else if (!hCjk && !oCjk) {
+                    if (!bothGeom || xDiff <= 0.25f) {
+                        pairScore = 0.40f - 4.0f * xDiff;
+                    }
+                }
+                if (pairScore > forbid * 0.5f) {
+                    float diag = dp[j - 1][k - 1] + pairScore;
+                    if (diag > best) {
+                        best = diag;
+                        bestDir = 1;
+                    }
+                }
+                dp[j][k] = best;
+                dir[j][k] = bestDir;
+            }
+        }
+
+        int[] aligned = new int[n];
+        for (int j = 0; j < n; j++) aligned[j] = -1;
+        int j = n;
+        int k = m;
+        int matched = 0;
+        int exactCjk = 0;
+        while (j > 0 || k > 0) {
+            byte d = dir[j][k];
+            if (d == 1 && j > 0 && k > 0) {
+                int hi = hIdx[j - 1];
+                int oi = oIdx[k - 1];
+                char hc = hwr.text.charAt(hi);
+                char oc = ocr.text.charAt(oi);
+                boolean bothGeom = hHasGeom[j - 1] && oHasGeom[k - 1];
+                float xDiff = Math.abs(hCenter[j - 1] - oCenter[k - 1]);
+                float conf = ocr.charConfidence[oi];
+                boolean accept;
+                if (hc == oc) {
+                    accept = !bothGeom || xDiff <= 0.35f;
+                } else {
+                    accept = Converter.isCjkChar(hc) && Converter.isCjkChar(oc)
+                            && (!bothGeom || xDiff <= 0.20f)
+                            && Geom.finite(conf) && conf >= 0.15f;
+                }
+                if (accept) {
+                    aligned[j - 1] = oi;
+                    matched++;
+                    if (Converter.isCjkChar(hc) && hc == oc) exactCjk++;
+                }
+                j--;
+                k--;
+            } else if (d == 2 && j > 0) {
+                j--;
+            } else if (k > 0) {
+                k--;
+            } else {
+                break;
+            }
+        }
+        return new SequenceAlignment(matched > 0, matched > 0 ? "dp_aligned" : "dp_no_match",
+                aligned, matched, exactCjk, n == m);
     }
 
     public static Result align(Converter.Recognition hwr, List<List<Geom.Point>> points,
